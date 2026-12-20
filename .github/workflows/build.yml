@@ -50,14 +50,19 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dongwen-release.p12"
           keytool -list -keystore "$RUNNER_TEMP/dongwen-release.p12" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
       - run: flutter pub get
-      - name: Build signed release APKs (V1 + V2 + V3)
+      - name: Build signed release APKs
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/dongwen-release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --split-per-abi
-      - name: Verify APK V1+V2+V3 Release Certificate & Tri-Engine Native Libraries
+      - name: Re-sign APKs with official apksigner (V1 + V2 + V3) & Verify Cert + Alignment + Tri-Engine
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/dongwen-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$APKSIGNER" ]; then
@@ -65,8 +70,25 @@ jobs:
             exit 1
           fi
           echo "Using apksigner: $APKSIGNER"
+          # AGP 9 silently disables V1 when minSdk >= 24; explicitly sign with apksigner so V1 + V2 + V3 are ALL present
+          for apk in \
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+            build/app/outputs/flutter-apk/app-x86_64-release.apk; do
+            "$APKSIGNER" sign \
+              --ks "$ANDROID_KEYSTORE_PATH" \
+              --ks-type PKCS12 \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              "$apk"
+          done
           python3 - "$APKSIGNER" <<'PY'
-          import subprocess, sys, zipfile
+          import struct, subprocess, sys, zipfile
 
           apksigner = sys.argv[1]
           for apk, abi in [
@@ -86,12 +108,20 @@ jobs:
               assert "CN=Dongwen Player" in out, f"Expected Dongwen Player release cert in {apk}"
               assert "CN=Android Debug" not in out, f"Debug cert detected in {apk}!"
 
-              # 2. Native engine & META-INF V1 certificate presence
+              # 2. Native engine, META-INF V1 certificate, and 16KB page alignment check
+              raw = open(apk, "rb").read()
               with zipfile.ZipFile(apk) as z:
                   names = set(z.namelist())
                   v1_rsa = [n for n in names if n.startswith("META-INF/") and (n.endswith(".RSA") or n.endswith(".EC") or n.endswith(".DSA"))]
                   assert v1_rsa, f"Missing META-INF V1 cert file in {apk}"
                   assert "META-INF/MANIFEST.MF" in names, f"Missing META-INF/MANIFEST.MF in {apk}"
+
+                  for info in z.infolist():
+                      if info.filename.endswith(".so"):
+                          off = info.header_offset
+                          fn_len, ex_len = struct.unpack("<HH", raw[off+26:off+30])
+                          data_off = off + 30 + fn_len + ex_len
+                          assert data_off % 16384 == 0, f"Unaligned .so {info.filename} at {data_off} in {apk}"
 
                   prefix = f"lib/{abi}/"
                   for req in (
@@ -109,7 +139,7 @@ jobs:
                   avc = z.read(prefix + "libavcodec.so")
                   assert b"dca" in avc, f"DTS (dca) decoder missing in {apk} libavcodec.so"
                   assert b"truehd" in avc, f"TrueHD decoder missing in {apk} libavcodec.so"
-                  print(f"OK {apk}: V1+V2+V3 cert ({v1_rsa}) + MDK + EXO FFmpeg + full libmpv 0.41")
+                  print(f"OK {apk}: V1+V2+V3 cert ({v1_rsa}) + 16KB aligned + MDK + EXO FFmpeg + full libmpv 0.41")
           PY
       - run: |
           mkdir -p dist-android
