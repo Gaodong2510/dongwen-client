@@ -39,6 +39,27 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --release --split-per-abi
+      - name: Verify Android APK bundles libmpv 0.41 + libplacebo (gpu-next)
+        run: |
+          python3 - <<'PY'
+          import zipfile, sys
+          for apk, abi in [
+              ("build/app/outputs/flutter-apk/app-arm64-v8a-release.apk", "arm64-v8a"),
+              ("build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk", "armeabi-v7a"),
+              ("build/app/outputs/flutter-apk/app-x86_64-release.apk", "x86_64"),
+          ]:
+              with zipfile.ZipFile(apk) as z:
+                  names = set(z.namelist())
+                  helper = f"lib/{abi}/libmediakitandroidhelper.so"
+                  mpv = f"lib/{abi}/libmpv.so"
+                  assert helper in names, f"Missing {helper} in {apk}"
+                  assert mpv in names, f"Missing {mpv} in {apk}"
+                  data = z.read(mpv)
+                  assert b"pl_renderer" in data, f"libplacebo missing in {apk}"
+                  assert b"gpu-next" in data, f"gpu-next missing in {apk}"
+                  assert b"mpv v0.41" in data, f"Expected mpv v0.41 in {apk}"
+                  print(f"OK {apk}: libmpv={len(data)/1024/1024:.2f}MB + libplacebo + gpu-next + helper")
+          PY
       - run: |
           mkdir -p dist-android
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist-android/Dongwen-android-arm64.apk
@@ -62,6 +83,14 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
+      - name: Verify Windows libmpv-2.dll has libplacebo (gpu-next)
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("build/windows/x64/runner/Release/libmpv-2.dll")
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if (-not $text.Contains("pl_renderer")) { throw "libplacebo missing in Windows libmpv-2.dll" }
+          if (-not $text.Contains("gpu-next")) { throw "gpu-next missing in Windows libmpv-2.dll" }
+          Write-Host "OK Windows libmpv-2.dll ($([Math]::Round($bytes.Length/1MB,2)) MB) + libplacebo + gpu-next"
       - shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dongwen-windows-x64.zip
       - uses: actions/upload-artifact@v4
@@ -78,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev mpv
+          sudo apt-get install -y build-essential clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev wayland-protocols libwayland-dev libegl-dev libmpv-dev mpv
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -100,6 +129,7 @@ jobs:
         with:
           channel: stable
           cache: true
+      - run: flutter config --no-enable-swift-package-manager
       - run: flutter pub get
       - run: flutter build macos --release
       - run: |
@@ -120,6 +150,7 @@ jobs:
         with:
           channel: stable
           cache: true
+      - run: flutter config --no-enable-swift-package-manager
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
       - run: |

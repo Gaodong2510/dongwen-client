@@ -54,6 +54,10 @@ class MediaTrack {
     this.width,
     this.height,
     this.videoRange,
+    this.colorSpace = '',
+    this.colorTransfer = '',
+    this.colorPrimaries = '',
+    this.dvProfile,
   });
 
   final int index;
@@ -70,6 +74,10 @@ class MediaTrack {
   final int? width;
   final int? height;
   final String? videoRange;
+  final String colorSpace;
+  final String colorTransfer;
+  final String colorPrimaries;
+  final int? dvProfile;
 
   String get displayLabel {
     final parts = <String>[];
@@ -171,6 +179,32 @@ class MediaSourceInfo {
     return RegExp(
       r'(^|[^0-9A-Z])(DOVI|DV|DOLBY[\s.\-_]*VISION)([^0-9A-Z]|$)',
     ).hasMatch(u);
+  }
+
+  /// 是否为无 HDR10 兼容层的纯杜比视界 Profile 5（IPTPQc2 色彩空间）。
+  /// 在 Android MediaCodec 硬解下，FFmpeg hevc_mediacodec 无法透传 DV RPU 侧数据，
+  /// 需由 libmpv 软解 + libplacebo (gpu-next) 完成色彩重塑以彻底消除绿紫偏色。
+  bool get isDolbyVisionProfile5 {
+    if (!hasDolbyVision) return false;
+    if (videoTracks.isEmpty) {
+      final u = _metaUpper;
+      return !u.contains('HDR10') && !u.contains('HLG') && !u.contains('HDR');
+    }
+    final v = videoTracks.first;
+    if (v.dvProfile == 5) return true;
+    if (v.dvProfile != null && v.dvProfile != 5) return false;
+    final vr = (v.videoRange ?? '').toUpperCase();
+    if (vr.contains('HDR10') || vr.contains('HLG') || vr.contains('SDR')) {
+      return false;
+    }
+    final cs = v.colorSpace.toLowerCase();
+    final ct = v.colorTransfer.toLowerCase();
+    if (cs.contains('bt2020') ||
+        ct.contains('smpte2084') ||
+        ct.contains('arib-std-b67')) {
+      return false;
+    }
+    return true;
   }
 
   String get hdrTag {

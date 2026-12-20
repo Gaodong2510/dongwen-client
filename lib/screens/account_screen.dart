@@ -117,7 +117,7 @@ class AccountScreen extends StatelessWidget {
                   ),
 
                   const SizedBox(height: 26),
-                  _sectionHeader('播放与画质（libmpv）', dw),
+                  _sectionHeader('播放与画质（libmpv / libplacebo HDR）', dw),
                   const SizedBox(height: 8),
                   _groupedCard(
                     dw,
@@ -131,6 +131,187 @@ class AccountScreen extends StatelessWidget {
                         value: settings.hardwareDecode,
                         onChanged: (v) => appState.updateSettings(
                           settings.copyWith(hardwareDecode: v),
+                        ),
+                      ),
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 56,
+                        color: dw.separator,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              CupertinoIcons.sparkles,
+                              color: Color(0xFFFF9F0A),
+                              size: 22,
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '杜比视界色彩防偏色',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                      color: dw.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    '智能模式自动重塑杜比 P5 色彩，消除绿紫偏色',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: dw.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: settings.dolbyVisionMode,
+                                dropdownColor: dw.surface,
+                                iconEnabledColor: dw.textMuted,
+                                borderRadius: BorderRadius.circular(12),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: dw.textSecondary,
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'auto',
+                                    child: Text('智能防偏色'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'hardware',
+                                    child: Text('始终硬解'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'software',
+                                    child: Text('始终软解'),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    appState.updateSettings(
+                                      settings.copyWith(dolbyVisionMode: v),
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 56,
+                        color: dw.separator,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              CupertinoIcons.sun_max_fill,
+                              color: Color(0xFFFF375F),
+                              size: 22,
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'HDR 色调映射',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                      color: dw.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    'libplacebo 动态峰值映射，保持自然肤色与高光',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: dw.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: settings.toneMapping,
+                                dropdownColor: dw.surface,
+                                iconEnabledColor: dw.textMuted,
+                                borderRadius: BorderRadius.circular(12),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: dw.textSecondary,
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'auto',
+                                    child: Text('自动'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'bt.2446a',
+                                    child: Text('BT.2446a'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'spline',
+                                    child: Text('Spline'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'hable',
+                                    child: Text('Hable'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'reinhard',
+                                    child: Text('Reinhard'),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    appState.updateSettings(
+                                      settings.copyWith(toneMapping: v),
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 56,
+                        color: dw.separator,
+                      ),
+                      _switchRow(
+                        dw: dw,
+                        icon: CupertinoIcons.rocket_fill,
+                        iconColor: const Color(0xFF30D158),
+                        title: '极速起播加速代理',
+                        subtitle: '并发预热 MKV/MP4 索引并复用连接，大幅提速起播与拖拉',
+                        value: settings.fastStartProxy,
+                        onChanged: (v) => appState.updateSettings(
+                          settings.copyWith(fastStartProxy: v),
                         ),
                       ),
                       Divider(
@@ -165,7 +346,7 @@ class AccountScreen extends StatelessWidget {
                                     ),
                                   ),
                                   Text(
-                                    'REMUX 原盘建议 64–128 MB',
+                                    'REMUX 原盘建议 64–128 MB（纯内存缓冲）',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: dw.textMuted,
@@ -203,6 +384,23 @@ class AccountScreen extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                      Divider(
+                        height: 0.5,
+                        thickness: 0.5,
+                        indent: 56,
+                        color: dw.separator,
+                      ),
+                      _switchRow(
+                        dw: dw,
+                        icon: CupertinoIcons.gauge,
+                        iconColor: const Color(0xFF64D2FF),
+                        title: '显示实时播放参数',
+                        subtitle: '在播放器左上角展示渲染引擎、色彩与实时速率',
+                        value: settings.showPlaybackStats,
+                        onChanged: (v) => appState.updateSettings(
+                          settings.copyWith(showPlaybackStats: v),
                         ),
                       ),
                       Divider(
@@ -279,7 +477,7 @@ class AccountScreen extends StatelessWidget {
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen 1.2.0 · libmpv Cinema Engine',
+                      'Dongwen 1.3.0 · libmpv 0.41 / libplacebo HDR Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,

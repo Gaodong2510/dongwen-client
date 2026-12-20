@@ -716,6 +716,10 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         width: (st['Width'] as num?)?.toInt(),
         height: (st['Height'] as num?)?.toInt(),
         videoRange: (st['VideoRangeType'] ?? st['VideoRange'] ?? '').toString(),
+        colorSpace: (st['ColorSpace'] ?? '').toString(),
+        colorTransfer: (st['ColorTransfer'] ?? '').toString(),
+        colorPrimaries: (st['ColorPrimaries'] ?? '').toString(),
+        dvProfile: (st['DvProfile'] as num?)?.toInt(),
       );
       if (stType == 'video') {
         videoTracks.add(track);

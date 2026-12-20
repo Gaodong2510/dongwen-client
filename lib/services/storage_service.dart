@@ -11,6 +11,10 @@ class PlayerSettings {
     this.bufferSizeMb = 64,
     this.darkTheme = true,
     this.subtitleFontSize = 36,
+    this.dolbyVisionMode = 'auto',
+    this.toneMapping = 'auto',
+    this.fastStartProxy = true,
+    this.showPlaybackStats = false,
   });
 
   final bool hardwareDecode;
@@ -18,17 +22,37 @@ class PlayerSettings {
   final bool darkTheme;
   final double subtitleFontSize;
 
+  /// auto（智能防偏色） | hardware（始终硬解） | software（始终软解）
+  final String dolbyVisionMode;
+
+  /// auto | bt.2446a | spline | hable | reinhard
+  final String toneMapping;
+
+  /// 本地 Range 并发预热与保活加速代理
+  final bool fastStartProxy;
+
+  /// 播放器内实时画质/网速参数浮窗
+  final bool showPlaybackStats;
+
   PlayerSettings copyWith({
     bool? hardwareDecode,
     int? bufferSizeMb,
     bool? darkTheme,
     double? subtitleFontSize,
+    String? dolbyVisionMode,
+    String? toneMapping,
+    bool? fastStartProxy,
+    bool? showPlaybackStats,
   }) {
     return PlayerSettings(
       hardwareDecode: hardwareDecode ?? this.hardwareDecode,
       bufferSizeMb: bufferSizeMb ?? this.bufferSizeMb,
       darkTheme: darkTheme ?? this.darkTheme,
       subtitleFontSize: subtitleFontSize ?? this.subtitleFontSize,
+      dolbyVisionMode: dolbyVisionMode ?? this.dolbyVisionMode,
+      toneMapping: toneMapping ?? this.toneMapping,
+      fastStartProxy: fastStartProxy ?? this.fastStartProxy,
+      showPlaybackStats: showPlaybackStats ?? this.showPlaybackStats,
     );
   }
 
@@ -38,6 +62,10 @@ class PlayerSettings {
       bufferSizeMb: (json['bufferSizeMb'] as num?)?.toInt() ?? 64,
       darkTheme: json['darkTheme'] != false,
       subtitleFontSize: (json['subtitleFontSize'] as num?)?.toDouble() ?? 36,
+      dolbyVisionMode: (json['dolbyVisionMode'] as String?) ?? 'auto',
+      toneMapping: (json['toneMapping'] as String?) ?? 'auto',
+      fastStartProxy: json['fastStartProxy'] != false,
+      showPlaybackStats: json['showPlaybackStats'] == true,
     );
   }
 
@@ -46,6 +74,10 @@ class PlayerSettings {
         'bufferSizeMb': bufferSizeMb,
         'darkTheme': darkTheme,
         'subtitleFontSize': subtitleFontSize,
+        'dolbyVisionMode': dolbyVisionMode,
+        'toneMapping': toneMapping,
+        'fastStartProxy': fastStartProxy,
+        'showPlaybackStats': showPlaybackStats,
       };
 }
 

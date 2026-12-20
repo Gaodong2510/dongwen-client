@@ -1,44 +1,8 @@
 #include "my_application.h"
 
-#include <exception>
 #include <flutter_linux/flutter_linux.h>
 
-#include <media_kit_libs_linux/media_kit_libs_linux_plugin.h>
-#include <media_kit_video/media_kit_video_plugin.h>
-#include <url_launcher_linux/url_launcher_plugin.h>
-#include <volume_controller/volume_controller_plugin.h>
-
-static void register_dongwen_plugins(FlPluginRegistry* registry) {
-  g_autoptr(FlPluginRegistrar) media_kit_libs_linux_registrar =
-      fl_plugin_registry_get_registrar_for_plugin(registry,
-                                                  "MediaKitLibsLinuxPlugin");
-  media_kit_libs_linux_plugin_register_with_registrar(
-      media_kit_libs_linux_registrar);
-
-  g_autoptr(FlPluginRegistrar) url_launcher_linux_registrar =
-      fl_plugin_registry_get_registrar_for_plugin(registry,
-                                                  "UrlLauncherPlugin");
-  url_launcher_plugin_register_with_registrar(url_launcher_linux_registrar);
-
-  g_autoptr(FlPluginRegistrar) media_kit_video_registrar =
-      fl_plugin_registry_get_registrar_for_plugin(registry,
-                                                  "MediaKitVideoPlugin");
-  media_kit_video_plugin_register_with_registrar(media_kit_video_registrar);
-
-  // volume_controller throws std::runtime_error when ALSA default mixer is
-  // unavailable (e.g. WSL2 / minimal containers). Guard so libmpv still runs.
-  try {
-    g_autoptr(FlPluginRegistrar) volume_controller_registrar =
-        fl_plugin_registry_get_registrar_for_plugin(registry,
-                                                    "VolumeControllerPlugin");
-    volume_controller_plugin_register_with_registrar(
-        volume_controller_registrar);
-  } catch (const std::exception& e) {
-    g_warning("VolumeControllerPlugin skipped: %s", e.what());
-  } catch (...) {
-    g_warning("VolumeControllerPlugin skipped: unknown audio mixer error");
-  }
-}
+#include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -105,7 +69,7 @@ static void my_application_activate(GApplication* application) {
                            self);
   gtk_widget_realize(GTK_WIDGET(view));
 
-  register_dongwen_plugins(FL_PLUGIN_REGISTRY(view));
+  fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
