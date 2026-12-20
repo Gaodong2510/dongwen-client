@@ -64,23 +64,28 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found in Android SDK build-tools" >&2
+          BT_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          APKSIGNER="$BT_DIR/apksigner"
+          ZIPALIGN="$BT_DIR/zipalign"
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in $BT_DIR" >&2
             exit 1
           fi
-          echo "Using apksigner: $APKSIGNER"
+          echo "Using build-tools: $BT_DIR"
           # AGP 9 silently disables V1 when minSdk >= 24; explicitly sign with apksigner so V1 + V2 + V3 are ALL present
           for apk in \
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
             build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
             build/app/outputs/flutter-apk/app-x86_64-release.apk; do
+            "$ZIPALIGN" -f -P 16 4 "$apk" "${apk}.aligned"
+            mv "${apk}.aligned" "$apk"
             "$APKSIGNER" sign \
               --ks "$ANDROID_KEYSTORE_PATH" \
               --ks-type PKCS12 \
               --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
               --key-pass env:ANDROID_KEY_PASSWORD \
+              --min-sdk-version 21 \
               --v1-signing-enabled true \
               --v2-signing-enabled true \
               --v3-signing-enabled true \
@@ -96,9 +101,11 @@ jobs:
               ("build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk", "armeabi-v7a"),
               ("build/app/outputs/flutter-apk/app-x86_64-release.apk", "x86_64"),
           ]:
-              # 1. Official Android apksigner verification (V1 + V2 + V3 + Release Cert)
+              # 1a. Verify default minSdk (API 24+ V2/V3)
+              subprocess.check_call([apksigner, "verify", apk])
+              # 1b. Verify with --min-sdk-version 21 so apksigner cryptographically checks V1 + V2 + V3 together
               out = subprocess.check_output(
-                  [apksigner, "verify", "--verbose", "--print-certs", apk],
+                  [apksigner, "verify", "--min-sdk-version", "21", "--verbose", "--print-certs", apk],
                   stderr=subprocess.STDOUT,
               ).decode()
               print(f"=== apksigner {abi} ===\n{out}")
