@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -124,9 +125,9 @@ class _ContinueCardState extends State<ContinueCard> {
                                 border: Border.all(color: Colors.white38),
                               ),
                               child: const Icon(
-                                Icons.play_arrow_rounded,
+                                CupertinoIcons.play_fill,
                                 color: Colors.white,
-                                size: 24,
+                                size: 20,
                               ),
                             ),
                           ),
@@ -146,8 +147,8 @@ class _ContinueCardState extends State<ContinueCard> {
                                   border: Border.all(color: Colors.white24),
                                 ),
                                 child: const Icon(
-                                  Icons.more_horiz_rounded,
-                                  size: 16,
+                                  CupertinoIcons.ellipsis,
+                                  size: 15,
                                   color: Colors.white,
                                 ),
                               ),

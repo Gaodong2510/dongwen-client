@@ -56,7 +56,7 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
 
-  // Force dark GTK window chrome so the titlebar blends into Obsidian #06070A
+  // Force dark GTK window chrome so the titlebar blends into Apple OLED #000000
   GtkSettings* gtk_settings = gtk_settings_get_default();
   if (gtk_settings != nullptr) {
     g_object_set(gtk_settings, "gtk-application-prefer-dark-theme", TRUE,
@@ -66,8 +66,8 @@ static void my_application_activate(GApplication* application) {
   GtkCssProvider* css_provider = gtk_css_provider_new();
   gtk_css_provider_load_from_data(
       css_provider,
-      "headerbar, .titlebar { background-color: #06070a; background-image: none; color: #e8edf5; border-bottom: 1px solid rgba(255,255,255,0.06); box-shadow: none; }"
-      "window, decoration { background-color: #06070a; }",
+      "headerbar, .titlebar { background-color: #000000; background-image: none; color: #ffffff; border-bottom: 1px solid rgba(255,255,255,0.08); box-shadow: none; }"
+      "window, decoration { background-color: #000000; }",
       -1, nullptr);
   gtk_style_context_add_provider_for_screen(
       gdk_screen_get_default(), GTK_STYLE_PROVIDER(css_provider),

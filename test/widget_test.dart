@@ -20,13 +20,13 @@ void main() {
     // 默认冬温官方登录，无需填服务器地址
     expect(find.text('DONGWEN'), findsOneWidget);
     expect(find.text('一键登录冬温'), findsOneWidget);
-    expect(find.text('服务器地址'), findsNothing);
+    expect(find.text('地址'), findsNothing);
 
     // 切换到 Emby
     await tester.tap(find.text('Emby'));
     await tester.pumpAndSettle();
     expect(find.text('连接 Emby 服务器'), findsOneWidget);
-    expect(find.text('服务器地址'), findsOneWidget);
+    expect(find.text('地址'), findsOneWidget);
 
     // 切换到 Jellyfin
     await tester.tap(find.text('Jellyfin'));
@@ -37,7 +37,7 @@ void main() {
     await tester.tap(find.text('Plex'));
     await tester.pumpAndSettle();
     expect(find.text('连接 Plex 服务器'), findsOneWidget);
-    expect(find.text('X-Plex-Token'), findsOneWidget);
+    expect(find.text('Token'), findsOneWidget);
   });
 
   testWidgets('PosterCard renders title, rating, and REMUX badge',

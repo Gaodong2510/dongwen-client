@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -7,8 +8,9 @@ import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_rail.dart';
 import 'player_screen.dart';
 
-/// Apple TV+ × Infuse 商业级影院详情页：
-/// 全出血高清剧照 + 官方 ClearLogo + 规格铭牌条 + 双栏信息区 + 演职员头像墙 + 分季剧照选集
+/// Apple TV+ / Infuse 8 1:1 电影详情页：
+/// - 手机端：顶部全出血大画幅 + 居中 ClearLogo + 通栏纯白「播放」按钮 + 单色 Apple 规格标 + 演职员 + 选集
+/// - 桌面端：左对齐 ClearLogo + 精致双栏规格 + 圆形演职员头像墙 + 分季 16:9 选集卡
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
     super.key,
@@ -118,7 +120,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   void _startPlay(MediaItem target, {String? mediaSourceId}) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CupertinoPageRoute<void>(
         builder: (_) => PlayerScreen(
           appState: widget.appState,
           item: target,
@@ -134,11 +136,12 @@ class _DetailScreenState extends State<DetailScreen> {
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final size = MediaQuery.sizeOf(context);
-    final isWide = size.width >= 820;
-    final hPad = isWide ? 52.0 : 20.0;
+    final isWide = size.width >= 800;
+    final hPad = isWide ? 48.0 : 20.0;
     final bg = Theme.of(context).scaffoldBackgroundColor;
-    final backdrop = _item.backdropUrl ?? _item.posterUrl;
-    final heroH = (size.height * (isWide ? 0.64 : 0.48)).clamp(360.0, 600.0);
+    // 优先使用无烘焙文字的电影剧照，确保居中 ClearLogo 干净通透
+    final artwork = _item.backdropUrl ?? _item.posterUrl;
+    final heroH = (size.height * (isWide ? 0.62 : 0.54)).clamp(380.0, 600.0);
 
     final sources = _item.mediaSources;
     final currentSource = sources.isNotEmpty
@@ -146,24 +149,26 @@ class _DetailScreenState extends State<DetailScreen> {
         : null;
 
     return Scaffold(
+      backgroundColor: bg,
       body: Stack(
         children: [
           CustomScrollView(
+            physics: const BouncingScrollPhysics(),
             slivers: [
-              // 1. 全出血剧照舞台 + ClearLogo + 主 CTA
+              // 1. 全出血主视觉舞台 + ClearLogo + 主 CTA
               SliverToBoxAdapter(
                 child: SizedBox(
                   height: heroH,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (backdrop != null && backdrop.isNotEmpty)
+                      if (artwork != null && artwork.isNotEmpty)
                         Positioned.fill(
                           child: CachedNetworkImage(
-                            imageUrl: backdrop,
+                            imageUrl: artwork,
                             httpHeaders: headers,
                             fit: BoxFit.cover,
-                            alignment: const Alignment(0, -0.2),
+                            alignment: const Alignment(0, -0.18),
                             placeholder: (_, __) => const CinemaShimmer(),
                             errorWidget: (_, __, ___) =>
                                 Container(color: DongwenColors.bgElevatedDark),
@@ -173,6 +178,8 @@ class _DetailScreenState extends State<DetailScreen> {
                         Positioned.fill(
                           child: Container(color: DongwenColors.bgElevatedDark),
                         ),
+
+                      // 底部自然融进纯黑画布
                       Positioned(
                         left: 0,
                         right: 0,
@@ -195,30 +202,58 @@ class _DetailScreenState extends State<DetailScreen> {
                           ),
                         ),
                       ),
+
+                      if (isWide)
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: size.width * 0.48,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.centerLeft,
+                                  end: Alignment.centerRight,
+                                  colors: [
+                                    bg.withValues(alpha: 0.68),
+                                    bg.withValues(alpha: 0.22),
+                                    bg.withValues(alpha: 0.0),
+                                  ],
+                                  stops: const [0.0, 0.55, 1.0],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+
                       Positioned(
                         left: hPad,
-                        right: isWide ? size.width * 0.34 : hPad,
-                        bottom: 28,
+                        right: isWide ? size.width * 0.36 : hPad,
+                        bottom: 24,
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: isWide
+                              ? CrossAxisAlignment.start
+                              : CrossAxisAlignment.center,
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             _buildTitleOrLogo(headers, isWide),
-                            const SizedBox(height: 12),
-                            _buildMetaRow(currentSource),
+                            const SizedBox(height: 10),
+                            _buildMetaRow(currentSource, centered: !isWide),
                             if (_item.tagline.isNotEmpty) ...[
-                              const SizedBox(height: 10),
+                              const SizedBox(height: 8),
                               Text(
                                 _item.tagline,
+                                textAlign:
+                                    isWide ? TextAlign.left : TextAlign.center,
                                 style: const TextStyle(
-                                  fontSize: 14.5,
-                                  fontStyle: FontStyle.italic,
-                                  color: Color(0xFFD5DCE8),
+                                  fontSize: 13.5,
+                                  color: DongwenColors.textSecondaryDark,
                                 ),
                               ),
                             ],
-                            const SizedBox(height: 20),
-                            _buildActionRow(currentSource),
+                            const SizedBox(height: 18),
+                            _buildActionRow(currentSource, isWide),
                           ],
                         ),
                       ),
@@ -227,10 +262,10 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
               ),
 
-              // 2. 双栏内容与规格信息区
+              // 2. 简介、版本与媒体规格区
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 24),
+                  padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 22),
                   child: isWide
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -242,10 +277,10 @@ class _DetailScreenState extends State<DetailScreen> {
                                 currentSource,
                               ),
                             ),
-                            const SizedBox(width: 48),
+                            const SizedBox(width: 40),
                             Expanded(
                               flex: 7,
-                              child: _buildFactsColumn(currentSource),
+                              child: _buildFactsCard(currentSource),
                             ),
                           ],
                         )
@@ -253,8 +288,8 @@ class _DetailScreenState extends State<DetailScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             _buildOverviewAndVersions(sources, currentSource),
-                            const SizedBox(height: 20),
-                            _buildFactsColumn(currentSource),
+                            const SizedBox(height: 18),
+                            _buildFactsCard(currentSource),
                           ],
                         ),
                 ),
@@ -264,21 +299,21 @@ class _DetailScreenState extends State<DetailScreen> {
               if (_item.type == MediaItemType.series)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 28),
+                    padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 26),
                     child: _buildSeriesSection(headers, isWide),
                   ),
                 ),
 
-              // 4. 演职员表（圆形人像横滑货架）
+              // 4. 演职员表
               if (_item.people.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.only(bottom: 32),
+                    padding: const EdgeInsets.only(bottom: 30),
                     child: CinemaRail(
                       title: '演职员',
                       horizontalPadding: hPad,
-                      height: 146,
-                      spacing: 18,
+                      height: 142,
+                      spacing: 16,
                       itemCount: _item.people.length,
                       itemBuilder: (_, i) =>
                           _buildPersonCard(_item.people[i], headers),
@@ -289,38 +324,39 @@ class _DetailScreenState extends State<DetailScreen> {
               if (_loading)
                 const SliverToBoxAdapter(
                   child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 20),
-                    child: Center(
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Center(child: CupertinoActivityIndicator()),
                   ),
                 ),
-              const SliverToBoxAdapter(child: SizedBox(height: 48)),
+              const SliverToBoxAdapter(child: SizedBox(height: 44)),
             ],
           ),
 
-          // 左上角悬浮磨砂返回钮
+          // 左上角极简圆形返回钮
           Positioned(
             top: 0,
             left: 0,
             child: SafeArea(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(isWide ? 24 : 14, 14, 0, 0),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => Navigator.of(context).pop(),
-                    child: const GlassSurface(
-                      borderRadius: BorderRadius.all(Radius.circular(999)),
-                      blur: 20,
-                      tint: Color(0x990D1018),
-                      padding: EdgeInsets.all(11),
-                      child: Icon(
-                        Icons.arrow_back_ios_new_rounded,
-                        size: 18,
-                        color: Colors.white,
+                padding: EdgeInsets.fromLTRB(isWide ? 24 : 14, 12, 0, 0),
+                child: GestureDetector(
+                  onTap: () => Navigator.of(context).pop(),
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.48),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        width: 0.6,
                       ),
+                    ),
+                    child: const Icon(
+                      CupertinoIcons.chevron_left,
+                      size: 19,
+                      color: Colors.white,
                     ),
                   ),
                 ),
@@ -334,18 +370,20 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Widget _buildTitleOrLogo(Map<String, String> headers, bool isWide) {
     final fallback = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment:
+          isWide ? CrossAxisAlignment.start : CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
           _item.name,
           maxLines: 2,
+          textAlign: isWide ? TextAlign.left : TextAlign.center,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontSize: isWide ? 44 : 28,
+            fontSize: isWide ? 40 : 28,
             fontWeight: FontWeight.w800,
             height: 1.12,
-            letterSpacing: -1.0,
+            letterSpacing: -0.8,
             color: Colors.white,
           ),
         ),
@@ -355,9 +393,10 @@ class _DetailScreenState extends State<DetailScreen> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               _item.originalTitle,
+              textAlign: isWide ? TextAlign.left : TextAlign.center,
               style: const TextStyle(
-                fontSize: 13.5,
-                color: DongwenColors.textSecondaryDark,
+                fontSize: 13,
+                color: DongwenColors.textMutedDark,
               ),
             ),
           ),
@@ -368,28 +407,28 @@ class _DetailScreenState extends State<DetailScreen> {
 
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: isWide ? 420 : 260,
-        maxHeight: isWide ? 112 : 76,
+        maxWidth: isWide ? 380 : 260,
+        maxHeight: isWide ? 104 : 76,
       ),
       child: CachedNetworkImage(
         imageUrl: _item.logoUrl!,
         httpHeaders: headers,
         fit: BoxFit.contain,
-        alignment: Alignment.bottomLeft,
+        alignment: isWide ? Alignment.bottomLeft : Alignment.bottomCenter,
         placeholder: (_, __) => fallback,
         errorWidget: (_, __, ___) => fallback,
       ),
     );
   }
 
-  Widget _buildMetaRow(MediaSourceInfo? src) {
+  Widget _buildMetaRow(MediaSourceInfo? src, {required bool centered}) {
     final textParts = <String>[
       if (_item.year != null) '${_item.year}',
-      if (_item.genres.isNotEmpty) _item.genres.take(3).join(' / '),
+      if (_item.genres.isNotEmpty) _item.genres.take(2).join(' · '),
       if (_item.runtimeText.isNotEmpty) _item.runtimeText,
     ];
 
-    final codecBadges = <String>[
+    final codecs = <String>[
       if (src != null && src.resolutionTag.isNotEmpty) src.resolutionTag,
       if (src != null && src.videoRangeTag.isNotEmpty) src.videoRangeTag,
       if (src != null &&
@@ -400,8 +439,9 @@ class _DetailScreenState extends State<DetailScreen> {
     ];
 
     return Wrap(
-      spacing: 10,
-      runSpacing: 8,
+      alignment: centered ? WrapAlignment.center : WrapAlignment.start,
+      spacing: 8,
+      runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (_item.communityRating != null && _item.communityRating! > 0)
@@ -409,15 +449,15 @@ class _DetailScreenState extends State<DetailScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Icon(
-                Icons.star_rounded,
-                size: 16,
+                CupertinoIcons.star_fill,
+                size: 13.5,
                 color: DongwenColors.ratingAmber,
               ),
               const SizedBox(width: 4),
               Text(
                 _item.communityRating!.toStringAsFixed(1),
                 style: const TextStyle(
-                  fontSize: 14,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w700,
                   color: Colors.white,
                 ),
@@ -426,116 +466,154 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
         if (textParts.isNotEmpty)
           Text(
-            textParts.join('  ·  '),
+            textParts.join(' · '),
             style: const TextStyle(
-              fontSize: 13.5,
-              color: Color(0xFFD2D8E4),
+              fontSize: 13,
+              color: DongwenColors.textSecondaryDark,
             ),
           ),
-        if (_item.isRemux)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-            decoration: BoxDecoration(
-              gradient: DongwenColors.remuxGradient,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: const Text(
-              'REMUX',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w900,
-                color: Color(0xFF1A1205),
-                letterSpacing: 0.6,
-              ),
-            ),
-          ),
-        for (final b in codecBadges)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.42),
-                width: 0.8,
-              ),
-            ),
-            child: Text(
-              b,
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
-              ),
-            ),
-          ),
+        if (_item.isRemux) const AppleSpecGlyph(text: 'REMUX', gold: true),
+        for (final c in codecs) AppleSpecGlyph(text: c),
       ],
     );
   }
 
-  Widget _buildActionRow(MediaSourceInfo? currentSource) {
+  Widget _buildActionRow(MediaSourceInfo? currentSource, bool isWide) {
     final isSeries = _item.type == MediaItemType.series;
     final targetToPlay = isSeries
         ? (_episodes.isNotEmpty ? _episodes.first : null)
         : _item;
     final hasResume = !isSeries && _item.playbackPosition.inSeconds > 10;
+    final playLabel = isSeries
+        ? (_episodes.isNotEmpty
+            ? '播放 ${_episodes.first.episodeCode.isNotEmpty ? _episodes.first.episodeCode : "第 1 集"}'
+            : '加载剧集中...')
+        : (hasResume ? '继续播放 ${_fmt(_item.playbackPosition)}' : '立即播放');
 
-    return Wrap(
-      spacing: 12,
-      runSpacing: 10,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        ElevatedButton.icon(
-          onPressed: targetToPlay == null
-              ? null
-              : () => _startPlay(
-                    targetToPlay,
-                    mediaSourceId: isSeries ? null : currentSource?.id,
-                  ),
-          icon: const Icon(Icons.play_arrow_rounded, size: 22),
-          label: Text(
-            isSeries
-                ? (_episodes.isNotEmpty
-                    ? '播放 ${_episodes.first.episodeCode.isNotEmpty ? _episodes.first.episodeCode : "第 1 集"}'
-                    : '加载剧集中...')
-                : (hasResume
-                    ? '继续播放 ${_fmt(_item.playbackPosition)}'
-                    : '立即播放'),
+    if (!isWide) {
+      // 手机端：Apple TV iOS 通栏纯白大按钮 + 收藏按钮
+      return Row(
+        children: [
+          Expanded(
+            child: SizedBox(
+              height: 48,
+              child: CupertinoButton(
+                padding: EdgeInsets.zero,
+                borderRadius: BorderRadius.circular(12),
+                color: Colors.white,
+                disabledColor: Colors.white38,
+                onPressed: targetToPlay == null
+                    ? null
+                    : () => _startPlay(
+                          targetToPlay,
+                          mediaSourceId: isSeries ? null : currentSource?.id,
+                        ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      CupertinoIcons.play_fill,
+                      size: 16,
+                      color: Colors.black,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      playLabel,
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 15),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 48,
+            height: 48,
+            child: CupertinoButton(
+              padding: EdgeInsets.zero,
+              borderRadius: BorderRadius.circular(12),
+              color: DongwenColors.bgGroupedDark,
+              onPressed: _toggleFav,
+              child: Icon(
+                _isFavorite ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+                size: 20,
+                color: _isFavorite ? DongwenColors.danger : Colors.white,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        SizedBox(
+          height: 44,
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            borderRadius: BorderRadius.circular(11),
+            color: Colors.white,
+            disabledColor: Colors.white38,
+            onPressed: targetToPlay == null
+                ? null
+                : () => _startPlay(
+                      targetToPlay,
+                      mediaSourceId: isSeries ? null : currentSource?.id,
+                    ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  CupertinoIcons.play_fill,
+                  size: 16,
+                  color: Colors.black,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  playLabel,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: _toggleFav,
-            child: GlassSurface(
-              borderRadius: BorderRadius.circular(999),
-              blur: 20,
-              tint: const Color(0x48FFFFFF),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _isFavorite
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    size: 18,
-                    color: _isFavorite ? DongwenColors.danger : Colors.white,
+        const SizedBox(width: 10),
+        SizedBox(
+          height: 44,
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            borderRadius: BorderRadius.circular(11),
+            color: const Color(0x99242428),
+            onPressed: _toggleFav,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _isFavorite
+                      ? CupertinoIcons.heart_fill
+                      : CupertinoIcons.heart,
+                  size: 17,
+                  color: _isFavorite ? DongwenColors.danger : Colors.white,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _isFavorite ? '已收藏' : '收藏',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    _isFavorite ? '已收藏' : '加入收藏',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -554,47 +632,42 @@ class _DetailScreenState extends State<DetailScreen> {
           Text(
             _item.overview,
             style: const TextStyle(
-              fontSize: 15,
-              height: 1.75,
-              color: Color(0xFFC5CDD9),
+              fontSize: 14.5,
+              height: 1.7,
+              color: DongwenColors.textSecondaryDark,
             ),
           ),
-          const SizedBox(height: 22),
+          const SizedBox(height: 18),
         ],
         if (sources.length > 1) ...[
           const Text(
             '片源版本',
             style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
               color: DongwenColors.textMutedDark,
             ),
           ),
           const SizedBox(height: 10),
           Wrap(
-            spacing: 10,
-            runSpacing: 10,
+            spacing: 8,
+            runSpacing: 8,
             children: List.generate(sources.length, (i) {
               final s = sources[i];
               final selected = i == _selectedSourceIdx;
               return GestureDetector(
                 onTap: () => setState(() => _selectedSourceIdx = i),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
+                  duration: const Duration(milliseconds: 150),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
+                    horizontal: 13,
+                    vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(10),
                     color: selected
                         ? Colors.white
-                        : const Color(0x12FFFFFF),
-                    border: Border.all(
-                      color: selected
-                          ? Colors.transparent
-                          : DongwenColors.hairline,
-                    ),
+                        : DongwenColors.bgGroupedDark,
                   ),
                   child: Text(
                     s.sizeLabel.isNotEmpty
@@ -603,9 +676,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
-                      color: selected
-                          ? DongwenColors.bgDark
-                          : DongwenColors.textDark,
+                      color: selected ? Colors.black : Colors.white,
                     ),
                   ),
                 ),
@@ -617,7 +688,7 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  Widget _buildFactsColumn(MediaSourceInfo? src) {
+  Widget _buildFactsCard(MediaSourceInfo? src) {
     final directors = _item.people
         .where((p) => p.type.toLowerCase() == 'director')
         .map((p) => p.name)
@@ -648,11 +719,10 @@ class _DetailScreenState extends State<DetailScreen> {
     if (rows.isEmpty) return const SizedBox.shrink();
 
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: DongwenColors.bgElevatedDark,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: DongwenColors.hairline),
+        color: DongwenColors.bgGroupedDark,
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         children: [
@@ -661,7 +731,7 @@ class _DetailScreenState extends State<DetailScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 48,
+                  width: 44,
                   child: Text(
                     rows[i].$1,
                     style: const TextStyle(
@@ -676,7 +746,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     rows[i].$2,
                     style: const TextStyle(
                       fontSize: 13,
-                      color: DongwenColors.textDark,
+                      color: Colors.white,
                     ),
                   ),
                 ),
@@ -691,16 +761,15 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Widget _buildPersonCard(MediaPerson p, Map<String, String> headers) {
     return SizedBox(
-      width: 92,
+      width: 88,
       child: Column(
         children: [
           Container(
-            width: 78,
-            height: 78,
-            decoration: BoxDecoration(
+            width: 74,
+            height: 74,
+            decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              color: DongwenColors.bgCardDark,
-              border: Border.all(color: DongwenColors.hairline),
+              color: DongwenColors.bgGroupedDark,
             ),
             child: ClipOval(
               child: (p.imageUrl != null && p.imageUrl!.isNotEmpty)
@@ -714,16 +783,13 @@ class _DetailScreenState extends State<DetailScreen> {
                   : _personInitial(p.name),
             ),
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 8),
           Text(
             p.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
           ),
           if (p.role.isNotEmpty)
             Padding(
@@ -750,7 +816,7 @@ class _DetailScreenState extends State<DetailScreen> {
         name.isNotEmpty ? name.substring(0, 1) : '?',
         style: const TextStyle(
           fontSize: 22,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
           color: DongwenColors.textMutedDark,
         ),
       ),
@@ -763,35 +829,32 @@ class _DetailScreenState extends State<DetailScreen> {
       children: [
         if (_seasons.isNotEmpty) ...[
           SizedBox(
-            height: 38,
+            height: 36,
             child: ListView.separated(
+              physics: const BouncingScrollPhysics(),
               scrollDirection: Axis.horizontal,
               itemCount: _seasons.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (_, i) {
                 final s = _seasons[i];
                 final active = s.id == _selectedSeasonId;
-                return MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () => _selectSeason(s.id),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        color: active ? Colors.white : const Color(0x12FFFFFF),
-                      ),
-                      child: Text(
-                        s.name,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: active
-                              ? DongwenColors.bgDark
-                              : DongwenColors.textDark,
-                        ),
+                return GestureDetector(
+                  onTap: () => _selectSeason(s.id),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(horizontal: 15),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(9),
+                      color:
+                          active ? Colors.white : DongwenColors.bgGroupedDark,
+                    ),
+                    child: Text(
+                      s.name,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: active ? Colors.black : Colors.white,
                       ),
                     ),
                   ),
@@ -799,38 +862,37 @@ class _DetailScreenState extends State<DetailScreen> {
               },
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
         ],
         if (_loadingEpisodes)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 28),
-            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            child: Center(child: CupertinoActivityIndicator()),
           )
         else
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _episodes.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 12),
+            separatorBuilder: (_, __) => const SizedBox(height: 10),
             itemBuilder: (_, i) {
               final ep = _episodes[i];
               return InkWell(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(13),
                 onTap: () => _startPlay(ep),
                 child: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: DongwenColors.bgElevatedDark,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: DongwenColors.hairline),
+                    color: DongwenColors.bgGroupedDark,
+                    borderRadius: BorderRadius.circular(13),
                   ),
                   child: Row(
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(9),
                         child: SizedBox(
-                          width: isWide ? 200 : 136,
-                          height: isWide ? 112 : 76,
+                          width: isWide ? 190 : 128,
+                          height: isWide ? 107 : 72,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -841,21 +903,22 @@ class _DetailScreenState extends State<DetailScreen> {
                                   fit: BoxFit.cover,
                                   placeholder: (_, __) => const CinemaShimmer(),
                                   errorWidget: (_, __, ___) => Container(
-                                    color: DongwenColors.bgCardDark,
+                                    color: DongwenColors.bgTertiaryDark,
                                   ),
                                 )
                               else
-                                Container(color: DongwenColors.bgCardDark),
+                                Container(color: DongwenColors.bgTertiaryDark),
                               Center(
-                                child: GlassSurface(
-                                  borderRadius: BorderRadius.circular(999),
-                                  blur: 10,
-                                  tint: Colors.black.withValues(alpha: 0.45),
-                                  padding: const EdgeInsets.all(7),
+                                child: Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.45),
+                                    shape: BoxShape.circle,
+                                  ),
                                   child: const Icon(
-                                    Icons.play_arrow_rounded,
+                                    CupertinoIcons.play_fill,
                                     color: Colors.white,
-                                    size: 19,
+                                    size: 15,
                                   ),
                                 ),
                               ),
@@ -877,7 +940,7 @@ class _DetailScreenState extends State<DetailScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -889,7 +952,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                     '${ep.episodeCode}  ',
                                     style: const TextStyle(
                                       fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
+                                      fontWeight: FontWeight.w600,
                                       color: DongwenColors.accent,
                                     ),
                                   ),
@@ -899,14 +962,14 @@ class _DetailScreenState extends State<DetailScreen> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 15,
+                                      fontSize: 14.5,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
                                 if (ep.played)
                                   const Icon(
-                                    Icons.check_circle_rounded,
+                                    CupertinoIcons.check_mark_circled_solid,
                                     size: 16,
                                     color: DongwenColors.success,
                                   ),
@@ -914,7 +977,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             ),
                             if (ep.runtimeText.isNotEmpty)
                               Padding(
-                                padding: const EdgeInsets.only(top: 4),
+                                padding: const EdgeInsets.only(top: 3),
                                 child: Text(
                                   ep.runtimeText,
                                   style: const TextStyle(
@@ -925,15 +988,15 @@ class _DetailScreenState extends State<DetailScreen> {
                               ),
                             if (ep.overview.isNotEmpty)
                               Padding(
-                                padding: const EdgeInsets.only(top: 6),
+                                padding: const EdgeInsets.only(top: 5),
                                 child: Text(
                                   ep.overview,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12.5,
-                                    height: 1.45,
-                                    color: DongwenColors.textSecondaryDark,
+                                    fontSize: 12,
+                                    height: 1.4,
+                                    color: DongwenColors.textMutedDark,
                                   ),
                                 ),
                               ),

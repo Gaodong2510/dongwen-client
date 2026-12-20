@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -34,64 +35,67 @@ class _CategoryTileState extends State<CategoryTile> {
   (List<Color>, IconData, String) _styleFor(MediaLibrary lib) {
     if (lib.isRemuxLibrary) {
       return (
-        const [Color(0xFF3A2A10), Color(0xFF140E06)],
-        Icons.hd_rounded,
+        const [Color(0xFF332712), Color(0xFF141008)],
+        CupertinoIcons.sparkles,
         'UHD 蓝光原盘',
       );
     }
     final name = lib.name;
     if (name.contains('华语')) {
       return (
-        const [Color(0xFF2B181C), Color(0xFF110A0D)],
-        Icons.movie_creation_outlined,
+        const [Color(0xFF28191D), Color(0xFF120C0E)],
+        CupertinoIcons.film,
         '精选华语佳作',
       );
     }
     if (name.contains('外语') || name.contains('电影')) {
       return (
-        const [Color(0xFF142238), Color(0xFF0A0F1A)],
-        Icons.local_movies_outlined,
+        const [Color(0xFF1A222E), Color(0xFF101318)],
+        CupertinoIcons.film,
         '院线电影片库',
       );
     }
     if (name.contains('动画') || name.contains('动漫')) {
       return (
-        const [Color(0xFF24173A), Color(0xFF0E0A19)],
-        Icons.auto_awesome_outlined,
+        const [Color(0xFF231B32), Color(0xFF110E18)],
+        CupertinoIcons.sparkles,
         '动画与番剧',
       );
     }
-    if (name.contains('国产') || name.contains('日韩') || name.contains('欧美') || name.contains('剧')) {
+    if (name.contains('国产') ||
+        name.contains('日韩') ||
+        name.contains('欧美') ||
+        name.contains('剧')) {
       return (
-        const [Color(0xFF0E2934), Color(0xFF08131A)],
-        Icons.live_tv_rounded,
+        const [Color(0xFF16262E), Color(0xFF0D1418)],
+        CupertinoIcons.tv,
         '精选连续剧集',
       );
     }
     if (name.contains('综艺')) {
       return (
-        const [Color(0xFF301B2E), Color(0xFF130B14)],
-        Icons.mic_external_on_rounded,
+        const [Color(0xFF2B1C2A), Color(0xFF140E14)],
+        CupertinoIcons.mic,
         '热门综艺节目',
       );
     }
     if (name.contains('纪录')) {
       return (
-        const [Color(0xFF122C23), Color(0xFF081410)],
-        Icons.public_rounded,
+        const [Color(0xFF162822), Color(0xFF0D1412)],
+        CupertinoIcons.globe,
         '人文与自然纪实',
       );
     }
     if (name.contains('儿童')) {
       return (
-        const [Color(0xFF1A2B3C), Color(0xFF0B141E)],
-        Icons.child_care_rounded,
+        const [Color(0xFF1D2630), Color(0xFF10141A)],
+        CupertinoIcons.smiley,
         '合家欢少儿精选',
       );
     }
     return (
-      const [Color(0xFF182234), Color(0xFF0B0F18)],
-      Icons.video_library_outlined,
+      const [Color(0xFF222226), Color(0xFF121214)],
+      CupertinoIcons.square_grid_2x2,
       '媒体库频道',
     );
   }
@@ -174,9 +178,9 @@ class _CategoryTileState extends State<CategoryTile> {
                         begin: Alignment.topRight,
                         end: Alignment.bottomLeft,
                         colors: [
-                          colors.first.withValues(alpha: 0.18),
+                          colors.first.withValues(alpha: 0.16),
                           colors.last.withValues(alpha: 0.68),
-                          const Color(0xE807090F),
+                          const Color(0xEB000000),
                         ],
                         stops: const [0.0, 0.52, 1.0],
                       ),

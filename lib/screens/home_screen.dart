@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -68,7 +69,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     try {
-      // 第一阶段：核心首屏数据秒出（不等待全部分类）
       final results = await Future.wait<dynamic>([
         adapter.getLibraries().catchError((_) => <MediaLibrary>[]),
         adapter.getContinueWatching(limit: 16).catchError((_) => <MediaItem>[]),
@@ -88,7 +88,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
 
-      // 第二阶段：后台静默并发加载各片库货架及代表剧照
       final topLibs = libs.take(8).toList();
       await Future.wait(
         topLibs.map((lib) async {
@@ -139,7 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _openDetail(MediaItem item) {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CupertinoPageRoute<void>(
         builder: (_) => DetailScreen(
           appState: widget.appState,
           item: item,
@@ -154,7 +153,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CupertinoPageRoute<void>(
         builder: (_) => PlayerScreen(
           appState: widget.appState,
           item: item,
@@ -168,19 +167,19 @@ class _HomeScreenState extends State<HomeScreen> {
     final adapter = widget.appState.adapter;
     final headers = adapter?.imageHeaders ?? const <String, String>{};
     final width = MediaQuery.sizeOf(context).width;
-    final isWide = width >= 760;
-    final hPad = isWide ? 48.0 : 20.0;
-    final cardW = isWide ? 162.0 : 132.0;
-    final railH = cardW * 1.5 + 62;
-    final contW = isWide ? 292.0 : 248.0;
+    final isWide = width >= 800;
+    final hPad = isWide ? 40.0 : 18.0;
+    final cardW = isWide ? 156.0 : 122.0;
+    final railH = cardW * 1.5 + 58;
+    final contW = isWide ? 276.0 : 236.0;
     final contH = contW * 9 / 16 + 40;
-    final catW = isWide ? 236.0 : 190.0;
-    final catH = catW * 9 / 16 + 12;
+    final catW = isWide ? 222.0 : 176.0;
+    final catH = catW * 9 / 16 + 10;
 
     return Stack(
       children: [
         if (_loading && _latestAll.isEmpty)
-          const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
+          const Center(child: CupertinoActivityIndicator(radius: 14))
         else if (_error != null && _latestAll.isEmpty)
           _buildErrorView()
         else
@@ -188,7 +187,9 @@ class _HomeScreenState extends State<HomeScreen> {
             onRefresh: _load,
             color: DongwenColors.accent,
             child: CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
               slivers: [
                 if (_heroSlides.isNotEmpty)
                   SliverToBoxAdapter(
@@ -200,18 +201,18 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   )
                 else
-                  SliverToBoxAdapter(child: SizedBox(height: isWide ? 96 : 76)),
+                  const SliverToBoxAdapter(child: SizedBox(height: 60)),
 
-                // 1. 继续观看（Apple TV+ Up Next 16:9 剧照宽卡）
+                // 1. 继续观看（Apple TV+ Up Next）
                 if (_continueItems.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 4, bottom: 26),
+                      padding: const EdgeInsets.only(top: 10, bottom: 22),
                       child: CinemaRail(
                         title: '继续观看',
                         horizontalPadding: hPad,
                         height: contH,
-                        spacing: 18,
+                        spacing: 16,
                         itemCount: _continueItems.length,
                         itemBuilder: (_, i) {
                           final item = _continueItems[i];
@@ -227,16 +228,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
 
-                // 2. 媒体库 16:9 纯净剧照频道卡（零双文字重叠）
+                // 2. 媒体库频道卡
                 if (_libraries.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 28),
+                      padding: const EdgeInsets.only(bottom: 24),
                       child: CinemaRail(
                         title: '媒体库',
                         horizontalPadding: hPad,
                         height: catH,
-                        spacing: 16,
+                        spacing: 14,
                         itemCount: _libraries.length,
                         itemBuilder: (_, i) {
                           final lib = _libraries[i];
@@ -256,12 +257,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_latestAll.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 24),
+                      padding: const EdgeInsets.only(bottom: 20),
                       child: CinemaRail(
                         title: '最新入库',
                         horizontalPadding: hPad,
                         height: railH,
-                        spacing: 18,
+                        spacing: 15,
                         itemCount: _latestAll.length,
                         itemBuilder: (_, i) => PosterCard(
                           item: _latestAll[i],
@@ -278,13 +279,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   if ((_latestByLib[lib.id] ?? const []).isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.only(bottom: 24),
+                        padding: const EdgeInsets.only(bottom: 20),
                         child: CinemaRail(
                           title: lib.name,
                           subtitle: lib.isRemuxLibrary ? '无损蓝光原盘' : null,
                           horizontalPadding: hPad,
                           height: railH,
-                          spacing: 18,
+                          spacing: 15,
                           onSeeAll: () => widget.onOpenLibrary?.call(lib),
                           itemCount: _latestByLib[lib.id]!.length,
                           itemBuilder: (_, i) => PosterCard(
@@ -297,40 +298,23 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
 
-                const SliverToBoxAdapter(child: SizedBox(height: 110)),
+                const SliverToBoxAdapter(child: SizedBox(height: 96)),
               ],
             ),
           ),
 
-        // 仅手机端在首页显示顶部品牌标与线路药丸（桌面端统一由 MainShell 悬浮顶栏承担）
+        // 手机端：右上角仅保留一枚极克制的线路状态胶囊（不放多余网页大 Logo）
         if (!isWide)
           Positioned(
             top: 0,
-            left: 0,
             right: 0,
             child: SafeArea(
               bottom: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-                child: Row(
-                  children: [
-                    const DongwenLogoMark(size: 26),
-                    const SizedBox(width: 9),
-                    const Text(
-                      'DONGWEN',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 3.5,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const Spacer(),
-                    LinePillButton(
-                      appState: widget.appState,
-                      onSwitched: _load,
-                    ),
-                  ],
+                padding: const EdgeInsets.only(top: 10, right: 16),
+                child: LinePillButton(
+                  appState: widget.appState,
+                  onSwitched: _load,
                 ),
               ),
             ),
@@ -347,14 +331,14 @@ class _HomeScreenState extends State<HomeScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Icon(
-              Icons.cloud_off_rounded,
-              size: 46,
+              CupertinoIcons.wifi_slash,
+              size: 42,
               color: DongwenColors.textMutedDark,
             ),
             const SizedBox(height: 14),
-            Text(
-              '连接媒体库失败',
-              style: Theme.of(context).textTheme.titleMedium,
+            const Text(
+              '暂时无法连接媒体库',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 6),
             Text(
@@ -366,10 +350,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            ElevatedButton.icon(
+            CupertinoButton.filled(
               onPressed: _load,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('重试连接'),
+              child: const Text('重试连接'),
             ),
           ],
         ),

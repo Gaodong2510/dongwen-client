@@ -1,83 +1,88 @@
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Dongwen · 商业级纯黑影院视觉系统（Apple TV+ × Infuse × Forward 质感）
-/// 纯粹黑曜石画布 + 清晰中文字体排印 + 极克制光影层级 + 液态磨砂浮岛
+/// Dongwen · Apple TV / Infuse 8 极简原生视觉令牌
+/// 严格遵循 Apple OLED Dark Mode 灰阶体系（#000000 / #1C1C1E / #2C2C2E），
+/// 彻底告别网页感边框、厚重卡片与廉价高饱和色。
 class DongwenColors {
-  // True OLED Obsidian
-  static const Color bgDark = Color(0xFF06070A);
-  static const Color bgElevatedDark = Color(0xFF0E1016);
-  static const Color bgCardDark = Color(0xFF13161F);
-  static const Color bgInputDark = Color(0xFF171B26);
-  static const Color bgGlassDark = Color(0xBD10131C);
-  static const Color bgGlassHeavyDark = Color(0xE80C0F16);
+  // Apple System OLED Dark Palette
+  static const Color bgDark = Color(0xFF000000);
+  static const Color bgElevatedDark = Color(0xFF141416);
+  static const Color bgGroupedDark = Color(0xFF1C1C1E);
+  static const Color bgCardDark = Color(0xFF1C1C1E);
+  static const Color bgTertiaryDark = Color(0xFF2C2C2E);
+  static const Color bgInputDark = Color(0xFF1C1C1E);
+  static const Color bgGlassDark = Color(0xCC161618);
+  static const Color bgGlassHeavyDark = Color(0xEA121214);
 
-  // Typography Hierarchy
-  static const Color textDark = Color(0xFFF4F6FA);
-  static const Color textSecondaryDark = Color(0xFFA7B0C0);
-  static const Color textMutedDark = Color(0xFF6F7888);
-  static const Color textFaintDark = Color(0xFF474F5E);
+  // Apple System Label Hierarchy
+  static const Color textDark = Color(0xFFFFFFFF);
+  static const Color textSecondaryDark = Color(0xB8EBEBF5); // ~72%
+  static const Color textMutedDark = Color(0x99EBEBF5); // 60%
+  static const Color textFaintDark = Color(0x52EBEBF5); // 32%
 
-  // Refined Accents
-  static const Color accent = Color(0xFF5AC8FA);
-  static const Color accentSoft = Color(0xFFB3E5FF);
-  static const Color accentDeep = Color(0xFF1E7BC4);
-  static const Color accentInk = Color(0xFF040911);
+  // Apple System Accents
+  static const Color accent = Color(0xFF0A84FF); // Apple iOS/macOS System Blue
+  static const Color accentSoft = Color(0xFF64D2FF); // Apple System Cyan
+  static const Color accentDeep = Color(0xFF0066CC);
+  static const Color accentInk = Color(0xFFFFFFFF);
 
-  // Brushed Champagne Gold (strictly for REMUX & Ratings)
-  static const Color remuxGold = Color(0xFFE2BE73);
-  static const Color remuxGoldDeep = Color(0xFFA67C32);
-  static const Color ratingAmber = Color(0xFFF3C259);
+  // Brushed Champagne Gold (REMUX & Ratings only)
+  static const Color remuxGold = Color(0xFFE5C07B);
+  static const Color remuxGoldDeep = Color(0xFFB5893D);
+  static const Color ratingAmber = Color(0xFFFFD60A);
 
-  // Semantic
-  static const Color success = Color(0xFF34D399);
-  static const Color warning = Color(0xFFFBBF24);
-  static const Color danger = Color(0xFFFF6B81);
+  // Apple Semantic Colors
+  static const Color success = Color(0xFF30D158);
+  static const Color warning = Color(0xFFFF9F0A);
+  static const Color danger = Color(0xFFFF453A);
 
-  // Ultra-subtle specular borders
-  static const Color hairline = Color(0x14FFFFFF);
-  static const Color hairlineStrong = Color(0x28FFFFFF);
+  // Hairline Separators (0.5px feel)
+  static const Color hairline = Color(0x1FFFFFFF);
+  static const Color hairlineStrong = Color(0x33FFFFFF);
+  static const Color separator = Color(0x28545458);
 
-  // Optional Light Theme
-  static const Color bgLight = Color(0xFFF3F5F8);
+  // Apple Light Mode (Optional)
+  static const Color bgLight = Color(0xFFF2F2F7);
   static const Color bgCardLight = Color(0xFFFFFFFF);
-  static const Color textLight = Color(0xFF0D131E);
-  static const Color textMutedLight = Color(0xFF5C677A);
+  static const Color textLight = Color(0xFF000000);
+  static const Color textMutedLight = Color(0x993C3C43);
   static const Color accentLight = Color(0xFF007AFF);
 
   static const LinearGradient accentGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFF9EE6FF), Color(0xFF5AC8FA), Color(0xFF2882D6)],
+    colors: [Color(0xFF64D2FF), Color(0xFF0A84FF)],
   );
 
   static const LinearGradient remuxGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFF3D89A), Color(0xFFC5963E)],
+    colors: [Color(0xFFF2D694), Color(0xFFC79B44)],
   );
 
   static const List<String> fontFallback = [
+    '.SF Pro Display',
+    '.SF Pro Text',
     'PingFang SC',
     'Noto Sans CJK SC',
     'Noto Sans SC',
     'Microsoft YaHei UI',
     'Microsoft YaHei',
-    'Hiragino Sans GB',
-    'SF Pro Display',
     'Segoe UI',
     'sans-serif',
   ];
 }
 
-/// 液态磨砂玻璃容器（带极细顶部镜面高光）
+/// 原生级半透明磨砂材质（在 Linux 软件 OpenGLES 下自动降级为通透分层暗玻璃，避免 Impeller SaveLayer 黑块 Bug）
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
     required this.child,
-    this.borderRadius = const BorderRadius.all(Radius.circular(18)),
+    this.borderRadius = const BorderRadius.all(Radius.circular(14)),
     this.padding,
     this.blur = 28,
     this.tint,
@@ -99,15 +104,12 @@ class GlassSurface extends StatelessWidget {
     final bg = tint ??
         (isDark
             ? DongwenColors.bgGlassDark
-            : Colors.white.withValues(alpha: 0.86));
+            : Colors.white.withValues(alpha: 0.84));
     final border = borderColor ??
         (isDark
-            ? DongwenColors.hairlineStrong
+            ? DongwenColors.hairline
             : Colors.black.withValues(alpha: 0.08));
 
-    // Flutter 3.50 Linux Impeller OpenGLESSDF (llvmpipe/WSLg) has a SaveLayer
-    // readback bug where BackdropFilter inside Stacks wipes sibling imagery
-    // outside its bounds to black. Use crisp layered translucent glass on Linux.
     final useRealBlur =
         !kIsWeb && defaultTargetPlatform != TargetPlatform.linux && blur > 0;
 
@@ -116,19 +118,9 @@ class GlassSurface extends StatelessWidget {
       decoration: BoxDecoration(
         color: useRealBlur
             ? bg
-            : bg.withValues(alpha: (bg.a * 1.18).clamp(0.72, 0.94)),
+            : bg.withValues(alpha: (bg.a * 1.15).clamp(0.76, 0.95)),
         borderRadius: borderRadius,
-        border: Border.all(color: border, width: 0.75),
-        gradient: isDark
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.white.withValues(alpha: 0.06),
-                  Colors.transparent,
-                ],
-              )
-            : null,
+        border: Border.all(color: border, width: 0.5),
       ),
       child: child,
     );
@@ -151,9 +143,48 @@ class GlassSurface extends StatelessWidget {
   }
 }
 
-/// 极简建筑感冬温光圈标识（CustomPainter，取代普通 Material 图标）
+/// Apple TV 风格单色极细规格徽标（4K / DV / HDR / Atmos / HEVC）
+class AppleSpecGlyph extends StatelessWidget {
+  const AppleSpecGlyph({
+    super.key,
+    required this.text,
+    this.gold = false,
+  });
+
+  final String text;
+  final bool gold;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: gold ? DongwenColors.remuxGold.withValues(alpha: 0.16) : null,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: gold
+              ? DongwenColors.remuxGold.withValues(alpha: 0.85)
+              : Colors.white.withValues(alpha: 0.42),
+          width: 0.85,
+        ),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: gold ? DongwenColors.remuxGold : Colors.white.withValues(alpha: 0.92),
+          height: 1.1,
+        ),
+      ),
+    );
+  }
+}
+
+/// 极简 Squircle 品牌标（对齐 iOS App Icon 几何比例）
 class DongwenLogoMark extends StatelessWidget {
-  const DongwenLogoMark({super.key, this.size = 34});
+  const DongwenLogoMark({super.key, this.size = 32});
 
   final double size;
 
@@ -162,66 +193,46 @@ class DongwenLogoMark extends StatelessWidget {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(painter: _DongwenMarkPainter()),
+      child: CustomPaint(painter: _DongwenSquirclePainter()),
     );
   }
 }
 
-class _DongwenMarkPainter extends CustomPainter {
+class _DongwenSquirclePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final rrect = RRect.fromRectAndRadius(
       rect,
-      Radius.circular(size.width * 0.28),
+      Radius.circular(size.width * 0.24),
     );
 
-    // 暗金属底座
     final bgPaint = Paint()
       ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFF212B3E), Color(0xFF0D1119)],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFF282A30), Color(0xFF141519)],
       ).createShader(rect);
     canvas.drawRRect(rrect, bgPaint);
 
-    // 极细镜面外描边
     final rimPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.032
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0x99A5E6FF), Color(0x22FFFFFF), Color(0x555AC8FA)],
-      ).createShader(rect);
-    canvas.drawRRect(rrect.deflate(size.width * 0.02), rimPaint);
+      ..strokeWidth = size.width * 0.028
+      ..color = Colors.white.withValues(alpha: 0.18);
+    canvas.drawRRect(rrect.deflate(size.width * 0.015), rimPaint);
 
-    // 柔和内部冰蓝光晕
-    final glowPaint = Paint()
-      ..shader = RadialGradient(
-        center: const Alignment(-0.25, -0.3),
-        radius: 0.9,
-        colors: [
-          DongwenColors.accent.withValues(alpha: 0.26),
-          Colors.transparent,
-        ],
-      ).createShader(rect);
-    canvas.drawRRect(rrect, glowPaint);
-
-    // 极简影院光束三角形（圆角路径）
     final cx = size.width * 0.53;
     final cy = size.height * 0.50;
-    final r = size.width * 0.23;
+    final r = size.width * 0.22;
     final path = Path()
-      ..moveTo(cx - r * 0.65, cy - r * 0.88)
-      ..lineTo(cx + r * 0.95, cy)
-      ..lineTo(cx - r * 0.65, cy + r * 0.88)
+      ..moveTo(cx - r * 0.62, cy - r * 0.86)
+      ..lineTo(cx + r * 0.92, cy)
+      ..lineTo(cx - r * 0.62, cy + r * 0.86)
       ..close();
 
     final playPaint = Paint()
-      ..shader = DongwenColors.accentGradient.createShader(rect)
-      ..style = PaintingStyle.fill
-      ..strokeJoin = StrokeJoin.round;
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
     canvas.drawPath(path, playPaint);
   }
 
@@ -229,7 +240,7 @@ class _DongwenMarkPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// 商业级深色金属扫光骨架屏（加载海报/剧照时零灰块）
+/// 极简静谧骨架屏（深灰微光扫过）
 class CinemaShimmer extends StatefulWidget {
   const CinemaShimmer({
     super.key,
@@ -251,7 +262,7 @@ class _CinemaShimmerState extends State<CinemaShimmer>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1450),
+      duration: const Duration(milliseconds: 1400),
     )..repeat();
   }
 
@@ -272,12 +283,12 @@ class _CinemaShimmerState extends State<CinemaShimmer>
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
-                begin: Alignment(v - 0.8, -0.3),
-                end: Alignment(v + 0.8, 0.3),
+                begin: Alignment(v - 0.8, -0.2),
+                end: Alignment(v + 0.8, 0.2),
                 colors: const [
-                  Color(0xFF10131B),
-                  Color(0xFF1B202E),
-                  Color(0xFF10131B),
+                  Color(0xFF141416),
+                  Color(0xFF222226),
+                  Color(0xFF141416),
                 ],
                 stops: const [0.0, 0.5, 1.0],
               ),
@@ -292,40 +303,21 @@ class _CinemaShimmerState extends State<CinemaShimmer>
 
 class DongwenTheme {
   static TextTheme _buildTextTheme(TextTheme base, Color textColor) {
-    return base
-        .apply(
-          fontFamily: 'Noto Sans CJK SC',
-          fontFamilyFallback: DongwenColors.fontFallback,
-          bodyColor: textColor,
-          displayColor: textColor,
-        )
-        .copyWith(
-          headlineLarge: TextStyle(
-            fontFamily: 'Noto Sans CJK SC',
-            fontFamilyFallback: DongwenColors.fontFallback,
-            fontSize: 32,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.6,
-            color: textColor,
-          ),
-          titleLarge: TextStyle(
-            fontFamily: 'Noto Sans CJK SC',
-            fontFamilyFallback: DongwenColors.fontFallback,
-            fontSize: 20,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.3,
-            color: textColor,
-          ),
-        );
+    return base.apply(
+      fontFamily: 'Noto Sans CJK SC',
+      fontFamilyFallback: DongwenColors.fontFallback,
+      bodyColor: textColor,
+      displayColor: textColor,
+    );
   }
 
   static ThemeData dark() {
     const scheme = ColorScheme.dark(
       primary: DongwenColors.accent,
-      onPrimary: DongwenColors.accentInk,
+      onPrimary: Colors.white,
       secondary: Colors.white,
-      onSecondary: DongwenColors.bgDark,
-      surface: DongwenColors.bgElevatedDark,
+      onSecondary: Colors.black,
+      surface: DongwenColors.bgGroupedDark,
       onSurface: DongwenColors.textDark,
       error: DongwenColors.danger,
       onError: Colors.white,
@@ -337,71 +329,76 @@ class DongwenTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: DongwenColors.bgDark,
       canvasColor: DongwenColors.bgDark,
-      cardColor: DongwenColors.bgCardDark,
-      dividerColor: DongwenColors.hairline,
+      cardColor: DongwenColors.bgGroupedDark,
+      dividerColor: DongwenColors.separator,
+      cupertinoOverrideTheme: const CupertinoThemeData(
+        brightness: Brightness.dark,
+        primaryColor: DongwenColors.accent,
+        scaffoldBackgroundColor: DongwenColors.bgDark,
+        barBackgroundColor: Color(0xCC121214),
+      ),
       textTheme: _buildTextTheme(base.textTheme, DongwenColors.textDark),
       primaryTextTheme:
           _buildTextTheme(base.primaryTextTheme, DongwenColors.textDark),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
-        foregroundColor: DongwenColors.textDark,
+        foregroundColor: Colors.white,
         elevation: 0,
         scrolledUnderElevation: 0,
       ),
+      // 彻底去除网页感粗框 OutlineInputBorder，采用 Apple 原生无边框输入样式
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: DongwenColors.bgInputDark,
+        fillColor: DongwenColors.bgGroupedDark,
         hintStyle: const TextStyle(
           color: DongwenColors.textFaintDark,
-          fontSize: 14,
+          fontSize: 15,
         ),
-        labelStyle: const TextStyle(
-          color: DongwenColors.textMutedDark,
-          fontSize: 13.5,
-        ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: DongwenColors.hairline),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: DongwenColors.hairline),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: DongwenColors.accent, width: 1.3),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(
+            color: DongwenColors.accent.withValues(alpha: 0.6),
+            width: 1.0,
+          ),
         ),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: Colors.white,
-          foregroundColor: DongwenColors.bgDark,
+          foregroundColor: Colors.black,
           textStyle: const TextStyle(
             fontFamily: 'Noto Sans CJK SC',
             fontFamilyFallback: DongwenColors.fontFallback,
-            fontWeight: FontWeight.w700,
-            fontSize: 14.5,
-            letterSpacing: 0.2,
+            fontWeight: FontWeight.w600,
+            fontSize: 15.5,
+            letterSpacing: -0.1,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 15),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(12),
           ),
           elevation: 0,
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: DongwenColors.bgCardDark,
+        backgroundColor: DongwenColors.bgTertiaryDark,
         contentTextStyle: const TextStyle(
-          color: DongwenColors.textDark,
+          color: Colors.white,
           fontFamily: 'Noto Sans CJK SC',
           fontFamilyFallback: DongwenColors.fontFallback,
         ),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: DongwenColors.hairlineStrong),
+          borderRadius: BorderRadius.circular(12),
         ),
         behavior: SnackBarBehavior.floating,
       ),
@@ -416,11 +413,11 @@ class DongwenTheme {
     const scheme = ColorScheme.light(
       primary: DongwenColors.accentLight,
       onPrimary: Colors.white,
-      secondary: DongwenColors.textLight,
+      secondary: Colors.black,
       onSecondary: Colors.white,
       surface: DongwenColors.bgCardLight,
       onSurface: DongwenColors.textLight,
-      error: Color(0xFFDC2626),
+      error: Color(0xFFFF3B30),
       onError: Colors.white,
     );
 
@@ -430,40 +427,36 @@ class DongwenTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: DongwenColors.bgLight,
       cardColor: DongwenColors.bgCardLight,
-      dividerColor: const Color(0x140D131E),
+      dividerColor: const Color(0x1F3C3C43),
+      cupertinoOverrideTheme: const CupertinoThemeData(
+        brightness: Brightness.light,
+        primaryColor: DongwenColors.accentLight,
+        scaffoldBackgroundColor: DongwenColors.bgLight,
+      ),
       textTheme: _buildTextTheme(base.textTheme, DongwenColors.textLight),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: Colors.white,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Color(0x1A0D131E)),
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: Color(0x1A0D131E)),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide:
-              const BorderSide(color: DongwenColors.accentLight, width: 1.3),
-        ),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: DongwenColors.textLight,
+          backgroundColor: Colors.black,
           foregroundColor: Colors.white,
           textStyle: const TextStyle(
             fontFamily: 'Noto Sans CJK SC',
             fontFamilyFallback: DongwenColors.fontFallback,
-            fontWeight: FontWeight.w700,
-            fontSize: 14.5,
+            fontWeight: FontWeight.w600,
+            fontSize: 15.5,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 15),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(12),
           ),
           elevation: 0,
         ),

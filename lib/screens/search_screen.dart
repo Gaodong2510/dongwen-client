@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -8,6 +9,7 @@ import '../theme/dongwen_theme.dart';
 import '../widgets/poster_card.dart';
 import 'detail_screen.dart';
 
+/// 原生 iOS / Apple TV 搜索页（CupertinoSearchTextField + 弹性瀑布流）
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, required this.appState});
 
@@ -41,7 +43,7 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 320), () => _search(value));
+    _debounce = Timer(const Duration(milliseconds: 300), () => _search(value));
   }
 
   Future<void> _search(String query) async {
@@ -67,49 +69,50 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final isWide = width >= 760;
-    final hPad = isWide ? 44.0 : 20.0;
+    final isWide = width >= 800;
+    final contentW = isWide ? width - 225 : width;
+    final hPad = isWide ? 36.0 : 18.0;
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((width - hPad * 2) / (isWide ? 182 : 128)).floor().clamp(3, 9);
+        ((contentW - hPad * 2) / (isWide ? 172 : 122)).floor().clamp(3, 8);
 
     return SafeArea(
+      bottom: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(hPad, isWide ? 82 : 18, hPad, 20),
+            padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  '搜索片库',
+                  '搜索',
                   style: TextStyle(
                     fontSize: 30,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     letterSpacing: -0.6,
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 660),
-                  child: TextField(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: CupertinoSearchTextField(
                     controller: _ctrl,
                     onChanged: _onChanged,
                     onSubmitted: _search,
-                    decoration: InputDecoration(
-                      hintText: '搜索电影、剧集、REMUX 原盘片名...',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _ctrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.close_rounded, size: 19),
-                              onPressed: () {
-                                _ctrl.clear();
-                                _onChanged('');
-                              },
-                            )
-                          : null,
+                    placeholder: '电影、剧集、REMUX 原盘...',
+                    backgroundColor: DongwenColors.bgGroupedDark,
+                    style: const TextStyle(color: Colors.white, fontSize: 15),
+                    placeholderStyle: const TextStyle(
+                      color: DongwenColors.textMutedDark,
+                      fontSize: 15,
+                    ),
+                    borderRadius: BorderRadius.circular(11),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 11,
                     ),
                   ),
                 ),
@@ -118,23 +121,20 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           Expanded(
             child: _loading
-                ? const Center(
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  )
+                ? const Center(child: CupertinoActivityIndicator(radius: 13))
                 : !_searched
-                    ? Center(
+                    ? const Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.movie_filter_outlined,
-                              size: 50,
-                              color: DongwenColors.textFaintDark
-                                  .withValues(alpha: 0.7),
+                              CupertinoIcons.search,
+                              size: 44,
+                              color: DongwenColors.textFaintDark,
                             ),
-                            const SizedBox(height: 14),
-                            const Text(
-                              '输入片名或关键词，瞬时检索当前媒体库',
+                            SizedBox(height: 12),
+                            Text(
+                              '输入片名，检索当前媒体库全部作品',
                               style: TextStyle(
                                 color: DongwenColors.textMutedDark,
                               ),
@@ -152,12 +152,13 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                           )
                         : GridView.builder(
-                            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 110),
+                            physics: const BouncingScrollPhysics(),
+                            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 100),
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: cols,
-                              crossAxisSpacing: 18,
-                              mainAxisSpacing: 22,
+                              crossAxisSpacing: 14,
+                              mainAxisSpacing: 18,
                               childAspectRatio: 0.56,
                             ),
                             itemCount: _results.length,
@@ -170,7 +171,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                   imageHeaders: headers,
                                   onTap: () {
                                     Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
+                                      CupertinoPageRoute<void>(
                                         builder: (_) => DetailScreen(
                                           appState: widget.appState,
                                           item: item,

@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -100,9 +101,9 @@ class _PosterCardState extends State<PosterCard> {
                                 borderColor: Colors.white38,
                                 padding: const EdgeInsets.all(11),
                                 child: const Icon(
-                                  Icons.play_arrow_rounded,
+                                  CupertinoIcons.play_fill,
                                   color: Colors.white,
-                                  size: 24,
+                                  size: 20,
                                 ),
                               ),
                             ),
@@ -152,7 +153,7 @@ class _PosterCardState extends State<PosterCard> {
                                 minHeight: 2.8,
                                 backgroundColor: Colors.white24,
                                 valueColor: const AlwaysStoppedAnimation(
-                                  DongwenColors.accent,
+                                  Colors.white,
                                 ),
                               ),
                             ),
@@ -211,7 +212,7 @@ class _PosterCardState extends State<PosterCard> {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF171B26), Color(0xFF0D1018)],
+          colors: [Color(0xFF222224), Color(0xFF141416)],
         ),
       ),
       alignment: Alignment.center,
@@ -220,8 +221,8 @@ class _PosterCardState extends State<PosterCard> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.local_movies_outlined,
-            size: 26,
+            CupertinoIcons.film,
+            size: 24,
             color: DongwenColors.textFaintDark.withValues(alpha: 0.9),
           ),
           const SizedBox(height: 8),

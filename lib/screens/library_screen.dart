@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
@@ -11,10 +12,12 @@ class LibraryScreen extends StatefulWidget {
     super.key,
     required this.appState,
     this.initialLibrary,
+    this.initialFavoritesOnly = false,
   });
 
   final AppState appState;
   final MediaLibrary? initialLibrary;
+  final bool initialFavoritesOnly;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -38,6 +41,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     _selectedLibId = widget.initialLibrary?.id;
+    _onlyFavorites = widget.initialFavoritesOnly;
     _scrollCtrl.addListener(_onScroll);
     widget.appState.addListener(_onStateChanged);
     _initLoad();
@@ -46,9 +50,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void didUpdateWidget(covariant LibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialLibrary != null &&
-        widget.initialLibrary!.id != oldWidget.initialLibrary?.id) {
-      _selectedLibId = widget.initialLibrary!.id;
+    final libChanged = widget.initialLibrary?.id != oldWidget.initialLibrary?.id;
+    final favChanged =
+        widget.initialFavoritesOnly != oldWidget.initialFavoritesOnly;
+    if (libChanged || favChanged) {
+      _selectedLibId = widget.initialLibrary?.id;
+      _onlyFavorites = widget.initialFavoritesOnly;
       _reloadItems();
     }
   }
@@ -139,61 +146,90 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  String get _pageTitle {
+    if (_onlyFavorites) return '我的收藏';
+    if (_selectedLibId != null) {
+      for (final l in _libraries) {
+        if (l.id == _selectedLibId) return l.name;
+      }
+    }
+    return '片库';
+  }
+
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    final isWide = width >= 760;
-    final hPad = isWide ? 44.0 : 20.0;
+    final isWide = width >= 800;
+    final contentW = isWide ? width - 225 : width;
+    final hPad = isWide ? 36.0 : 18.0;
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((width - hPad * 2) / (isWide ? 182 : 128)).floor().clamp(3, 9);
+        ((contentW - hPad * 2) / (isWide ? 172 : 122)).floor().clamp(3, 8);
 
     return SafeArea(
+      bottom: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(hPad, isWide ? 82 : 18, hPad, 16),
+            padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 12),
             child: Row(
               children: [
-                const Text(
-                  '片库',
-                  style: TextStyle(
+                Text(
+                  _pageTitle,
+                  style: const TextStyle(
                     fontSize: 30,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     letterSpacing: -0.6,
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 if (_totalCount > 0)
-                  Text(
-                    '$_totalCount 部作品',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      color: DongwenColors.textMutedDark,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      '$_totalCount',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: DongwenColors.textMutedDark,
+                      ),
                     ),
                   ),
                 const Spacer(),
-                _filterToggle(),
-                const SizedBox(width: 10),
+                if (!isWide)
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    onPressed: () {
+                      setState(() => _onlyFavorites = !_onlyFavorites);
+                      _reloadItems();
+                    },
+                    child: Icon(
+                      _onlyFavorites
+                          ? CupertinoIcons.heart_fill
+                          : CupertinoIcons.heart,
+                      size: 20,
+                      color: _onlyFavorites
+                          ? DongwenColors.danger
+                          : DongwenColors.textSecondaryDark,
+                    ),
+                  ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
-                    color: const Color(0x12FFFFFF),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: DongwenColors.hairline),
+                    color: DongwenColors.bgGroupedDark,
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       value: _sortBy,
                       isDense: true,
-                      borderRadius: BorderRadius.circular(14),
-                      dropdownColor: DongwenColors.bgElevatedDark,
+                      borderRadius: BorderRadius.circular(12),
+                      dropdownColor: DongwenColors.bgTertiaryDark,
                       style: const TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: DongwenColors.textDark,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white,
                       ),
                       items: const [
                         DropdownMenuItem(
@@ -225,29 +261,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
 
-          // 极简分类胶囊栏
-          SizedBox(
-            height: 38,
-            child: ListView(
-              padding: EdgeInsets.symmetric(horizontal: hPad),
-              scrollDirection: Axis.horizontal,
-              children: [
-                _libChip('全部片库', null, false),
-                const SizedBox(width: 10),
-                for (final lib in _libraries) ...[
-                  _libChip(lib.name, lib.id, lib.isRemuxLibrary),
-                  const SizedBox(width: 10),
+          // 手机端提供横向分类筛选（桌面端侧栏已有全部片库直达）
+          if (!isWide && _libraries.isNotEmpty) ...[
+            SizedBox(
+              height: 34,
+              child: ListView(
+                physics: const BouncingScrollPhysics(),
+                padding: EdgeInsets.symmetric(horizontal: hPad),
+                scrollDirection: Axis.horizontal,
+                children: [
+                  _libChip('全部', null, false),
+                  const SizedBox(width: 8),
+                  for (final lib in _libraries) ...[
+                    _libChip(lib.name, lib.id, lib.isRemuxLibrary),
+                    const SizedBox(width: 8),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 18),
+            const SizedBox(height: 14),
+          ],
 
           Expanded(
             child: _loading
-                ? const Center(
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  )
+                ? const Center(child: CupertinoActivityIndicator(radius: 13))
                 : _items.isEmpty
                     ? const Center(
                         child: Text(
@@ -259,21 +296,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         onRefresh: _reloadItems,
                         child: GridView.builder(
                           controller: _scrollCtrl,
-                          padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 110),
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
+                          padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 100),
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: cols,
-                            crossAxisSpacing: 18,
-                            mainAxisSpacing: 22,
+                            crossAxisSpacing: 14,
+                            mainAxisSpacing: 18,
                             childAspectRatio: 0.56,
                           ),
                           itemCount: _items.length + (_loadingMore ? 1 : 0),
                           itemBuilder: (_, i) {
                             if (i >= _items.length) {
                               return const Center(
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
+                                child: CupertinoActivityIndicator(),
                               );
                             }
                             final item = _items[i];
@@ -284,7 +322,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 imageHeaders: headers,
                                 onTap: () {
                                   Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
+                                    CupertinoPageRoute<void>(
                                       builder: (_) => DetailScreen(
                                         appState: widget.appState,
                                         item: item,
@@ -303,93 +341,34 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _filterToggle() {
+  Widget _libChip(String label, String? id, bool isRemux) {
+    final selected = _selectedLibId == id && !_onlyFavorites;
     return GestureDetector(
       onTap: () {
-        setState(() => _onlyFavorites = !_onlyFavorites);
+        setState(() {
+          _onlyFavorites = false;
+          _selectedLibId = id;
+        });
         _reloadItems();
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        alignment: Alignment.center,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(999),
-          color: _onlyFavorites
-              ? DongwenColors.danger.withValues(alpha: 0.16)
-              : const Color(0x12FFFFFF),
-          border: Border.all(
-            color: _onlyFavorites
-                ? DongwenColors.danger.withValues(alpha: 0.55)
-                : DongwenColors.hairline,
-          ),
+          borderRadius: BorderRadius.circular(9),
+          color: selected
+              ? (isRemux ? DongwenColors.remuxGold : Colors.white)
+              : DongwenColors.bgGroupedDark,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              _onlyFavorites
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
-              size: 15,
-              color: _onlyFavorites
-                  ? DongwenColors.danger
-                  : DongwenColors.textSecondaryDark,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              '仅看收藏',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: _onlyFavorites
-                    ? Colors.white
-                    : DongwenColors.textSecondaryDark,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _libChip(String label, String? id, bool isRemux) {
-    final selected = _selectedLibId == id;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: () {
-          if (_selectedLibId == id) return;
-          setState(() => _selectedLibId = id);
-          _reloadItems();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected
-                ? (isRemux ? DongwenColors.remuxGold : Colors.white)
-                : const Color(0x10FFFFFF),
-            border: Border.all(
-              color: selected
-                  ? Colors.transparent
-                  : (isRemux
-                      ? DongwenColors.remuxGold.withValues(alpha: 0.4)
-                      : DongwenColors.hairline),
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected
-                  ? DongwenColors.bgDark
-                  : (isRemux
-                      ? DongwenColors.remuxGold
-                      : DongwenColors.textDark),
-            ),
+                ? Colors.black
+                : (isRemux ? DongwenColors.remuxGold : Colors.white),
           ),
         ),
       ),
