@@ -405,11 +405,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         const DongwenLogoMark(size: 28),
                         const SizedBox(width: 9),
                         Text(
-                          'DONGWEN',
+                          'DONGWEN PLAYER',
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 13,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: 2.2,
+                            letterSpacing: 1.8,
                             color: t > 0.5 && !dw.isDark
                                 ? dw.textPrimary
                                 : Colors.white,

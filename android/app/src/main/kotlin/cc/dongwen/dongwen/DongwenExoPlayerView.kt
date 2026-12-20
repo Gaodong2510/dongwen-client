@@ -92,7 +92,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen/2.0.0 Media3")
+        .setUserAgent("Dongwen Player/2.0.1 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()

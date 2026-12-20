@@ -263,12 +263,12 @@ class _LoginScreenState extends State<LoginScreen> {
                               const Center(child: DongwenLogoMark(size: 76)),
                               const SizedBox(height: 18),
                               Text(
-                                'DONGWEN',
+                                'DONGWEN PLAYER',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  fontSize: 22,
+                                  fontSize: 21,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: 4.5,
+                                  letterSpacing: 3.4,
                                   color: dw.textPrimary,
                                 ),
                               ),

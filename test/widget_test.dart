@@ -22,7 +22,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 默认冬温官方登录，无需填服务器地址
-    expect(find.text('DONGWEN'), findsOneWidget);
+    expect(find.text('DONGWEN PLAYER'), findsOneWidget);
     expect(find.text('一键登录冬温'), findsOneWidget);
     expect(find.text('地址'), findsNothing);
 

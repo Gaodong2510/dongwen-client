@@ -459,7 +459,7 @@ class AccountScreen extends StatelessWidget {
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen 2.0.0 · MDK / EXO / MPV Tri-Engine Cinema',
+                      'Dongwen Player 2.0.1 · MDK / EXO / MPV Tri-Engine Cinema',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,

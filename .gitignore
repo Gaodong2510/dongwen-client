@@ -49,3 +49,10 @@ app.*.map.json
 
 # Local downloaded release artifacts
 /releases/
+
+# Android release signing secrets (never commit!)
+/.secrets/
+*.jks
+*.p12
+*.keystore
+keystore.properties

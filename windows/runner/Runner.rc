@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "cc.dongwen" "\0"
-            VALUE "FileDescription", "dongwen" "\0"
+            VALUE "FileDescription", "Dongwen Player" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "dongwen" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 cc.dongwen. All rights reserved." "\0"
             VALUE "OriginalFilename", "dongwen.exe" "\0"
-            VALUE "ProductName", "dongwen" "\0"
+            VALUE "ProductName", "Dongwen Player" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

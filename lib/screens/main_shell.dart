@@ -156,13 +156,17 @@ class _MainShellState extends State<MainShell> {
                 children: [
                   const DongwenLogoMark(size: 28),
                   const SizedBox(width: 10),
-                  Text(
-                    'Dongwen',
-                    style: TextStyle(
-                      fontSize: 16.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.2,
-                      color: dw.textPrimary,
+                  Expanded(
+                    child: Text(
+                      'Dongwen Player',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
+                        color: dw.textPrimary,
+                      ),
                     ),
                   ),
                 ],

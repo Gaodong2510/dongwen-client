@@ -11,7 +11,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   EmbyJellyfinAdapter({
     required this.profile,
     required this.deviceId,
-    this.deviceName = 'Dongwen',
+    this.deviceName = 'Dongwen Player',
     Dio? dio,
   }) : _dio = dio ??
             Dio(
@@ -44,7 +44,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   Map<String, String> _authHeaders({String? overrideToken}) {
     final tok = overrideToken ?? profile.accessToken;
     final authValue =
-        'MediaBrowser Client="Dongwen", Device="$deviceName", DeviceId="$deviceId", Version="1.0.0"'
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.0.1"'
         '${tok.isNotEmpty ? ', Token="$tok"' : ''}';
     return {
       'Accept': 'application/json',
@@ -64,7 +64,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     required String username,
     required String password,
     required String deviceId,
-    String deviceName = 'Dongwen',
+    String deviceName = 'Dongwen Player',
     Dio? dio,
   }) async {
     final client = dio ??
@@ -77,7 +77,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     final base = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final prefix = serverType == ServerType.jellyfin ? '' : '/emby';
     final authHeader =
-        'MediaBrowser Client="Dongwen", Device="$deviceName", DeviceId="$deviceId", Version="1.0.0"';
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.0.1"';
 
     final endpoints = <String>[
       '$base$prefix/Users/AuthenticateByName',

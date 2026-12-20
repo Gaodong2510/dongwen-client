@@ -63,7 +63,7 @@ class _DongwenAppState extends State<DongwenApp> {
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlayStyle,
           child: MaterialApp(
-            title: 'Dongwen',
+            title: 'Dongwen Player',
             debugShowCheckedModeBanner: false,
             theme: DongwenTheme.light(),
             darkTheme: DongwenTheme.dark(),

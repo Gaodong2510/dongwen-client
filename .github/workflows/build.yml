@@ -1,4 +1,4 @@
-name: Build Dongwen Multi-Platform
+name: Build Dongwen Player Multi-Platform
 
 on:
   push:
@@ -37,27 +37,69 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter pub get
-      - run: flutter build apk --release --split-per-abi
-      - name: Verify Android APK bundles MDK + EXO FFmpeg + full libmpv 0.41 (DTS/TrueHD/libplacebo)
+      - name: Decode permanent Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          python3 - <<'PY'
-          import zipfile
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing!" >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dongwen-release.p12"
+          keytool -list -keystore "$RUNNER_TEMP/dongwen-release.p12" -storetype PKCS12 -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
+      - run: flutter pub get
+      - name: Build signed release APKs (V1 + V2 + V3)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/dongwen-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: flutter build apk --release --split-per-abi
+      - name: Verify APK V1+V2+V3 Release Certificate & Tri-Engine Native Libraries
+        run: |
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in Android SDK build-tools" >&2
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+          python3 - "$APKSIGNER" <<'PY'
+          import subprocess, sys, zipfile
+
+          apksigner = sys.argv[1]
           for apk, abi in [
               ("build/app/outputs/flutter-apk/app-arm64-v8a-release.apk", "arm64-v8a"),
               ("build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk", "armeabi-v7a"),
               ("build/app/outputs/flutter-apk/app-x86_64-release.apk", "x86_64"),
           ]:
+              # 1. Official Android apksigner verification (V1 + V2 + V3 + Release Cert)
+              out = subprocess.check_output(
+                  [apksigner, "verify", "--verbose", "--print-certs", apk],
+                  stderr=subprocess.STDOUT,
+              ).decode()
+              print(f"=== apksigner {abi} ===\n{out}")
+              assert "Verified using v1 scheme (JAR signing): true" in out, f"V1 signing missing in {apk}"
+              assert "Verified using v2 scheme (APK Signature Scheme v2): true" in out, f"V2 signing missing in {apk}"
+              assert "Verified using v3 scheme (APK Signature Scheme v3): true" in out, f"V3 signing missing in {apk}"
+              assert "CN=Dongwen Player" in out, f"Expected Dongwen Player release cert in {apk}"
+              assert "CN=Android Debug" not in out, f"Debug cert detected in {apk}!"
+
+              # 2. Native engine & META-INF V1 certificate presence
               with zipfile.ZipFile(apk) as z:
                   names = set(z.namelist())
+                  v1_rsa = [n for n in names if n.startswith("META-INF/") and (n.endswith(".RSA") or n.endswith(".EC") or n.endswith(".DSA"))]
+                  assert v1_rsa, f"Missing META-INF V1 cert file in {apk}"
+                  assert "META-INF/MANIFEST.MF" in names, f"Missing META-INF/MANIFEST.MF in {apk}"
+
                   prefix = f"lib/{abi}/"
-                  libs = sorted(n[len(prefix):] for n in names if n.startswith(prefix))
-                  print(f"[{abi}] native libs: {libs}")
                   for req in (
                       "libmediakitandroidhelper.so",
                       "libmpv.so",
                       "libavcodec.so",
                       "libmdk.so",
+                      "libffmpegJNI.so",
                   ):
                       assert (prefix + req) in names, f"Missing {req} in {apk}"
                   mpv = z.read(prefix + "libmpv.so")
@@ -67,21 +109,16 @@ jobs:
                   avc = z.read(prefix + "libavcodec.so")
                   assert b"dca" in avc, f"DTS (dca) decoder missing in {apk} libavcodec.so"
                   assert b"truehd" in avc, f"TrueHD decoder missing in {apk} libavcodec.so"
-                  mdk = z.read(prefix + "libmdk.so")
-                  print(
-                      f"OK {apk}: libmdk={len(mdk)/1024/1024:.2f}MB "
-                      f"libmpv={len(mpv)/1024/1024:.2f}MB "
-                      f"libavcodec={len(avc)/1024/1024:.2f}MB (+DTS/TrueHD/libplacebo)"
-                  )
+                  print(f"OK {apk}: V1+V2+V3 cert ({v1_rsa}) + MDK + EXO FFmpeg + full libmpv 0.41")
           PY
       - run: |
           mkdir -p dist-android
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist-android/Dongwen-android-arm64.apk
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist-android/Dongwen-android-armv7.apk
-          cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist-android/Dongwen-android-x86_64.apk
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist-android/Dongwen-Player-android-arm64.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist-android/Dongwen-Player-android-armv7.apk
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist-android/Dongwen-Player-android-x86_64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: dongwen-android-apk
+          name: dongwen-player-android-apk
           path: dist-android/*.apk
 
   build-windows:
@@ -109,11 +146,11 @@ jobs:
           if (-not (Test-Path "$releaseDir/mdk.dll")) { throw "mdk.dll missing in Windows Release bundle" }
           Write-Host "OK Windows bundle: libmpv-2.dll ($([Math]::Round($bytes.Length/1MB,2)) MB) + mdk.dll"
       - shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dongwen-windows-x64.zip
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dongwen-Player-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: dongwen-windows-x64
-          path: Dongwen-windows-x64.zip
+          name: dongwen-player-windows-x64
+          path: Dongwen-Player-windows-x64.zip
 
   build-linux:
     needs: analyze-and-test
@@ -131,11 +168,11 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build linux --release
-      - run: tar -czf Dongwen-linux-x64.tar.gz -C build/linux/x64/release/bundle .
+      - run: tar -czf Dongwen-Player-linux-x64.tar.gz -C build/linux/x64/release/bundle .
       - uses: actions/upload-artifact@v4
         with:
-          name: dongwen-linux-x64
-          path: Dongwen-linux-x64.tar.gz
+          name: dongwen-player-linux-x64
+          path: Dongwen-Player-linux-x64.tar.gz
 
   build-macos:
     if: github.event_name == 'workflow_dispatch'
@@ -153,11 +190,11 @@ jobs:
       - run: |
           cd build/macos/Build/Products/Release
           APP_DIR=$(ls -d *.app | head -n 1)
-          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" ../../../../../Dongwen-macos.zip
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" ../../../../../Dongwen-Player-macos.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: dongwen-macos
-          path: Dongwen-macos.zip
+          name: dongwen-player-macos
+          path: Dongwen-Player-macos.zip
 
   build-ios-unsigned:
     if: github.event_name == 'workflow_dispatch'
@@ -175,11 +212,11 @@ jobs:
       - run: |
           mkdir -p Payload
           cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r Dongwen-ios-unsigned.ipa Payload
+          zip -r Dongwen-Player-ios-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: dongwen-ios-unsigned
-          path: Dongwen-ios-unsigned.ipa
+          name: dongwen-player-ios-unsigned
+          path: Dongwen-Player-ios-unsigned.ipa
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

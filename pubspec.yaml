@@ -1,7 +1,7 @@
 name: dongwen
-description: "Dongwen — 冬温官方全平台影院客户端（兼容 Emby / Jellyfin / Plex，内置 libmpv 硬件解码播放内核）"
+description: "Dongwen Player — 冬温官方全平台影院客户端（兼容 Emby / Jellyfin / Plex，内置 MDK / EXO / MPV 三引擎）"
 publish_to: 'none'
-version: 2.0.0+4
+version: 2.0.1+5
 
 environment:
   sdk: ^3.10.0
