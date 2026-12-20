@@ -3,6 +3,7 @@ import 'package:dongwen/providers/app_state.dart';
 import 'package:dongwen/screens/login_screen.dart';
 import 'package:dongwen/theme/dongwen_theme.dart';
 import 'package:dongwen/widgets/cinema_spec_badges.dart';
+import 'package:dongwen/widgets/editorial_wordmark.dart';
 import 'package:dongwen/widgets/poster_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -102,18 +103,25 @@ void main() {
     expect(find.textContaining('Mbps'), findsOneWidget);
   });
 
-  testWidgets('CategoryArtText renders artistic gradient library name in Light and Dark themes',
+  testWidgets('EditorialLibraryWordmark renders bespoke REMUX/Anime wordmarks and clean regular text',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: DongwenTheme.light(),
         home: const Scaffold(
-          body: CategoryArtText('动画电影'),
+          body: Column(
+            children: [
+              EditorialLibraryWordmark(name: 'REMUX 原盘', isRemux: true),
+              EditorialLibraryWordmark(name: '动画电影'),
+              EditorialLibraryWordmark(name: '华语电影'),
+            ],
+          ),
         ),
       ),
     );
 
-    expect(find.text('动画电影'), findsOneWidget);
-    expect(find.byType(ShaderMask), findsOneWidget);
+    expect(find.text('REMUX 原盘'), findsOneWidget);
+    expect(find.text('华语电影'), findsOneWidget);
+    expect(find.byType(ShaderMask), findsNWidgets(2));
   });
 }

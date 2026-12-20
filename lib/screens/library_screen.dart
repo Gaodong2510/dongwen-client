@@ -5,13 +5,14 @@ import '../models/media_models.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
+import '../widgets/editorial_wordmark.dart';
 import '../widgets/poster_card.dart';
 import 'detail_screen.dart';
 
-/// 片库浏览页：
-/// - 顶部大标题与分类筛选胶囊全面升级为高质感彩色艺术字（CategoryArtText）
-/// - 精确计算网格行高（mainAxisExtent = cellW * 1.5 + 34），配合极简无年月/评分海报卡，行间距一丝不苟
-/// - 完整适配深色 OLED 与浅色 Apple 外观 + 弹簧按压与电影转场动画
+/// 极简杂志感片库页：
+/// - 取消每个分类都套框与全员彩虹的视觉疲劳，改为通透无框横向排印导航条（底部细指示条）
+/// - 仅特色频道（REMUX 原盘 / 动画日番）采用原创艺术字标，其余保持干净克制排印
+/// - 精准锁定网格行高（mainAxisExtent = cellW * 1.5 + 34），无年月评分冗余，行距一丝不苟
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -179,13 +180,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final cellW =
         ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
             .clamp(80.0, 260.0);
-    // 精确匹配 2:3 海报 + 8px 间距 + 单行片名，彻底杜绝行距偏移与遮挡
     final cellExtent = cellW * 1.5 + 34;
-
-    final titleArt = CategoryArtStyle.forName(
-      _pageTitle,
-      isRemux: _activeLibrary?.isRemuxLibrary ?? false,
-    );
 
     return SafeArea(
       bottom: false,
@@ -193,10 +188,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 12),
+            padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 10),
             child: Row(
               children: [
-                // 顶部彩色艺术字大标题（切换分类时流畅过渡）
                 Expanded(
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -205,48 +199,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     children: [
                       Flexible(
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 260),
+                          duration: const Duration(milliseconds: 240),
                           switchInCurve: Curves.easeOutCubic,
-                          transitionBuilder: (child, anim) => FadeTransition(
-                            opacity: anim,
-                            child: SlideTransition(
-                              position: Tween<Offset>(
-                                begin: const Offset(0, 0.14),
-                                end: Offset.zero,
-                              ).animate(anim),
-                              child: child,
-                            ),
-                          ),
-                          child: CategoryArtText(
-                            _pageTitle,
+                          child: EditorialLibraryWordmark(
                             key: ValueKey(_pageTitle),
+                            name: _pageTitle,
                             isRemux: _activeLibrary?.isRemuxLibrary ?? false,
-                            fontSize: isWide ? 32 : 28,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.4,
+                            active: true,
+                            fontSize: isWide ? 30 : 26,
                           ),
                         ),
                       ),
                       if (_totalCount > 0) ...[
                         const SizedBox(width: 9),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: titleArt.glowColor.withValues(
-                              alpha: dw.isDark ? 0.16 : 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Text(
-                            '$_totalCount',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: titleArt.colorsFor(dw.isDark).first,
-                            ),
+                        Text(
+                          '$_totalCount',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: dw.textFaint,
                           ),
                         ),
                       ],
@@ -265,80 +236,73 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       _onlyFavorites
                           ? CupertinoIcons.heart_fill
                           : CupertinoIcons.heart,
-                      size: 20,
+                      size: 19,
                       color: _onlyFavorites
                           ? DongwenColors.danger
-                          : dw.textSecondary,
+                          : dw.textMuted,
                     ),
                   ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11),
-                  decoration: BoxDecoration(
-                    color: dw.surface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: dw.hairline, width: 0.5),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _sortBy,
-                      isDense: true,
-                      borderRadius: BorderRadius.circular(12),
-                      dropdownColor: dw.surface,
-                      iconEnabledColor: dw.textMuted,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: dw.textPrimary,
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: _sortBy,
+                    isDense: true,
+                    borderRadius: BorderRadius.circular(12),
+                    dropdownColor: dw.surface,
+                    iconEnabledColor: dw.textMuted,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: dw.textSecondary,
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'DateCreated',
+                        child: Text('最新入库'),
                       ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'DateCreated',
-                          child: Text('最新入库'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'PremiereDate',
-                          child: Text('上映年份'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'CommunityRating',
-                          child: Text('最高评分'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'SortName',
-                          child: Text('名称排序'),
-                        ),
-                      ],
-                      onChanged: (v) {
-                        if (v == null) return;
-                        setState(() => _sortBy = v);
-                        _reloadItems();
-                      },
-                    ),
+                      DropdownMenuItem(
+                        value: 'PremiereDate',
+                        child: Text('上映年份'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'CommunityRating',
+                        child: Text('最高评分'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'SortName',
+                        child: Text('名称排序'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setState(() => _sortBy = v);
+                      _reloadItems();
+                    },
                   ),
                 ),
               ],
             ),
           ),
 
-          // 手机端：横向彩色艺术字分类筛选条
+          // 手机端：通透无框横向排印分类栏（仅特色分类以原创艺术字点睛，零累赘底框）
           if (!isWide && _libraries.isNotEmpty) ...[
             SizedBox(
-              height: 38,
+              height: 40,
               child: ListView(
                 physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.symmetric(horizontal: hPad),
                 scrollDirection: Axis.horizontal,
                 children: [
-                  _libChip('全部', null, false, dw),
-                  const SizedBox(width: 9),
+                  _editorialTab('全部', null, false, dw),
+                  const SizedBox(width: 22),
                   for (final lib in _libraries) ...[
-                    _libChip(lib.name, lib.id, lib.isRemuxLibrary, dw),
-                    const SizedBox(width: 9),
+                    _editorialTab(lib.name, lib.id, lib.isRemuxLibrary, dw),
+                    const SizedBox(width: 22),
                   ],
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            Divider(height: 0.5, thickness: 0.5, color: dw.separator),
+            const SizedBox(height: 12),
           ],
 
           Expanded(
@@ -399,17 +363,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _libChip(
+  Widget _editorialTab(
     String label,
     String? id,
     bool isRemux,
     DongwenPalette dw,
   ) {
     final selected = _selectedLibId == id && !_onlyFavorites;
-    final art = CategoryArtStyle.forName(label, isRemux: isRemux);
+    final indicatorColor = isRemux ? dw.gold : dw.textPrimary;
 
-    return CinemaPressScale(
-      pressedScale: 0.93,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         setState(() {
           _onlyFavorites = false;
@@ -417,39 +381,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
         });
         _reloadItems();
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(11),
-          color: selected
-              ? art.glowColor.withValues(alpha: dw.isDark ? 0.22 : 0.14)
-              : dw.surface,
-          border: Border.all(
-            color: selected
-                ? art.glowColor.withValues(alpha: dw.isDark ? 0.85 : 0.65)
-                : dw.hairline,
-            width: selected ? 1.15 : 0.6,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          EditorialLibraryWordmark(
+            name: label,
+            isRemux: isRemux,
+            active: selected,
+            fontSize: selected ? 16 : 15,
           ),
-          boxShadow: selected && dw.isDark
-              ? [
-                  BoxShadow(
-                    color: art.glowColor.withValues(alpha: 0.22),
-                    blurRadius: 12,
-                  ),
-                ]
-              : null,
-        ),
-        child: CategoryArtText(
-          label,
-          isRemux: isRemux,
-          fontSize: 13.5,
-          fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
-          letterSpacing: -0.1,
-          withGlow: selected,
-        ),
+          const SizedBox(height: 6),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            width: selected ? 18 : 0,
+            height: 2.5,
+            decoration: BoxDecoration(
+              color: indicatorColor,
+              borderRadius: BorderRadius.circular(99),
+            ),
+          ),
+        ],
       ),
     );
   }

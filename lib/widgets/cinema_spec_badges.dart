@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
 
-/// 商业级电影媒体规格图标组：
-/// 定制矢量绘制 Dolby Vision 双D徽标、4K UHD 精铸标、REMUX 蓝光金碟标、
-/// HDR/HDR10+ 高动态太阳标、Dolby Atmos/DTS 声波标与码率标。
+/// Apple TV+ / Infuse 8 极简精铸影院规格徽标条：
+/// - 统一 20px 紧凑高度、克制单色磨砂微框（仅 REMUX 保留极淡拉丝香槟金），彻底告别五颜六色大框堆叠
+/// - 全部保持单行优雅排布：REMUX · 4K UHD · DD VISION · HDR10 · DD ATMOS · 码率
 class CinemaSpecBadges extends StatelessWidget {
   const CinemaSpecBadges({
     super.key,
@@ -32,7 +32,6 @@ class CinemaSpecBadges extends StatelessWidget {
     final hdr = s?.hdrTag ?? '';
     final atmos = s?.hasAtmos ?? false;
     final audio = s?.audioTag ?? '';
-    final codec = s?.videoCodecTag ?? '';
     final bitrate = showBitrate ? (s?.bitrateLabel ?? '') : '';
 
     final badges = <Widget>[
@@ -47,7 +46,6 @@ class CinemaSpecBadges extends StatelessWidget {
         AudioFormatBadge(label: 'ATMOS', isDolby: true, onDark: onDark)
       else if (audio.isNotEmpty)
         AudioFormatBadge(label: audio, isDolby: false, onDark: onDark),
-      if (codec.isNotEmpty) TechPillBadge(label: codec, onDark: onDark),
       if (bitrate.isNotEmpty) BitrateBadge(label: bitrate, onDark: onDark),
     ];
 
@@ -55,15 +53,15 @@ class CinemaSpecBadges extends StatelessWidget {
 
     return Wrap(
       alignment: centered ? WrapAlignment.center : WrapAlignment.start,
-      spacing: 7,
-      runSpacing: 7,
+      spacing: 6,
+      runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: badges,
     );
   }
 }
 
-/// 香槟金蓝光光碟 REMUX 原盘徽标
+/// 克制香槟金蓝光碟片 REMUX 原盘徽标（极细微框，高贵不刺眼）
 class RemuxDiscBadge extends StatelessWidget {
   const RemuxDiscBadge({super.key, this.onDark = true});
 
@@ -71,40 +69,35 @@ class RemuxDiscBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final gold =
+        onDark ? const Color(0xFFE8C67A) : const Color(0xFF9C6912);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6.5),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFF6DF9E), Color(0xFFD1A046)],
+        color: gold.withValues(alpha: onDark ? 0.14 : 0.1),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(
+          color: gold.withValues(alpha: onDark ? 0.62 : 0.45),
+          width: 0.75,
         ),
-        borderRadius: BorderRadius.circular(6),
-        boxShadow: onDark
-            ? [
-                BoxShadow(
-                  color: const Color(0xFFE5C07B).withValues(alpha: 0.28),
-                  blurRadius: 10,
-                ),
-              ]
-            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           CustomPaint(
-            size: const Size(12, 12),
-            painter: _DiscIconPainter(color: const Color(0xFF1A1205)),
+            size: const Size(10.5, 10.5),
+            painter: _DiscIconPainter(color: gold),
           ),
-          const SizedBox(width: 4.5),
-          const Text(
+          const SizedBox(width: 4),
+          Text(
             'REMUX 原盘',
             style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 0.4,
-              color: Color(0xFF1A1205),
-              height: 1.1,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.35,
+              color: gold,
+              height: 1.0,
             ),
           ),
         ],
@@ -113,7 +106,7 @@ class RemuxDiscBadge extends StatelessWidget {
   }
 }
 
-/// 精铸 4K UHD 徽标
+/// Apple TV 极简精铸 4K UHD 徽标
 class UltraHdBadge extends StatelessWidget {
   const UltraHdBadge({super.key, this.onDark = true});
 
@@ -121,42 +114,45 @@ class UltraHdBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = onDark
-        ? Colors.white.withValues(alpha: 0.14)
-        : const Color(0xFF111113);
+    final fg =
+        onDark ? Colors.white.withValues(alpha: 0.94) : DongwenColors.textLight;
     final border = onDark
-        ? Colors.white.withValues(alpha: 0.45)
-        : const Color(0xFF111113);
-    const fg = Colors.white;
+        ? Colors.white.withValues(alpha: 0.38)
+        : Colors.black.withValues(alpha: 0.24);
+    final bg = onDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.04);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: border, width: 0.9),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.75),
       ),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             '4K',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: FontWeight.w900,
-              letterSpacing: -0.3,
+              letterSpacing: -0.2,
               color: fg,
               height: 1.0,
             ),
           ),
-          SizedBox(width: 3),
+          const SizedBox(width: 2.5),
           Text(
             'UHD',
             style: TextStyle(
-              fontSize: 8.5,
+              fontSize: 7.8,
               fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-              color: Color(0xFF64D2FF),
+              letterSpacing: 0.35,
+              color: fg.withValues(alpha: 0.72),
               height: 1.0,
             ),
           ),
@@ -166,7 +162,7 @@ class UltraHdBadge extends StatelessWidget {
   }
 }
 
-/// 杜比视界（Dolby Double-D 矢量标 + VISION）
+/// Apple TV 单色磨砂 杜比视界（双 D 矢量标 + VISION）
 class DolbyVisionBadge extends StatelessWidget {
   const DolbyVisionBadge({super.key, this.onDark = true});
 
@@ -174,44 +170,39 @@ class DolbyVisionBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg =
+        onDark ? Colors.white.withValues(alpha: 0.95) : DongwenColors.textLight;
+    final bg = onDark
+        ? Colors.white.withValues(alpha: 0.1)
+        : Colors.black.withValues(alpha: 0.05);
+    final border = onDark
+        ? Colors.white.withValues(alpha: 0.36)
+        : Colors.black.withValues(alpha: 0.22);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6.5),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF2B1D52), Color(0xFF111428)],
-        ),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: const Color(0xFFA78BFA).withValues(alpha: 0.72),
-          width: 0.9,
-        ),
-        boxShadow: onDark
-            ? [
-                BoxShadow(
-                  color: const Color(0xFF8B5CF6).withValues(alpha: 0.25),
-                  blurRadius: 10,
-                ),
-              ]
-            : null,
+        color: bg,
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.75),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           CustomPaint(
-            size: const Size(14, 10),
-            painter: _DolbyDoubleDPainter(color: Colors.white),
+            size: const Size(12.5, 9),
+            painter: _DolbyDoubleDPainter(color: fg),
           ),
-          const SizedBox(width: 5),
-          const Text(
+          const SizedBox(width: 4),
+          Text(
             'VISION',
             style: TextStyle(
-              fontSize: 9.8,
+              fontSize: 9.2,
               fontWeight: FontWeight.w800,
-              letterSpacing: 0.9,
-              color: Colors.white,
-              height: 1.1,
+              letterSpacing: 0.8,
+              color: fg,
+              height: 1.0,
             ),
           ),
         ],
@@ -220,7 +211,7 @@ class DolbyVisionBadge extends StatelessWidget {
   }
 }
 
-/// HDR / HDR10 / HDR10+ / HLG 高动态范围光晕标
+/// HDR / HDR10 / HDR10+ 极简精铸徽标
 class HdrBadge extends StatelessWidget {
   const HdrBadge({super.key, required this.label, this.onDark = true});
 
@@ -229,41 +220,40 @@ class HdrBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg =
+        onDark ? Colors.white.withValues(alpha: 0.92) : DongwenColors.textLight;
+    final bg = onDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.04);
+    final border = onDark
+        ? Colors.white.withValues(alpha: 0.34)
+        : Colors.black.withValues(alpha: 0.22);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: onDark
-              ? const [Color(0x38FF9F0A), Color(0x22FF5E3A)]
-              : const [Color(0xFFFFF3E0), Color(0xFFFFE0B2)],
-        ),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: onDark
-              ? const Color(0xFFFFB340).withValues(alpha: 0.78)
-              : const Color(0xFFE67E00).withValues(alpha: 0.65),
-          width: 0.9,
-        ),
+        color: bg,
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.75),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
             CupertinoIcons.sun_max_fill,
-            size: 11,
-            color: onDark ? const Color(0xFFFFD166) : const Color(0xFFD97706),
+            size: 9.5,
+            color: fg.withValues(alpha: 0.85),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 3.5),
           Text(
             label,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 9.3,
               fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-              color: onDark ? const Color(0xFFFFDF8E) : const Color(0xFFB45309),
-              height: 1.1,
+              letterSpacing: 0.35,
+              color: fg,
+              height: 1.0,
             ),
           ),
         ],
@@ -272,7 +262,7 @@ class HdrBadge extends StatelessWidget {
   }
 }
 
-/// Dolby Atmos / TrueHD / DTS-HD 音频徽标
+/// Dolby Atmos / TrueHD / DTS-HD 音频精铸徽标
 class AudioFormatBadge extends StatelessWidget {
   const AudioFormatBadge({
     super.key,
@@ -287,40 +277,42 @@ class AudioFormatBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = onDark ? Colors.white.withValues(alpha: 0.94) : DongwenColors.textLight;
-    final bg = onDark
-        ? Colors.white.withValues(alpha: 0.1)
-        : Colors.black.withValues(alpha: 0.06);
+    final fg = onDark
+        ? Colors.white.withValues(alpha: 0.88)
+        : DongwenColors.textSecondaryLight;
     final border = onDark
         ? Colors.white.withValues(alpha: 0.28)
         : Colors.black.withValues(alpha: 0.18);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: border, width: 0.8),
+        color: onDark
+            ? Colors.white.withValues(alpha: 0.06)
+            : Colors.black.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.7),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (isDolby)
             CustomPaint(
-              size: const Size(13, 9.5),
+              size: const Size(11.5, 8.5),
               painter: _DolbyDoubleDPainter(color: fg),
             )
           else
-            Icon(CupertinoIcons.waveform, size: 11, color: fg),
-          const SizedBox(width: 4.5),
+            Icon(CupertinoIcons.waveform, size: 10, color: fg),
+          const SizedBox(width: 3.5),
           Text(
             label,
             style: TextStyle(
-              fontSize: 9.8,
+              fontSize: 9.2,
               fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
+              letterSpacing: 0.3,
               color: fg,
-              height: 1.1,
+              height: 1.0,
             ),
           ),
         ],
@@ -329,7 +321,7 @@ class AudioFormatBadge extends StatelessWidget {
   }
 }
 
-/// 码率胶囊（tabular figures 等宽数字）
+/// 码率极简等宽数字胶囊（自然融入同排，不再单独跳色成块）
 class BitrateBadge extends StatelessWidget {
   const BitrateBadge({super.key, required this.label, this.onDark = true});
 
@@ -338,27 +330,33 @@ class BitrateBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = onDark ? const Color(0xFF64D2FF) : const Color(0xFF007AFF);
+    final fg = onDark
+        ? Colors.white.withValues(alpha: 0.84)
+        : DongwenColors.textSecondaryLight;
+    final border = onDark
+        ? Colors.white.withValues(alpha: 0.26)
+        : Colors.black.withValues(alpha: 0.18);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        color: fg.withValues(alpha: onDark ? 0.14 : 0.1),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: fg.withValues(alpha: 0.45), width: 0.8),
+        color: onDark
+            ? Colors.white.withValues(alpha: 0.05)
+            : Colors.black.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.7),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(CupertinoIcons.speedometer, size: 11, color: fg),
-          const SizedBox(width: 4),
           Text(
             label,
             style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
+              fontSize: 9.2,
+              fontWeight: FontWeight.w600,
               fontFeatures: const [FontFeature.tabularFigures()],
               color: fg,
-              height: 1.1,
+              height: 1.0,
             ),
           ),
         ],
@@ -367,7 +365,7 @@ class BitrateBadge extends StatelessWidget {
   }
 }
 
-/// 轻质编码 / 分辨率小标（HEVC / 1080P / AVC）
+/// 分辨率 / 编码极细微标（1080P / HEVC / AVC）
 class TechPillBadge extends StatelessWidget {
   const TechPillBadge({super.key, required this.label, this.onDark = true});
 
@@ -380,23 +378,32 @@ class TechPillBadge extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.88)
         : DongwenColors.textSecondaryLight;
     final border = onDark
-        ? Colors.white.withValues(alpha: 0.3)
+        ? Colors.white.withValues(alpha: 0.28)
         : Colors.black.withValues(alpha: 0.18);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 3.5),
+      height: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: border, width: 0.8),
+        color: onDark
+            ? Colors.white.withValues(alpha: 0.06)
+            : Colors.black.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(4.5),
+        border: Border.all(color: border, width: 0.7),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 9.8,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.35,
-          color: fg,
-          height: 1.1,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 9.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: fg,
+              height: 1.0,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -415,7 +422,6 @@ class _DolbyDoubleDPainter extends CustomPainter {
     final h = size.height;
     final halfW = size.width * 0.46;
 
-    // 左侧向右半圆（左 D）
     final leftPath = Path()
       ..moveTo(0, 0)
       ..lineTo(halfW * 0.42, 0)
@@ -428,7 +434,6 @@ class _DolbyDoubleDPainter extends CustomPainter {
       ..close();
     canvas.drawPath(leftPath, paint);
 
-    // 右侧向左半圆（右反向 D）
     final w = size.width;
     final rightPath = Path()
       ..moveTo(w, 0)
@@ -460,18 +465,18 @@ class _DiscIconPainter extends CustomPainter {
     final outer = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawCircle(center, r - 0.8, outer);
-    canvas.drawCircle(center, r * 0.3, outer);
+      ..strokeWidth = 1.3;
+    canvas.drawCircle(center, r - 0.7, outer);
+    canvas.drawCircle(center, r * 0.28, outer);
     canvas.drawArc(
-      Rect.fromCircle(center: center, radius: r * 0.65),
+      Rect.fromCircle(center: center, radius: r * 0.64),
       -0.8,
       1.1,
       false,
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
+        ..strokeWidth = 1.0
         ..strokeCap = StrokeCap.round,
     );
   }

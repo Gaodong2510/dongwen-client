@@ -9,6 +9,7 @@ import '../models/server_profile.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
+import '../widgets/editorial_wordmark.dart';
 import '../widgets/line_switcher_sheet.dart';
 import 'account_screen.dart';
 import 'home_screen.dart';
@@ -294,60 +295,35 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
+  /// 桌面侧边栏片库直达行：告别花哨彩色图标堆砌，采用干净纯排印 + 特色频道原创艺术字
   Widget _sidebarLibraryItem(DongwenPalette dw, MediaLibrary lib) {
     final active = _index == 1 &&
         !_jumpFavoritesOnly &&
         _jumpLibrary?.id == lib.id;
-    final art = CategoryArtStyle.forName(lib.name, isRemux: lib.isRemuxLibrary);
     final activeBg =
-        dw.isDark ? const Color(0xFF262629) : const Color(0xFFE5E5EC);
+        dw.isDark ? const Color(0xFF242428) : const Color(0xFFE6E6ED);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: CinemaPressScale(
-          pressedScale: 0.975,
+          pressedScale: 0.98,
           onTap: () => _openLibrary(lib),
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            duration: const Duration(milliseconds: 150),
+            height: 34,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.centerLeft,
             decoration: BoxDecoration(
               color: active ? activeBg : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(8),
             ),
-            child: Row(
-              children: [
-                Icon(
-                  art.icon,
-                  size: 16.5,
-                  color: active
-                      ? art.colorsFor(dw.isDark).first
-                      : art.glowColor.withValues(alpha: dw.isDark ? 0.78 : 0.85),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: active
-                      ? CategoryArtText(
-                          lib.name,
-                          isRemux: lib.isRemuxLibrary,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          withGlow: false,
-                        )
-                      : Text(
-                          lib.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w400,
-                            color: dw.textSecondary,
-                          ),
-                        ),
-                ),
-              ],
+            child: EditorialLibraryWordmark(
+              name: lib.name,
+              isRemux: lib.isRemuxLibrary,
+              active: active,
+              fontSize: 13.5,
             ),
           ),
         ),

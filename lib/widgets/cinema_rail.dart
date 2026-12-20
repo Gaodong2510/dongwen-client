@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/dongwen_theme.dart';
+import 'editorial_wordmark.dart';
 
 /// Apple TV+ / Infuse 8 风格横向货架（深浅双模式 + 可选彩色艺术字分类标题 + 桌面悬浮箭头）
 class CinemaRail extends StatefulWidget {
@@ -105,11 +106,11 @@ class _CinemaRailState extends State<CinemaRail> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (widget.artTitle)
-                    CategoryArtText(
-                      widget.title,
+                    EditorialLibraryWordmark(
+                      name: widget.title,
                       isRemux: widget.isRemux,
-                      fontSize: isWide ? 21 : 19,
-                      fontWeight: FontWeight.w800,
+                      active: true,
+                      fontSize: isWide ? 20.5 : 19,
                     )
                   else
                     Text(

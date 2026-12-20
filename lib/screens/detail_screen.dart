@@ -14,12 +14,10 @@ import '../widgets/cinema_spec_badges.dart';
 import '../widgets/poster_card.dart';
 import 'player_screen.dart';
 
-/// 重构版 Apple TV+ / Infuse 8 电影详情页：
-/// - 高画幅全出血海报/剧照舞台（支持滚动视差 + 下拉弹性放大 + 上滑浮现毛玻璃顶栏）
-/// - 定制 4K UHD / 杜比视界 / HDR / REMUX 原盘 / Atmos / 码率 图形徽标组
-/// - 简介默认精简 3 行可丝滑展开/收起，彻底释放首屏空间
-/// - 独立「片源版本与码率」选择条 + 完整深浅双模式适配
-/// - 底部新增「更多类似影片」横排智能推荐导航
+/// 杂志级极简重构 Apple TV+ / Infuse 8 电影详情页：
+/// - 彻底摒弃「蓝框套黑框、规格重复堆三遍」的冗余设计
+/// - 上半部：高画幅全出血视差舞台（浅色模式下以大圆角影院画幅平滑过渡，零割裂感）+ ClearLogo + 单行精铸单色规格标 + 极简行动栏
+/// - 下半部：无边框呼吸感杂志排印（3 行折叠简介 -> 极细分隔文件规格条 -> 选集 -> 演职员 -> 更多类似影片 -> 底部无框影片信息）
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
     super.key,
@@ -83,7 +81,6 @@ class _DetailScreenState extends State<DetailScreen> {
         _isFavorite = full.isFavorite;
         _loading = false;
       });
-      // 并行加载剧集与类似影片推荐
       _loadSimilar(full);
       if (full.type == MediaItemType.series) {
         await _loadSeasons(full.id);
@@ -184,6 +181,140 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
+  void _showVersionPicker(List<MediaSourceInfo> sources) {
+    final dw = context.dw;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: dw.isDark ? const Color(0xFF141416) : dw.canvas,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: dw.hairline, width: 0.6),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: dw.textFaint,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '选择片源版本与码率',
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w700,
+                          color: dw.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: dw.surface,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          children: [
+                            for (int i = 0; i < sources.length; i++) ...[
+                              InkWell(
+                                borderRadius: BorderRadius.vertical(
+                                  top: i == 0
+                                      ? const Radius.circular(14)
+                                      : Radius.zero,
+                                  bottom: i == sources.length - 1
+                                      ? const Radius.circular(14)
+                                      : Radius.zero,
+                                ),
+                                onTap: () {
+                                  setState(() => _selectedSourceIdx = i);
+                                  Navigator.of(ctx).pop();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 13,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              sources[i].versionSummary,
+                                              style: TextStyle(
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: dw.textPrimary,
+                                              ),
+                                            ),
+                                            if (sources[i].name.isNotEmpty)
+                                              Padding(
+                                                padding:
+                                                    const EdgeInsets.only(top: 3),
+                                                child: Text(
+                                                  sources[i].name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    color: dw.textMuted,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (i == _selectedSourceIdx)
+                                        Icon(
+                                          CupertinoIcons.checkmark_alt,
+                                          size: 18,
+                                          color: dw.accent,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              if (i < sources.length - 1)
+                                Divider(
+                                  height: 0.5,
+                                  thickness: 0.5,
+                                  indent: 16,
+                                  color: dw.separator,
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dw = context.dw;
@@ -193,24 +324,24 @@ class _DetailScreenState extends State<DetailScreen> {
     final isWide = size.width >= 800;
     final hPad = isWide ? 48.0 : 20.0;
 
-    // 更大更有张力的影院画幅（桌面 16:9 剧照，手机 66% 屏幕大画幅）
-    final artwork = isWide
-        ? (_item.backdropUrl ?? _item.posterUrl)
-        : (_item.backdropUrl ?? _item.posterUrl);
-    final heroH = (size.height * (isWide ? 0.65 : 0.66)).clamp(480.0, 680.0);
+    final artwork = _item.backdropUrl ?? _item.posterUrl;
+    final heroH = (size.height * (isWide ? 0.65 : 0.65)).clamp(480.0, 660.0);
 
     final sources = _item.mediaSources;
     final currentSource = sources.isNotEmpty
         ? sources[_selectedSourceIdx.clamp(0, sources.length - 1)]
         : null;
 
-    // 视差偏移与下拉弹性放大
     final parallaxY = _scrollOffset > 0 ? (_scrollOffset * 0.34) : 0.0;
     final pullScale = _scrollOffset < 0
         ? (1.0 + (-_scrollOffset / 360.0)).clamp(1.0, 1.24)
         : 1.0;
     final stickyBarOpacity =
-        ((_scrollOffset - heroH * 0.52) / 110.0).clamp(0.0, 1.0);
+        ((_scrollOffset - heroH * 0.54) / 100.0).clamp(0.0, 1.0);
+
+    final heroRadius = dw.isDark
+        ? BorderRadius.zero
+        : const BorderRadius.vertical(bottom: Radius.circular(28));
 
     return Scaffold(
       backgroundColor: dw.canvas,
@@ -222,11 +353,24 @@ class _DetailScreenState extends State<DetailScreen> {
               parent: AlwaysScrollableScrollPhysics(),
             ),
             slivers: [
-              // 1. 高画幅视差电影主舞台（浅色模式下同样保持深色影院护字暗幕，杜绝白底吞字）
+              // 1. 纯净高画幅影院主舞台
               SliverToBoxAdapter(
-                child: SizedBox(
+                child: Container(
                   height: heroH,
-                  child: ClipRect(
+                  decoration: BoxDecoration(
+                    borderRadius: heroRadius,
+                    boxShadow: !dw.isDark
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.14),
+                              blurRadius: 28,
+                              offset: const Offset(0, 12),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: heroRadius,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -253,7 +397,7 @@ class _DetailScreenState extends State<DetailScreen> {
                           ),
                         ),
 
-                        // 顶部状态栏轻微护字压暗
+                        // 顶部状态栏极淡保护
                         Positioned(
                           top: 0,
                           left: 0,
@@ -266,7 +410,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
                                   colors: [
-                                    Colors.black.withValues(alpha: 0.56),
+                                    Colors.black.withValues(alpha: 0.54),
                                     Colors.transparent,
                                   ],
                                 ),
@@ -275,12 +419,12 @@ class _DetailScreenState extends State<DetailScreen> {
                           ),
                         ),
 
-                        // 底部始终采用电影级深色暗幕，确保 ClearLogo / 评分 / 杜比4K徽标 / 按钮在深浅双模式下都对比度拉满
+                        // 底部柔和电影渐黑幕
                         Positioned(
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          height: heroH * 0.66,
+                          height: heroH * 0.64,
                           child: IgnorePointer(
                             child: DecoratedBox(
                               decoration: BoxDecoration(
@@ -290,15 +434,15 @@ class _DetailScreenState extends State<DetailScreen> {
                                   colors: dw.isDark
                                       ? const [
                                           Color(0x00000000),
-                                          Color(0xA6000000),
-                                          Color(0xF0000000),
+                                          Color(0x9A000000),
+                                          Color(0xED000000),
                                           Color(0xFF000000),
                                         ]
                                       : const [
                                           Color(0x00000000),
-                                          Color(0x880B0D12),
-                                          Color(0xD80B0D12),
-                                          Color(0xEA0B0D12),
+                                          Color(0x780A0C10),
+                                          Color(0xCE0A0C10),
+                                          Color(0xE80A0C10),
                                         ],
                                   stops: const [0.0, 0.45, 0.84, 1.0],
                                 ),
@@ -320,8 +464,8 @@ class _DetailScreenState extends State<DetailScreen> {
                                     begin: Alignment.centerLeft,
                                     end: Alignment.centerRight,
                                     colors: [
-                                      Colors.black.withValues(alpha: 0.7),
-                                      Colors.black.withValues(alpha: 0.24),
+                                      Colors.black.withValues(alpha: 0.68),
+                                      Colors.black.withValues(alpha: 0.2),
                                       Colors.transparent,
                                     ],
                                     stops: const [0.0, 0.55, 1.0],
@@ -331,14 +475,14 @@ class _DetailScreenState extends State<DetailScreen> {
                             ),
                           ),
 
-                        // 舞台排印内容（带优雅错峰浮现动效）
+                        // 极简排印：ClearLogo + 单行信息 + 紧凑单色规格徽标 + 行动条
                         Positioned(
                           left: hPad,
                           right: isWide ? size.width * 0.34 : hPad,
                           bottom: 26,
                           child: StaggeredEntrance(
                             duration: const Duration(milliseconds: 420),
-                            offsetY: 18,
+                            offsetY: 16,
                             child: Column(
                               crossAxisAlignment: isWide
                                   ? CrossAxisAlignment.start
@@ -349,15 +493,14 @@ class _DetailScreenState extends State<DetailScreen> {
                                 const SizedBox(height: 11),
                                 _buildMetaLine(centered: !isWide),
                                 const SizedBox(height: 10),
-                                // 杜比视界 / 4K UHD / REMUX 原盘 / HDR / Atmos / 码率 定制图形徽标组
                                 CinemaSpecBadges(
                                   source: currentSource,
                                   isRemux: _item.isRemux,
                                   onDark: true,
                                   centered: !isWide,
                                 ),
-                                const SizedBox(height: 18),
-                                _buildActionRow(currentSource, isWide),
+                                const SizedBox(height: 20),
+                                _buildActionRow(sources, currentSource, isWide),
                               ],
                             ),
                           ),
@@ -368,75 +511,51 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
               ),
 
-              // 2. 片源版本与码率选择区 + 精简可折叠简介 + 规格卡
+              // 2. 杂志感呼吸正文区（无多余蓝框/灰框：3 行折叠简介 + 极细规格信息行）
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(hPad, 20, hPad, 22),
+                  padding: EdgeInsets.fromLTRB(
+                    hPad,
+                    dw.isDark ? 14 : 24,
+                    hPad,
+                    22,
+                  ),
                   child: StaggeredEntrance(
                     delay: const Duration(milliseconds: 90),
-                    child: isWide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 13,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    if (sources.isNotEmpty) ...[
-                                      _buildVersionBitrateSection(
-                                        sources,
-                                        dw,
-                                      ),
-                                      const SizedBox(height: 20),
-                                    ],
-                                    _buildCollapsibleOverview(dw),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 36),
-                              Expanded(
-                                flex: 7,
-                                child: _buildFactsCard(currentSource, dw),
-                              ),
-                            ],
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (sources.isNotEmpty) ...[
-                                _buildVersionBitrateSection(sources, dw),
-                                const SizedBox(height: 18),
-                              ],
-                              _buildCollapsibleOverview(dw),
-                              const SizedBox(height: 18),
-                              _buildFactsCard(currentSource, dw),
-                            ],
-                          ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildCollapsibleOverview(dw),
+                        if (currentSource != null) ...[
+                          const SizedBox(height: 18),
+                          _buildMinimalFileStrip(sources, currentSource, dw),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
               ),
 
-              // 3. 剧集分季选集区
+              // 3. 剧集分季选集（无框极简列表）
               if (_item.type == MediaItemType.series)
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 24),
+                    padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 26),
                     child: _buildSeriesSection(headers, isWide, dw),
                   ),
                 ),
 
-              // 4. 演职员表
+              // 4. 演职员表（直接悬浮于画布，零卡片累赘）
               if (_item.people.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 24),
                     child: StaggeredEntrance(
-                      delay: const Duration(milliseconds: 150),
+                      delay: const Duration(milliseconds: 140),
                       child: CinemaRail(
                         title: '演职员',
                         horizontalPadding: hPad,
-                        height: 138,
+                        height: 134,
                         spacing: 16,
                         itemCount: _item.people.length,
                         itemBuilder: (_, i) =>
@@ -452,16 +571,16 @@ class _DetailScreenState extends State<DetailScreen> {
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 28),
                     child: StaggeredEntrance(
-                      delay: const Duration(milliseconds: 210),
+                      delay: const Duration(milliseconds: 190),
                       child: CinemaRail(
                         title: '更多类似影片',
                         horizontalPadding: hPad,
-                        height: (isWide ? 152.0 : 120.0) * 1.5 + 38,
+                        height: (isWide ? 152.0 : 118.0) * 1.5 + 36,
                         spacing: 14,
                         itemCount: _similarItems.length,
                         itemBuilder: (_, i) => PosterCard(
                           item: _similarItems[i],
-                          width: isWide ? 152.0 : 120.0,
+                          width: isWide ? 152.0 : 118.0,
                           imageHeaders: headers,
                           onTap: () => _openSimilar(_similarItems[i]),
                         ),
@@ -470,6 +589,14 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 ),
 
+              // 6. Apple TV+ 风格底部静谧无框「影片信息」
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 40),
+                  child: _buildQuietCreditsFooter(currentSource, dw),
+                ),
+              ),
+
               if (_loading)
                 const SliverToBoxAdapter(
                   child: Padding(
@@ -477,11 +604,10 @@ class _DetailScreenState extends State<DetailScreen> {
                     child: Center(child: CupertinoActivityIndicator()),
                   ),
                 ),
-              const SliverToBoxAdapter(child: SizedBox(height: 44)),
             ],
           ),
 
-          // 上滑后渐显的毛玻璃悬浮顶栏（含片名与快捷播放）
+          // 上滑渐显毛玻璃悬浮顶栏
           if (stickyBarOpacity > 0.01)
             Positioned(
               top: 0,
@@ -510,12 +636,12 @@ class _DetailScreenState extends State<DetailScreen> {
                     decoration: BoxDecoration(
                       color: stickyBarOpacity > 0.5 && !dw.isDark
                           ? Colors.black.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.48),
+                          : Colors.black.withValues(alpha: 0.44),
                       shape: BoxShape.circle,
                       border: Border.all(
                         color: stickyBarOpacity > 0.5 && !dw.isDark
                             ? Colors.black.withValues(alpha: 0.08)
-                            : Colors.white.withValues(alpha: 0.18),
+                            : Colors.white.withValues(alpha: 0.16),
                         width: 0.6,
                       ),
                     ),
@@ -667,7 +793,7 @@ class _DetailScreenState extends State<DetailScreen> {
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxWidth: isWide ? 380 : 270,
-        maxHeight: isWide ? 108 : 84,
+        maxHeight: isWide ? 106 : 82,
       ),
       child: CachedNetworkImage(
         imageUrl: _item.logoUrl!,
@@ -683,14 +809,14 @@ class _DetailScreenState extends State<DetailScreen> {
   Widget _buildMetaLine({required bool centered}) {
     final textParts = <String>[
       if (_item.year != null) '${_item.year}',
-      if (_item.genres.isNotEmpty) _item.genres.take(3).join(' · '),
+      if (_item.genres.isNotEmpty) _item.genres.take(2).join(' / '),
       if (_item.runtimeText.isNotEmpty) _item.runtimeText,
     ];
 
     return Wrap(
       alignment: centered ? WrapAlignment.center : WrapAlignment.start,
       spacing: 8,
-      runSpacing: 5,
+      runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (_item.communityRating != null && _item.communityRating! > 0)
@@ -699,14 +825,14 @@ class _DetailScreenState extends State<DetailScreen> {
             children: [
               const Icon(
                 CupertinoIcons.star_fill,
-                size: 13.5,
+                size: 13,
                 color: DongwenColors.ratingAmber,
               ),
               const SizedBox(width: 4),
               Text(
                 _item.communityRating!.toStringAsFixed(1),
                 style: const TextStyle(
-                  fontSize: 13.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: Colors.white,
                 ),
@@ -719,14 +845,18 @@ class _DetailScreenState extends State<DetailScreen> {
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w500,
-              color: Colors.white.withValues(alpha: 0.84),
+              color: Colors.white.withValues(alpha: 0.8),
             ),
           ),
       ],
     );
   }
 
-  Widget _buildActionRow(MediaSourceInfo? currentSource, bool isWide) {
+  Widget _buildActionRow(
+    List<MediaSourceInfo> sources,
+    MediaSourceInfo? currentSource,
+    bool isWide,
+  ) {
     final isSeries = _item.type == MediaItemType.series;
     final targetToPlay = isSeries
         ? (_episodes.isNotEmpty ? _episodes.first : null)
@@ -737,6 +867,49 @@ class _DetailScreenState extends State<DetailScreen> {
             ? '播放 ${_episodes.first.episodeCode.isNotEmpty ? _episodes.first.episodeCode : "第 1 集"}'
             : '加载剧集中...')
         : (hasResume ? '继续播放 ${_fmt(_item.playbackPosition)}' : '立即播放');
+
+    final versionBtn = sources.length > 1
+        ? Padding(
+            padding: const EdgeInsets.only(left: 10),
+            child: CinemaPressScale(
+              onTap: () => _showVersionPicker(sources),
+              child: Container(
+                height: isWide ? 44 : 48,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(isWide ? 11 : 14),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.18),
+                    width: 0.6,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      currentSource?.resolutionTag.isNotEmpty == true
+                          ? '${currentSource!.resolutionTag} 版本'
+                          : '${sources.length} 版本',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(
+                      CupertinoIcons.chevron_up_chevron_down,
+                      size: 12,
+                      color: Colors.white70,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
 
     if (!isWide) {
       return Row(
@@ -753,12 +926,12 @@ class _DetailScreenState extends State<DetailScreen> {
                 height: 48,
                 decoration: BoxDecoration(
                   color: targetToPlay == null ? Colors.white38 : Colors.white,
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: BorderRadius.circular(14),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
                     ),
                   ],
                 ),
@@ -785,6 +958,7 @@ class _DetailScreenState extends State<DetailScreen> {
               ),
             ),
           ),
+          versionBtn,
           const SizedBox(width: 10),
           CinemaPressScale(
             onTap: _toggleFav,
@@ -792,10 +966,10 @@ class _DetailScreenState extends State<DetailScreen> {
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(13),
+                color: Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.22),
+                  color: Colors.white.withValues(alpha: 0.18),
                   width: 0.6,
                 ),
               ),
@@ -857,6 +1031,7 @@ class _DetailScreenState extends State<DetailScreen> {
             ),
           ),
         ),
+        versionBtn,
         const SizedBox(width: 10),
         CinemaPressScale(
           onTap: _toggleFav,
@@ -864,10 +1039,10 @@ class _DetailScreenState extends State<DetailScreen> {
             height: 44,
             padding: const EdgeInsets.symmetric(horizontal: 18),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.16),
+              color: Colors.white.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(11),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.2),
+                color: Colors.white.withValues(alpha: 0.18),
                 width: 0.6,
               ),
             ),
@@ -899,264 +1074,226 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  /// 片源版本与码率区块（单片源清晰显示码率/规格，多片源一键切换）
-  Widget _buildVersionBitrateSection(
-    List<MediaSourceInfo> sources,
-    DongwenPalette dw,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
+  /// 极简可折叠简介（无外框，呼吸感排印，默认 3 行）
+  Widget _buildCollapsibleOverview(DongwenPalette dw) {
+    final text = _item.overview.trim();
+    if (text.isEmpty && _item.tagline.isEmpty) return const SizedBox.shrink();
+    final isLong = text.length > 76;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_item.tagline.isNotEmpty) ...[
             Text(
-              sources.length > 1 ? '片源版本与码率（${sources.length} 个版本）' : '片源码率与规格',
+              _item.tagline,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 15,
                 fontWeight: FontWeight.w600,
-                color: dw.textMuted,
+                letterSpacing: -0.1,
+                color: dw.textPrimary,
               ),
             ),
+            const SizedBox(height: 8),
           ],
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 68,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            itemCount: sources.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 10),
-            itemBuilder: (_, i) {
-              final s = sources[i];
-              final selected = i == _selectedSourceIdx;
-              final topTags = <String>[
-                if (s.resolutionTag.isNotEmpty) s.resolutionTag,
-                if (s.isRemux)
-                  'REMUX 原盘'
-                else if (s.sourceTypeTag.isNotEmpty)
-                  s.sourceTypeTag,
-                if (s.hasDolbyVision) '杜比视界',
-                if (s.hdrTag.isNotEmpty) s.hdrTag,
-              ];
-              final subParts = <String>[
-                if (s.bitrateLabel.isNotEmpty) s.bitrateLabel,
-                if (s.sizeLabel.isNotEmpty) s.sizeLabel,
-                if (s.videoCodecTag.isNotEmpty) s.videoCodecTag,
-                if (s.container.isNotEmpty) s.container.toUpperCase(),
-              ];
-
-              return CinemaPressScale(
-                onTap: () => setState(() => _selectedSourceIdx = i),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? dw.accent.withValues(alpha: dw.isDark ? 0.18 : 0.1)
-                        : dw.surface,
-                    borderRadius: BorderRadius.circular(13),
-                    border: Border.all(
-                      color: selected ? dw.accent : dw.hairline,
-                      width: selected ? 1.2 : 0.6,
-                    ),
-                    boxShadow: !dw.isDark
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.04),
-                              blurRadius: 10,
-                              offset: const Offset(0, 3),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (selected) ...[
-                            Icon(
-                              CupertinoIcons.checkmark_circle_fill,
-                              size: 14,
-                              color: dw.accent,
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Text(
-                            topTags.isNotEmpty
-                                ? topTags.join(' · ')
-                                : (s.name.isNotEmpty ? s.name : '默认片源'),
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: selected ? dw.accent : dw.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        subParts.isNotEmpty
-                            ? subParts.join(' · ')
-                            : s.name,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: dw.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
+          if (text.isNotEmpty)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              child: Text(
+                text,
+                maxLines: _overviewExpanded ? null : 3,
+                overflow: _overviewExpanded
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.2,
+                  height: 1.68,
+                  color: dw.textSecondary,
                 ),
-              );
-            },
-          ),
-        ),
-      ],
+              ),
+            ),
+          if (isLong)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: GestureDetector(
+                onTap: () =>
+                    setState(() => _overviewExpanded = !_overviewExpanded),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _overviewExpanded ? '收起' : '更多',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: dw.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      _overviewExpanded
+                          ? CupertinoIcons.chevron_up
+                          : CupertinoIcons.chevron_down,
+                      size: 12,
+                      color: dw.accent,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
-  /// 精简可折叠剧情简介（默认仅 3 行，支持丝滑展开）
-  Widget _buildCollapsibleOverview(DongwenPalette dw) {
-    final text = _item.overview.trim();
-    if (text.isEmpty) return const SizedBox.shrink();
-    final isLong = text.length > 78;
+  /// 极细无框文件规格与版本切换行（彻底取代突兀的大蓝框）
+  Widget _buildMinimalFileStrip(
+    List<MediaSourceInfo> sources,
+    MediaSourceInfo src,
+    DongwenPalette dw,
+  ) {
+    final metrics = <(String, String)>[
+      if (src.sizeLabel.isNotEmpty) ('体积', src.sizeLabel),
+      if (src.bitrateLabel.isNotEmpty) ('码率', src.bitrateLabel),
+      if (src.videoCodecTag.isNotEmpty) ('编码', src.videoCodecTag),
+      if (src.container.isNotEmpty) ('封装', src.container.toUpperCase()),
+      if (src.audioTag.isNotEmpty) ('音频', src.audioTag),
+    ];
+    if (metrics.isEmpty && sources.length <= 1) return const SizedBox.shrink();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_item.tagline.isNotEmpty) ...[
-          Text(
-            '“${_item.tagline}”',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: dw.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        AnimatedSize(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topLeft,
-          child: Text(
-            text,
-            maxLines: _overviewExpanded ? null : 3,
-            overflow:
-                _overviewExpanded ? TextOverflow.visible : TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 14,
-              height: 1.65,
-              color: dw.textSecondary,
-            ),
-          ),
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 13),
+      decoration: BoxDecoration(
+        border: Border.symmetric(
+          horizontal: BorderSide(color: dw.separator, width: 0.5),
         ),
-        if (isLong)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: GestureDetector(
-              onTap: () =>
-                  setState(() => _overviewExpanded = !_overviewExpanded),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: Row(
+                children: [
+                  for (int i = 0; i < metrics.length; i++) ...[
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          metrics[i].$1,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: dw.textFaint,
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          metrics[i].$2,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: dw.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (i < metrics.length - 1)
+                      Container(
+                        width: 0.5,
+                        height: 24,
+                        margin: const EdgeInsets.symmetric(horizontal: 16),
+                        color: dw.separator,
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (sources.length > 1) ...[
+            const SizedBox(width: 12),
+            GestureDetector(
+              onTap: () => _showVersionPicker(sources),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    _overviewExpanded ? '收起简介' : '展开全文',
+                    '切换版本 (${sources.length})',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                       color: dw.accent,
                     ),
                   ),
-                  const SizedBox(width: 3),
+                  const SizedBox(width: 2),
                   Icon(
-                    _overviewExpanded
-                        ? CupertinoIcons.chevron_up
-                        : CupertinoIcons.chevron_down,
+                    CupertinoIcons.chevron_right,
                     size: 13,
                     color: dw.accent,
                   ),
                 ],
               ),
             ),
-          ),
-      ],
+          ],
+        ],
+      ),
     );
   }
 
-  Widget _buildFactsCard(MediaSourceInfo? src, DongwenPalette dw) {
+  /// 底部 Apple TV+ 风格极简无框影片信息区
+  Widget _buildQuietCreditsFooter(MediaSourceInfo? src, DongwenPalette dw) {
     final directors = _item.people
         .where((p) => p.type.toLowerCase() == 'director')
         .map((p) => p.name)
         .take(3)
         .join(' / ');
 
-    final videoSummary = src == null
-        ? ''
-        : [
-            src.resolutionTag,
-            src.videoCodecTag,
-            if (src.hasDolbyVision) 'Dolby Vision',
-            src.hdrTag,
-          ].where((e) => e.isNotEmpty).join(' · ');
-
     final audioSummary = src == null
         ? ''
         : (src.audioTracks.isNotEmpty
-            ? src.audioTracks.take(2).map((a) => a.displayLabel).join(' / ')
+            ? src.audioTracks.take(3).map((a) => a.displayLabel).join(' / ')
             : src.audioTag);
 
     final rows = <(String, String)>[
       if (directors.isNotEmpty) ('导演', directors),
-      if (_item.studios.isNotEmpty) ('制片', _item.studios.take(2).join(' · ')),
-      if (videoSummary.isNotEmpty) ('画质', videoSummary),
-      if (src != null && src.bitrateLabel.isNotEmpty)
-        (
-          '码率',
-          [
-            src.bitrateLabel,
-            if (src.sizeLabel.isNotEmpty) src.sizeLabel,
-            if (src.container.isNotEmpty) src.container.toUpperCase(),
-          ].join(' · '),
-        ),
+      if (_item.studios.isNotEmpty) ('制片', _item.studios.take(3).join(' · ')),
       if (audioSummary.isNotEmpty) ('音轨', audioSummary),
       if (src != null && src.subtitleTracks.isNotEmpty)
         ('字幕', '共 ${src.subtitleTracks.length} 条可选字幕'),
+      if (src != null && src.name.isNotEmpty) ('片源', src.name),
     ];
 
     if (rows.isEmpty) return const SizedBox.shrink();
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: dw.surface,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: dw.hairline, width: 0.5),
-        boxShadow: !dw.isDark
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.04),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ]
-            : null,
-      ),
-      child: Column(
-        children: [
-          for (int i = 0; i < rows.length; i++) ...[
-            Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Divider(height: 0.5, thickness: 0.5, color: dw.separator),
+        const SizedBox(height: 18),
+        Text(
+          '影片信息',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.2,
+            color: dw.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (int i = 0; i < rows.length; i++) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 44,
+                  width: 48,
                   child: Text(
                     rows[i].$1,
                     style: TextStyle(
@@ -1165,31 +1302,24 @@ class _DetailScreenState extends State<DetailScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     rows[i].$2,
                     style: TextStyle(
                       fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: dw.textPrimary,
+                      color: dw.textSecondary,
+                      height: 1.45,
                     ),
                   ),
                 ),
               ],
             ),
-            if (i < rows.length - 1)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                child: Divider(
-                  height: 0.5,
-                  thickness: 0.5,
-                  color: dw.separator,
-                ),
-              ),
-          ],
+          ),
+          if (i < rows.length - 1)
+            Divider(height: 0.5, thickness: 0.5, color: dw.separator),
         ],
-      ),
+      ],
     );
   }
 
@@ -1199,12 +1329,12 @@ class _DetailScreenState extends State<DetailScreen> {
     DongwenPalette dw,
   ) {
     return SizedBox(
-      width: 84,
+      width: 82,
       child: Column(
         children: [
           Container(
-            width: 72,
-            height: 72,
+            width: 70,
+            height: 70,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: dw.surface,
@@ -1222,7 +1352,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   : _personInitial(p.name, dw),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 7),
           Text(
             p.name,
             maxLines: 1,
@@ -1281,38 +1411,42 @@ class _DetailScreenState extends State<DetailScreen> {
               physics: const BouncingScrollPhysics(),
               scrollDirection: Axis.horizontal,
               itemCount: _seasons.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              separatorBuilder: (_, __) => const SizedBox(width: 20),
               itemBuilder: (_, i) {
                 final s = _seasons[i];
                 final active = s.id == _selectedSeasonId;
-                return CinemaPressScale(
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: () => _selectSeason(s.id),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(horizontal: 15),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: active ? dw.primaryBtnBg : dw.surface,
-                      border: Border.all(
-                        color: active ? Colors.transparent : dw.hairline,
-                        width: 0.5,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        s.name,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w500,
+                          color: active ? dw.textPrimary : dw.textMuted,
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      s.name,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: active ? dw.primaryBtnFg : dw.textPrimary,
+                      const SizedBox(height: 5),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: active ? 20 : 0,
+                        height: 2.5,
+                        decoration: BoxDecoration(
+                          color: dw.textPrimary,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 );
               },
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
         ],
         if (_loadingEpisodes)
           const Padding(
@@ -1324,26 +1458,25 @@ class _DetailScreenState extends State<DetailScreen> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _episodes.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
+            separatorBuilder: (_, __) => Divider(
+              height: 0.5,
+              thickness: 0.5,
+              color: dw.separator,
+            ),
             itemBuilder: (_, i) {
               final ep = _episodes[i];
               return CinemaPressScale(
-                pressedScale: 0.98,
+                pressedScale: 0.985,
                 onTap: () => _startPlay(ep),
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: dw.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: dw.hairline, width: 0.5),
-                  ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Row(
                     children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(9),
                         child: SizedBox(
-                          width: isWide ? 190 : 128,
-                          height: isWide ? 107 : 72,
+                          width: isWide ? 186 : 126,
+                          height: isWide ? 105 : 71,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -1369,7 +1502,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   child: const Icon(
                                     CupertinoIcons.play_fill,
                                     color: Colors.white,
-                                    size: 14,
+                                    size: 13,
                                   ),
                                 ),
                               ),
@@ -1380,7 +1513,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   bottom: 0,
                                   child: LinearProgressIndicator(
                                     value: ep.progress,
-                                    minHeight: 2.8,
+                                    minHeight: 2.5,
                                     backgroundColor: Colors.white24,
                                     valueColor: const AlwaysStoppedAnimation(
                                       Colors.white,
@@ -1402,9 +1535,9 @@ class _DetailScreenState extends State<DetailScreen> {
                                   Text(
                                     '${ep.episodeCode}  ',
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w700,
-                                      color: dw.accent,
+                                      color: dw.textMuted,
                                     ),
                                   ),
                                 Expanded(
@@ -1422,7 +1555,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                 if (ep.played)
                                   const Icon(
                                     CupertinoIcons.check_mark_circled_solid,
-                                    size: 16,
+                                    size: 15,
                                     color: DongwenColors.success,
                                   ),
                               ],

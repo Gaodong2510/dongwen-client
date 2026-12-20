@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
 import 'cinema_motion.dart';
+import 'editorial_wordmark.dart';
 
-/// Apple TV+ / Infuse 风格 16:9 精选频道片库卡：
-/// 干净电影剧照 + 彩色艺术字频道名 + 弹簧按压动效
+/// Apple TV+ / Infuse 极简 16:9 精选频道片库卡：
+/// 干净电影剧照 + 克制艺术字标题（去除了多余装饰小图标，视觉更纯粹耐看）
 class CategoryTile extends StatefulWidget {
   const CategoryTile({
     super.key,
@@ -69,11 +70,13 @@ class _CategoryTileState extends State<CategoryTile> {
               ],
               border: Border.all(
                 color: _hovered
-                    ? artStyle.glowColor.withValues(alpha: 0.8)
+                    ? (remux
+                        ? DongwenColors.remuxGold.withValues(alpha: 0.7)
+                        : Colors.white.withValues(alpha: 0.42))
                     : (remux
-                        ? DongwenColors.remuxGold.withValues(alpha: 0.45)
-                        : Colors.white.withValues(alpha: 0.14)),
-                width: _hovered ? 1.1 : 0.7,
+                        ? DongwenColors.remuxGold.withValues(alpha: 0.35)
+                        : Colors.white.withValues(alpha: 0.12)),
+                width: _hovered ? 1.0 : 0.6,
               ),
             ),
             child: ClipRRect(
@@ -81,15 +84,12 @@ class _CategoryTileState extends State<CategoryTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  DecoratedBox(
+                  const DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [
-                          artStyle.glowColor.withValues(alpha: 0.28),
-                          const Color(0xFF101014),
-                        ],
+                        colors: [Color(0xFF1F2026), Color(0xFF0E0F12)],
                       ),
                     ),
                   ),
@@ -106,48 +106,19 @@ class _CategoryTileState extends State<CategoryTile> {
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
                       ),
                     ),
-                  DecoratedBox(
+                  const DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topRight,
                         end: Alignment.bottomLeft,
                         colors: [
-                          artStyle.glowColor.withValues(alpha: 0.14),
-                          const Color(0xAA0C0D12),
-                          const Color(0xEB000000),
+                          Color(0x18000000),
+                          Color(0x9A08090D),
+                          Color(0xEB000000),
                         ],
-                        stops: const [0.0, 0.52, 1.0],
+                        stops: [0.0, 0.52, 1.0],
                       ),
                     ),
-                  ),
-                  Positioned(
-                    top: 10,
-                    right: 11,
-                    child: remux
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              gradient: DongwenColors.remuxGradient,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: const Text(
-                              'REMUX',
-                              style: TextStyle(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFF1A1205),
-                                letterSpacing: 0.6,
-                              ),
-                            ),
-                          )
-                        : Icon(
-                            artStyle.icon,
-                            size: 16,
-                            color: artStyle.glowColor.withValues(alpha: 0.85),
-                          ),
                   ),
                   Positioned(
                     left: 14,
@@ -157,11 +128,11 @@ class _CategoryTileState extends State<CategoryTile> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        CategoryArtText(
-                          lib.name,
+                        EditorialLibraryWordmark(
+                          name: lib.name,
                           isRemux: remux,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
+                          active: true,
+                          fontSize: 16.5,
                           forceDark: true,
                         ),
                         const SizedBox(height: 2),
@@ -171,7 +142,7 @@ class _CategoryTileState extends State<CategoryTile> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: Colors.white.withValues(alpha: 0.65),
+                            color: Colors.white.withValues(alpha: 0.62),
                           ),
                         ),
                       ],
