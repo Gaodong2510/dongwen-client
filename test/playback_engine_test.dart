@@ -207,6 +207,27 @@ void main() {
       expect(ai, isNotNull);
       expect(ai!.index, 9002);
     });
+
+    test('strips MKV ASS packet headers, override tags, HTML, and drawing vectors', () {
+      expect(
+        SubtitleHelper.cleanCueLines([
+          r'3,0,Default,,0,0,0,,北极熊有限的狩猎季节\N变得越来越短',
+        ]),
+        ['北极熊有限的狩猎季节', '变得越来越短'],
+      );
+      expect(
+        SubtitleHelper.cleanCueLines([
+          r'Dialogue: 0,0:01:02.00,0:01:05.00,Default,,0,0,0,,{\an8\fn微软雅黑}测试<i>双语</i>字幕',
+        ]),
+        ['测试双语字幕'],
+      );
+      expect(
+        SubtitleHelper.cleanCueLines([
+          r'{\p1}m 0 0 l 120 0 120 40 0 40',
+        ]),
+        isEmpty,
+      );
+    });
   });
 
   group('DanmakuService payload parsing', () {
@@ -245,17 +266,17 @@ void main() {
   });
 
   group('PlayerSettings serialization', () {
-    test('loads legacy v1.2.0 settings with safe v2.0.0 defaults', () {
+    test('loads legacy v1.2.0 settings with safe v2.1.0 defaults and migrates huge 36px subtitle', () {
       final s = PlayerSettings.fromJson({
         'hardwareDecode': true,
         'bufferSizeMb': 128,
         'darkTheme': false,
-        'subtitleFontSize': 40,
+        'subtitleFontSize': 36,
       });
       expect(s.hardwareDecode, isTrue);
       expect(s.bufferSizeMb, 128);
-      expect(s.darkTheme, isFalse);
-      expect(s.subtitleFontSize, 40);
+      expect(s.darkTheme, isTrue);
+      expect(s.subtitleFontSize, 22);
       expect(s.dolbyVisionMode, 'auto');
       expect(s.toneMapping, 'auto');
       expect(s.fastStartProxy, isTrue);
@@ -266,12 +287,12 @@ void main() {
       expect(s.autoPipOnBackground, isTrue);
     });
 
-    test('round-trips all v2.0.0 fields', () {
+    test('round-trips all v2.1.0 fields', () {
       const s = PlayerSettings(
         hardwareDecode: true,
         bufferSizeMb: 64,
         darkTheme: true,
-        subtitleFontSize: 34,
+        subtitleFontSize: 24,
         dolbyVisionMode: 'software',
         toneMapping: 'bt.2446a',
         fastStartProxy: false,
@@ -288,6 +309,7 @@ void main() {
       );
       final back = PlayerSettings.fromJson(s.toJson());
       expect(back.dolbyVisionMode, 'software');
+      expect(back.subtitleFontSize, 24);
       expect(back.toneMapping, 'bt.2446a');
       expect(back.fastStartProxy, isFalse);
       expect(back.showPlaybackStats, isTrue);
@@ -366,24 +388,29 @@ void main() {
         const tailOff = fileSize - 65536;
         final tail1 = await getRange(tailOff, fileSize - 1);
         expect(tail1, equals(Uint8List.sublistView(content, tailOff, fileSize)));
-        final hitsAfterTail1 = upstreamHits;
+
+        // Wait briefly for concurrent prewarm workers to finish 7MB file (4 chunks)
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        final hitsAfterPrewarm = upstreamHits;
 
         final tail2 = await getRange(tailOff + 100, tailOff + 2099);
         expect(
           tail2,
           equals(Uint8List.sublistView(content, tailOff + 100, tailOff + 2100)),
         );
-        expect(upstreamHits, equals(hitsAfterTail1));
+        expect(upstreamHits, equals(hitsAfterPrewarm));
 
-        const spanStart = 3 * 1024 * 1024 - 4096;
-        const spanEnd = 3 * 1024 * 1024 + 8191;
+        // Cross-chunk read spanning across 2MB chunk boundaries (chunk 0 -> 1 -> 2)
+        const spanStart = 2 * 1024 * 1024 - 4096;
+        const spanEnd = 4 * 1024 * 1024 + 8191;
         final span = await getRange(spanStart, spanEnd);
         expect(
           span,
           equals(Uint8List.sublistView(content, spanStart, spanEnd + 1)),
         );
 
-        const midStart = 4 * 1024 * 1024;
+        // Mid-file seek served directly from parallel chunk window
+        const midStart = 5 * 1024 * 1024;
         const midEnd = midStart + 32767;
         final mid = await getRange(midStart, midEnd);
         expect(mid, equals(Uint8List.sublistView(content, midStart, midEnd + 1)));

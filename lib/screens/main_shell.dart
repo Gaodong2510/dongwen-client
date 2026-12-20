@@ -116,27 +116,31 @@ class _MainShellState extends State<MainShell> {
     ];
 
     if (isWide) {
-      return Scaffold(
-        backgroundColor: dw.canvas,
-        body: Row(
-          children: [
-            _buildAppleSidebar(dw),
-            VerticalDivider(
-              width: 0.5,
-              thickness: 0.5,
-              color: dw.separator,
-            ),
-            Expanded(child: _buildAnimatedStack(pages)),
-          ],
+      return DongwenAtmosphericCanvas(
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Row(
+            children: [
+              _buildAppleSidebar(dw),
+              VerticalDivider(
+                width: 0.5,
+                thickness: 0.5,
+                color: dw.separator,
+              ),
+              Expanded(child: _buildAnimatedStack(pages)),
+            ],
+          ),
         ),
       );
     }
 
-    return Scaffold(
-      backgroundColor: dw.canvas,
-      extendBody: true,
-      body: _buildAnimatedStack(pages),
-      bottomNavigationBar: _buildNativeIosTabBar(dw),
+    return DongwenAtmosphericCanvas(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        extendBody: true,
+        body: _buildAnimatedStack(pages),
+        bottomNavigationBar: _buildNativeIosTabBar(dw),
+      ),
     );
   }
 

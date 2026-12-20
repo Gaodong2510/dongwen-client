@@ -353,10 +353,10 @@ class AccountScreen extends StatelessWidget {
                             ),
                             Expanded(
                               child: CupertinoSlider(
-                                value: settings.subtitleFontSize,
-                                min: 22,
-                                max: 56,
-                                divisions: 17,
+                                value: settings.subtitleFontSize.clamp(14.0, 36.0),
+                                min: 14,
+                                max: 36,
+                                divisions: 22,
                                 activeColor: dw.accent,
                                 onChanged: (v) => appState.updateSettings(
                                   settings.copyWith(subtitleFontSize: v),
@@ -441,25 +441,13 @@ class AccountScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      _sep(dw),
-                      _switchRow(
-                        dw: dw,
-                        icon: CupertinoIcons.moon_fill,
-                        iconColor: const Color(0xFFBF5AF2),
-                        title: '纯黑影院暗夜外观',
-                        subtitle: '关闭后切换为明亮 Apple 浅色外观',
-                        value: settings.darkTheme,
-                        onChanged: (v) => appState.updateSettings(
-                          settings.copyWith(darkTheme: v),
-                        ),
-                      ),
                     ],
                   ),
 
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player 2.0.1 · MDK / EXO / MPV Tri-Engine Cinema',
+                      'Dongwen Player 2.1.0 · MDK / EXO / MPV Tri-Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,
@@ -594,21 +582,11 @@ class AccountScreen extends StatelessWidget {
   }
 
   Widget _groupedCard(DongwenPalette dw, {required List<Widget> children}) {
-    return Container(
-      decoration: BoxDecoration(
-        color: dw.surface,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: dw.hairline, width: 0.5),
-        boxShadow: !dw.isDark
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.04),
-                  blurRadius: 12,
-                  offset: const Offset(0, 3),
-                ),
-              ]
-            : null,
-      ),
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(16),
+      blur: 22,
+      tint: dw.surface,
+      borderColor: dw.hairline,
       child: Column(children: children),
     );
   }

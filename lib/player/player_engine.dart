@@ -11,6 +11,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/media_models.dart';
 import '../services/storage_service.dart';
+import '../services/subtitle_helper.dart';
 
 /// 播放引擎类型：
 /// - [mdk]: libmdk (fvp) — Android 硬件杜比视界 P5/P7 + 全格式音频（DTS/TrueHD/AC3/EAC3）零掉帧默认内核
@@ -301,13 +302,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avio.reconnect_streamed', '1');
     p.setProperty('avio.reconnect_delay_max', '3');
     p.setProperty('avio.multiple_requests', '1');
+    p.setProperty('avio.buffer_size', '1048576');
     p.setProperty(
       'avio.protocol_whitelist',
       'file,ftp,rtmp,http,https,tls,rtp,tcp,udp,crypto,httpproxy,data,concatf,concat,subfile',
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    p.setBufferRange(min: 1000, max: 30000);
+    // 500ms 极速起播 + 90s 大容量预读，配合本地 6 路并发分片代理跑满带宽
+    p.setBufferRange(min: 500, max: 90000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -315,8 +318,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
     p.onSubtitleText((double start, double end, List<String> lines) {
       if (_disposed || _drawsSubtitles) return;
-      final cleaned =
-          lines.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      final cleaned = SubtitleHelper.cleanCueLines(lines);
       _subExpireSec = end > start ? end : -1;
       _hasActiveSubCue = cleaned.isNotEmpty;
       if (!_subtitleLinesCtrl.isClosed) {
@@ -974,9 +976,9 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         break;
 
       case 'subtitle':
-        final lines = ((m['lines'] as List?) ?? const [])
-            .map((e) => e.toString())
-            .toList();
+        final lines = SubtitleHelper.cleanCueLines(
+          ((m['lines'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        );
         _subtitleLinesCtrl.add(lines);
         break;
 
@@ -1499,7 +1501,9 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         unawaited(_syncSubtitleRendererMode(t.subtitle));
       }),
       _player.stream.subtitle.listen((lines) {
-        if (!_disposed) _subtitleLinesCtrl.add(lines);
+        if (!_disposed) {
+          _subtitleLinesCtrl.add(SubtitleHelper.cleanCueLines(lines));
+        }
       }),
       _player.stream.videoParams.listen((vp) {
         if (_disposed) return;

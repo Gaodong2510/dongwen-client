@@ -205,27 +205,13 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final dw = context.dw;
-    return Scaffold(
-      backgroundColor: dw.canvas,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (dw.isDark)
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(0, -1.05),
-                  radius: 1.15,
-                  colors: [
-                    Color(0x28352A18),
-                    Color(0x0A141218),
-                    Colors.black,
-                  ],
-                  stops: [0.0, 0.45, 1.0],
-                ),
-              ),
-            ),
-          SafeArea(
+    return DongwenAtmosphericCanvas(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
             child: Column(
               children: [
                 if (widget.isModalAdd)
@@ -404,7 +390,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                               const SizedBox(height: 26),
                               Text(
-                                '支持 4K HDR · 杜比视界 · 蓝光 REMUX · libmpv 硬件解码',
+                                '支持 4K HDR · 杜比视界 · 蓝光 REMUX · MDK / EXO / MPV 三引擎',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 11.5,
@@ -422,6 +408,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

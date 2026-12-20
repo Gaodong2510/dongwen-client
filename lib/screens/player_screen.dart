@@ -108,11 +108,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   DateTime? _openStartedAt;
   bool _firstFrameRecorded = false;
 
-  // 后台生命周期与原生画中画（PiP）
+  // 后台生命周期、横屏全屏与原生画中画（PiP）
   bool _isForeground = true;
   bool _wasPlayingBeforeBg = false;
   bool _pipSupported = false;
   bool _inPip = false;
+  bool _isLandscape = true;
 
   // 弹幕系统
   final DanmakuService _danmakuService = DanmakuService();
@@ -153,6 +154,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             ? _currentItem.seriesName!
             : _currentItem.name;
 
+    _applyOrientation(landscape: true);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _startProgressReporter();
     _startStatsTimer();
@@ -209,6 +211,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _engineSubs.clear();
     _focusNode.dispose();
     _danmakuSearchCtrl.dispose();
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
     final eng = _engine;
@@ -217,6 +222,22 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       unawaited(eng.dispose());
     }
     super.dispose();
+  }
+
+  void _applyOrientation({required bool landscape}) {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    _isLandscape = landscape;
+    if (landscape) {
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+    }
   }
 
   void _onPipChanged() {
@@ -229,6 +250,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         _drawer = _DrawerKind.none;
       }
     });
+    if (active) {
+      if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+        SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      }
+    } else {
+      _applyOrientation(landscape: _isLandscape);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    }
   }
 
   void _syncPipAutoEnter() {
@@ -1195,29 +1224,49 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Widget _buildSubtitleOverlay(double fontSize, {bool pipCompact = false}) {
-    final text = _subtitleLines
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .join('\n');
+    final cleaned = SubtitleHelper.cleanCueLines(_subtitleLines);
+    final text = cleaned.join('\n');
     if (text.isEmpty) return const SizedBox.shrink();
 
+    final isPhone = MediaQuery.sizeOf(context).shortestSide < 600;
+    final resolvedSize = pipCompact
+        ? 12.0
+        : (isPhone ? fontSize.clamp(14.0, 32.0) : (fontSize * 1.25).clamp(18.0, 44.0));
+
     return Positioned(
-      left: pipCompact ? 8 : 24,
-      right: pipCompact ? 8 : 24,
-      bottom: pipCompact ? 10 : (_controlsVisible ? 104 : 36),
+      left: pipCompact ? 8 : 36,
+      right: pipCompact ? 8 : 36,
+      bottom: pipCompact ? 10 : (_controlsVisible ? 102 : 28),
       child: IgnorePointer(
-        child: Text(
-          text,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            height: 1.35,
-            fontSize: fontSize,
-            color: Colors.white,
-            fontWeight: FontWeight.w600,
-            shadows: const [
-              Shadow(color: Colors.black, blurRadius: 8, offset: Offset(0, 2)),
-              Shadow(color: Colors.black87, blurRadius: 3),
-            ],
+        child: Center(
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: pipCompact ? 6 : 12,
+              vertical: pipCompact ? 2 : 4,
+            ),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.36),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                height: 1.32,
+                fontSize: resolvedSize,
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
+                shadows: const [
+                  Shadow(
+                    color: Colors.black,
+                    blurRadius: 6,
+                    offset: Offset(0, 1.5),
+                  ),
+                  Shadow(color: Colors.black87, blurRadius: 2),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1372,6 +1421,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       ],
                     ),
                   ),
+                  if (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
+                    IconButton(
+                      tooltip: _isLandscape ? '切换竖屏' : '切换横屏',
+                      icon: const Icon(
+                        Icons.screen_rotation_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      onPressed: () {
+                        setState(() => _applyOrientation(landscape: !_isLandscape));
+                        _revealControls();
+                      },
+                    ),
                   if (_pipSupported)
                     IconButton(
                       tooltip: '画中画',
@@ -1478,22 +1540,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         ),
                       ),
                       Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: _draggingSlider ? 5 : 2.8,
-                            thumbShape: RoundSliderThumbShape(
-                              enabledThumbRadius: _draggingSlider ? 7 : 5,
-                            ),
-                            activeTrackColor: DongwenColors.accent,
-                            inactiveTrackColor: Colors.white24,
-                            thumbColor: Colors.white,
-                            overlayColor:
-                                DongwenColors.accent.withValues(alpha: 0.2),
-                          ),
-                          child: Slider(
-                            value: currentMs.clamp(0, totalMs),
-                            min: 0,
-                            max: totalMs,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: _CinemaSeekBar(
+                            currentMs: currentMs.clamp(0, totalMs),
+                            bufferedMs: _buffered.inMilliseconds
+                                .toDouble()
+                                .clamp(0, totalMs),
+                            totalMs: totalMs,
+                            dragging: _draggingSlider,
                             onChangeStart: (v) {
                               _hideTimer?.cancel();
                               setState(() {
@@ -2432,5 +2487,126 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     final mb = bytesPerSec / (1024 * 1024);
     if (mb >= 1.0) return '${mb.toStringAsFixed(mb >= 10 ? 1 : 2)} MB/s';
     return '${(bytesPerSec / 1024).round()} KB/s';
+  }
+}
+
+/// 影院级三色区分播放与缓冲进度条：
+/// - 深半透明灰：未缓冲区域
+/// - 明亮浅冰青：已预读缓冲区域（一眼看清前方缓冲进度）
+/// - 蓝青流光渐变 + 发光圆点：当前播放进度（支持点击跳转与丝滑拖拽）
+class _CinemaSeekBar extends StatelessWidget {
+  const _CinemaSeekBar({
+    required this.currentMs,
+    required this.bufferedMs,
+    required this.totalMs,
+    required this.dragging,
+    required this.onChangeStart,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final double currentMs;
+  final double bufferedMs;
+  final double totalMs;
+  final bool dragging;
+  final ValueChanged<double> onChangeStart;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onChangeEnd;
+
+  double _posFromLocal(double dx, double width) {
+    if (width <= 0 || totalMs <= 0) return 0;
+    return ((dx / width).clamp(0.0, 1.0)) * totalMs;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final safeTotal = totalMs > 0 ? totalMs : 1.0;
+    final playedFrac = (currentMs / safeTotal).clamp(0.0, 1.0);
+    final bufferedFrac = (bufferedMs / safeTotal).clamp(playedFrac, 1.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final trackH = dragging ? 6.0 : 3.8;
+        final thumbR = dragging ? 8.0 : 5.8;
+        final thumbX = (playedFrac * w).clamp(thumbR, (w - thumbR).clamp(thumbR, w));
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) {
+            final target = _posFromLocal(d.localPosition.dx, w);
+            onChangeStart(target);
+            onChangeEnd(target);
+          },
+          onHorizontalDragStart: (d) =>
+              onChangeStart(_posFromLocal(d.localPosition.dx, w)),
+          onHorizontalDragUpdate: (d) =>
+              onChanged(_posFromLocal(d.localPosition.dx, w)),
+          onHorizontalDragEnd: (_) => onChangeEnd(currentMs),
+          child: SizedBox(
+            height: 30,
+            child: Stack(
+              alignment: Alignment.centerLeft,
+              clipBehavior: Clip.none,
+              children: [
+                // 1. 未缓冲底轨（深灰）
+                Container(
+                  height: trackH,
+                  width: w,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                ),
+                // 2. 已缓冲进度条（明亮浅冰青，清晰区分缓冲状态）
+                if (bufferedFrac > 0.002)
+                  Container(
+                    height: trackH,
+                    width: (bufferedFrac * w).clamp(0.0, w),
+                    decoration: BoxDecoration(
+                      color: const Color(0xA88BE9FD),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                // 3. 已播放进度条（冬温亮蓝渐变）
+                if (playedFrac > 0.001)
+                  Container(
+                    height: trackH,
+                    width: (playedFrac * w).clamp(0.0, w),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF0A84FF), Color(0xFF38BDF8)],
+                      ),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                // 4. 发光圆点滑块
+                Positioned(
+                  left: thumbX - thumbR,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: thumbR * 2,
+                    height: thumbR * 2,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: DongwenColors.accent.withValues(
+                            alpha: dragging ? 0.85 : 0.5,
+                          ),
+                          blurRadius: dragging ? 12 : 6,
+                          spreadRadius: dragging ? 1.5 : 0,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 }

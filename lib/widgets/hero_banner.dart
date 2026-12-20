@@ -148,8 +148,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
   }
 
   Widget _buildMobilePortraitStage(Size size) {
-    final dw = context.dw;
-    final heroH = (size.height * 0.65).clamp(470.0, 610.0);
+    final heroH = (size.height * 0.72).clamp(530.0, 680.0);
     final activeItem = _slides[_idx.clamp(0, _slides.length - 1)];
 
     return SizedBox(
@@ -229,30 +228,23 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
               ),
             ),
 
-            // 3. 底部影院级氛围暗幕 + 微辉光过渡
+            // 3. 底部影院级柔雾过渡（丝滑融入午夜混合色磨砂画布，告别生硬黑边）
             IgnorePointer(
               child: Align(
                 alignment: Alignment.bottomCenter,
                 child: Container(
-                  height: heroH * 0.62,
-                  decoration: BoxDecoration(
+                  height: heroH * 0.56,
+                  decoration: const BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: dw.isDark
-                          ? const [
-                              Color(0x00000000),
-                              Color(0x9C04060A),
-                              Color(0xE8000000),
-                              Color(0xFF000000),
-                            ]
-                          : const [
-                              Color(0x00000000),
-                              Color(0x880A0D14),
-                              Color(0xDF0A0D14),
-                              Color(0xF20A0D14),
-                            ],
-                      stops: const [0.0, 0.48, 0.84, 1.0],
+                      colors: [
+                        Color(0x000A0F1E),
+                        Color(0x8A0A0F1E),
+                        Color(0xDC0A0F1E),
+                        Color(0xFF0A0F1E),
+                      ],
+                      stops: [0.0, 0.48, 0.84, 1.0],
                     ),
                   ),
                 ),
@@ -263,7 +255,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
             Positioned(
               left: 22,
               right: 22,
-              bottom: 36,
+              bottom: 24,
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 520),
                 switchInCurve: Curves.easeOutExpo,
@@ -291,7 +283,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
               Positioned(
                 left: 0,
                 right: 0,
-                bottom: 12,
+                bottom: 6,
                 child: _buildProgressPills(centered: true),
               ),
           ],
@@ -301,9 +293,8 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
   }
 
   Widget _buildDesktopStage(Size size) {
-    final dw = context.dw;
     final item = _slides[_idx.clamp(0, _slides.length - 1)];
-    final heroH = (size.height * 0.68).clamp(480.0, 660.0);
+    final heroH = (size.height * 0.72).clamp(510.0, 700.0);
     final imgUrl = item.backdropUrl ?? item.posterUrl;
 
     return MouseRegion(
@@ -354,32 +345,25 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                 ),
               ),
 
-              // 2. 底部影院渐暗（精准自然融入首页背景）
+              // 2. 底部影院渐暗（丝滑融入午夜混合色磨砂画布）
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
-                height: heroH * 0.62,
-                child: IgnorePointer(
+                height: heroH * 0.58,
+                child: const IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: dw.isDark
-                            ? const [
-                                Color(0x00000000),
-                                Color(0x9E000000),
-                                Color(0xEC000000),
-                                Color(0xFF000000),
-                              ]
-                            : const [
-                                Color(0x00000000),
-                                Color(0x880B0D12),
-                                Color(0xDF0B0D12),
-                                Color(0xF00B0D12),
-                              ],
-                        stops: const [0.0, 0.48, 0.85, 1.0],
+                        colors: [
+                          Color(0x000A0F1E),
+                          Color(0x940A0F1E),
+                          Color(0xE40A0F1E),
+                          Color(0xFF0A0F1E),
+                        ],
+                        stops: [0.0, 0.48, 0.85, 1.0],
                       ),
                     ),
                   ),

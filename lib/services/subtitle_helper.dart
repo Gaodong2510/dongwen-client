@@ -166,6 +166,59 @@ class SubtitleHelper {
     }
     return null;
   }
+
+  // MKV S_TEXT/ASS 裸包头：ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+  static final RegExp _mkvAssPacketPrefix = RegExp(
+    r'^\s*\d+\s*,\s*\d*\s*,[^,]*,[^,]*,\s*-?\d*\s*,\s*-?\d*\s*,\s*-?\d*\s*,[^,]*,',
+  );
+
+  // 标准 ASS/SSA Dialogue 行头：Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+  static final RegExp _assDialoguePrefix = RegExp(
+    r'^\s*Dialogue\s*:\s*[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,',
+    caseSensitive: false,
+  );
+
+  // ASS 特效控制标签 {\an8} / {\pos(x,y)} / {\fn...} / {\p1} 等
+  static final RegExp _assOverrideTag = RegExp(r'\{[^}]*\}');
+
+  // ASS 矢量绘图指令判断（如 {\p1}m 0 0 l 100 0 ...）
+  static final RegExp _assDrawingTag = RegExp(r'\{[^}]*\\p[1-9][^}]*\}');
+
+  // HTML / WebVTT 标签
+  static final RegExp _htmlTag = RegExp(r'<[^>]+>');
+
+  /// 清洗 MDK / EXO / MPV 上报的字幕行：
+  /// 彻底剔除 MKV 内封 ASS 裸包元数据（如 `3,0,Default,,0,0,0,,`）、特效标签与绘图指令
+  static List<String> cleanCueLines(List<String> rawLines) {
+    final out = <String>[];
+    for (final raw in rawLines) {
+      if (raw.trim().isEmpty) continue;
+      // 跳过纯 ASS 矢量绘图命令（避免屏幕上出现 `m 0 0 l 120 0 ...`）
+      if (_assDrawingTag.hasMatch(raw)) {
+        final stripped = raw.replaceAll(_assOverrideTag, '').trim();
+        if (RegExp(r'^[mlbsncp0-9.\s-]+$', caseSensitive: false)
+            .hasMatch(stripped)) {
+          continue;
+        }
+      }
+      var s = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+      s = s.replaceFirst(_assDialoguePrefix, '');
+      s = s.replaceFirst(_mkvAssPacketPrefix, '');
+      s = s.replaceAll(_assOverrideTag, '');
+      s = s.replaceAll(_htmlTag, '');
+      s = s
+          .replaceAll(r'\N', '\n')
+          .replaceAll(r'\n', '\n')
+          .replaceAll(r'\h', ' ');
+      for (final part in s.split('\n')) {
+        final clean = part.trim();
+        if (clean.isNotEmpty && !out.contains(clean)) {
+          out.add(clean);
+        }
+      }
+    }
+    return out;
+  }
 }
 
 /// 负责触发并下载冬温服务端 DeepSeek AI 双语翻译字幕，落盘到本地缓存文件供 MDK / EXO / MPV 统一加载。

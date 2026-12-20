@@ -40,51 +40,42 @@ class _DongwenAppState extends State<DongwenApp> {
 
   @override
   Widget build(BuildContext context) {
+    const overlayStyle = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: Brightness.light,
+    );
+
     return AnimatedBuilder(
       animation: _appState,
       builder: (context, _) {
-        final isDark = _appState.settings.darkTheme;
-        final overlayStyle = isDark
-            ? const SystemUiOverlayStyle(
-                statusBarColor: Colors.transparent,
-                statusBarIconBrightness: Brightness.light,
-                statusBarBrightness: Brightness.dark,
-                systemNavigationBarColor: Colors.transparent,
-                systemNavigationBarIconBrightness: Brightness.light,
-              )
-            : const SystemUiOverlayStyle(
-                statusBarColor: Colors.transparent,
-                statusBarIconBrightness: Brightness.dark,
-                statusBarBrightness: Brightness.light,
-                systemNavigationBarColor: Colors.transparent,
-                systemNavigationBarIconBrightness: Brightness.dark,
-              );
-
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: overlayStyle,
           child: MaterialApp(
             title: 'Dongwen Player',
             debugShowCheckedModeBanner: false,
-            theme: DongwenTheme.light(),
+            theme: DongwenTheme.dark(),
             darkTheme: DongwenTheme.dark(),
-            themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+            themeMode: ThemeMode.dark,
             home: AnimatedSwitcher(
               duration: const Duration(milliseconds: 360),
               switchInCurve: Curves.easeOutCubic,
               child: !_appState.initialized
-                  ? Scaffold(
-                      key: const ValueKey('splash'),
-                      backgroundColor: isDark
-                          ? DongwenColors.bgDark
-                          : DongwenColors.bgLight,
-                      body: const Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            DongwenLogoMark(size: 76),
-                            SizedBox(height: 22),
-                            CupertinoActivityIndicator(radius: 12),
-                          ],
+                  ? const DongwenAtmosphericCanvas(
+                      key: ValueKey('splash'),
+                      child: Scaffold(
+                        backgroundColor: Colors.transparent,
+                        body: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              DongwenLogoMark(size: 76),
+                              SizedBox(height: 22),
+                              CupertinoActivityIndicator(radius: 12),
+                            ],
+                          ),
                         ),
                       ),
                     )

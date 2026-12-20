@@ -84,12 +84,17 @@ class _CategoryTileState extends State<CategoryTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  const DecoratedBox(
+                  DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [Color(0xFF1F2026), Color(0xFF0E0F12)],
+                        colors: [
+                          artStyle.glowColor.withValues(alpha: 0.28),
+                          const Color(0xFF141B2E),
+                          const Color(0xFF0B101F),
+                        ],
+                        stops: const [0.0, 0.55, 1.0],
                       ),
                     ),
                   ),

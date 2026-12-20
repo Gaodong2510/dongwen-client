@@ -94,7 +94,7 @@ class _CinemaRailState extends State<CinemaRail> {
             widget.horizontalPadding,
             2,
             widget.horizontalPadding,
-            12,
+            9,
           ),
           child: MouseRegion(
             cursor: widget.onSeeAll != null

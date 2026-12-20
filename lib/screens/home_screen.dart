@@ -106,12 +106,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
 
-      final topLibs = libs.take(8).toList();
+      // 拉取所有媒体库的精选剧照与最新片单（修复第 9 个以后媒体库无封面黑框问题）
       await Future.wait(
-        topLibs.map((lib) async {
+        libs.map((lib) async {
           try {
             final list =
-                await adapter.getLatestItems(parentId: lib.id, limit: 16);
+                await adapter.getLatestItems(parentId: lib.id, limit: 12);
             if (!mounted || widget.appState.sessionEpoch != epoch) return;
             if (list.isNotEmpty) {
               setState(() => _latestByLib[lib.id] = list);
@@ -151,6 +151,9 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     }
+    if (lib.imageUrl != null && lib.imageUrl!.isNotEmpty) {
+      return lib.imageUrl;
+    }
     return null;
   }
 
@@ -188,11 +191,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
     final hPad = isWide ? 40.0 : 18.0;
-    final cardW = isWide ? 156.0 : 122.0;
-    final railH = cardW * 1.5 + 36;
-    final contW = isWide ? 280.0 : 240.0;
-    final contH = contW * 9 / 16 + 40;
-    final catW = isWide ? 226.0 : 178.0;
+    final cardW = isWide ? 156.0 : 120.0;
+    final railH = cardW * 1.5 + 34;
+    // 缩小「继续观看」卡片尺寸，视觉主次更清晰
+    final contW = isWide ? 246.0 : 178.0;
+    final contH = contW * 9 / 16 + 34;
+    final catW = isWide ? 222.0 : 174.0;
     final catH = catW * 9 / 16 + 10;
 
     return Stack(
@@ -229,22 +233,22 @@ class _HomeScreenState extends State<HomeScreen> {
                               child: SizedBox(height: 68),
                             ),
 
-                          // 1. 继续观看（Apple TV+ Up Next）
+                          // 1. 继续观看（收紧与大海报间距，尺寸精致紧凑）
                           if (_continueItems.isNotEmpty)
                             SliverToBoxAdapter(
                               child: StaggeredEntrance(
                                 delay: const Duration(milliseconds: 60),
-                                offsetY: 20,
+                                offsetY: 16,
                                 child: Padding(
                                   padding: const EdgeInsets.only(
-                                    top: 18,
-                                    bottom: 24,
+                                    top: 6,
+                                    bottom: 18,
                                   ),
                                   child: CinemaRail(
                                     title: '继续观看',
                                     horizontalPadding: hPad,
                                     height: contH,
-                                    spacing: 16,
+                                    spacing: 12,
                                     itemCount: _continueItems.length,
                                     itemBuilder: (_, i) {
                                       final item = _continueItems[i];
@@ -266,11 +270,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             SliverToBoxAdapter(
                               child: StaggeredEntrance(
                                 delay: const Duration(milliseconds: 120),
-                                offsetY: 20,
+                                offsetY: 16,
                                 child: Padding(
                                   padding: EdgeInsets.only(
-                                    top: _continueItems.isEmpty ? 18 : 0,
-                                    bottom: 24,
+                                    top: _continueItems.isEmpty ? 8 : 0,
+                                    bottom: 20,
                                   ),
                                   child: CinemaRail(
                                     title: '媒体库',
@@ -381,14 +385,13 @@ class _HomeScreenState extends State<HomeScreen> {
       child: ValueListenableBuilder<double>(
         valueListenable: _scrollOffset,
         builder: (_, offset, __) {
-          final t = ((offset - 120) / 140).clamp(0.0, 1.0);
+          final t = ((offset - 180) / 140).clamp(0.0, 1.0);
           return ClipRect(
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 20 * t, sigmaY: 20 * t),
               child: Container(
                 decoration: BoxDecoration(
-                  color: (dw.isDark ? Colors.black : Colors.white)
-                      .withValues(alpha: (dw.isDark ? 0.68 : 0.78) * t),
+                  color: const Color(0xFF0A0F1E).withValues(alpha: 0.72 * t),
                   border: Border(
                     bottom: BorderSide(
                       color: dw.hairline.withValues(alpha: t),
@@ -399,34 +402,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: SafeArea(
                   bottom: false,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 9),
+                    padding: const EdgeInsets.fromLTRB(16, 6, 14, 7),
                     child: Row(
                       children: [
-                        const DongwenLogoMark(size: 28),
-                        const SizedBox(width: 9),
-                        Text(
-                          'DONGWEN PLAYER',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.8,
-                            color: t > 0.5 && !dw.isDark
-                                ? dw.textPrimary
-                                : Colors.white,
-                            shadows: t < 0.4
-                                ? const [
-                                    Shadow(
-                                      color: Colors.black54,
-                                      blurRadius: 10,
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                        ),
+                        // 纯净品牌图标（已去掉旁边遮挡画面的文字）
+                        const DongwenLogoMark(size: 30),
                         const Spacer(),
+                        // 极简磨砂隐蔽线路小圆钮（不遮挡海报人物，点击可测速切线）
                         LinePillButton(
                           appState: widget.appState,
                           onSwitched: _load,
+                          compact: true,
                         ),
                       ],
                     ),

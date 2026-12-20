@@ -6,16 +6,18 @@ import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import 'cinema_motion.dart';
 
-/// 线路胶囊按钮：一眼看到当前线路与延迟，点击弹出 iOS 原生分组切线面板
+/// 线路切换入口：支持默认胶囊态与极简隐蔽磨砂圆钮态（不遮挡首屏海报）
 class LinePillButton extends StatelessWidget {
   const LinePillButton({
     super.key,
     required this.appState,
     this.onSwitched,
+    this.compact = false,
   });
 
   final AppState appState;
   final VoidCallback? onSwitched;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +52,53 @@ class LinePillButton extends StatelessWidget {
             dotColor = DongwenColors.warning;
             msText = '${latency}ms';
           }
+        }
+
+        if (compact) {
+          return Tooltip(
+            message: '$label${msText != null ? " ($msText)" : ""}',
+            child: CinemaPressScale(
+              pressedScale: 0.9,
+              onTap: () => showLineSwitcherSheet(
+                context,
+                appState: appState,
+                onSwitched: onSwitched,
+              ),
+              child: GlassSurface(
+                borderRadius: BorderRadius.circular(999),
+                blur: 18,
+                tint: const Color(0x6E0E1528),
+                borderColor: Colors.white.withValues(alpha: 0.18),
+                padding: const EdgeInsets.all(7.5),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    const Icon(
+                      CupertinoIcons.antenna_radiowaves_left_right,
+                      size: 16,
+                      color: Colors.white,
+                    ),
+                    Positioned(
+                      right: -2,
+                      top: -2,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFF0A0F1E),
+                            width: 1.2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
         }
 
         return CinemaPressScale(
@@ -161,7 +210,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
         final lines = profile?.dongwen?.lines ?? const <DongwenLine>[];
         final activeKey = profile?.dongwen?.activeLineKey;
         final profiles = widget.appState.profiles;
-        final sheetBg = dw.isDark ? const Color(0xFF141416) : dw.canvas;
+        final sheetBg = const Color(0xE8101729);
 
         return SafeArea(
           child: Padding(

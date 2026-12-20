@@ -343,9 +343,10 @@ class _DetailScreenState extends State<DetailScreen> {
         ? BorderRadius.zero
         : const BorderRadius.vertical(bottom: Radius.circular(28));
 
-    return Scaffold(
-      backgroundColor: dw.canvas,
-      body: Stack(
+    return DongwenAtmosphericCanvas(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
         children: [
           CustomScrollView(
             controller: _scrollCtrl,
@@ -431,19 +432,12 @@ class _DetailScreenState extends State<DetailScreen> {
                                 gradient: LinearGradient(
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
-                                  colors: dw.isDark
-                                      ? const [
-                                          Color(0x00000000),
-                                          Color(0x9A000000),
-                                          Color(0xED000000),
-                                          Color(0xFF000000),
-                                        ]
-                                      : const [
-                                          Color(0x00000000),
-                                          Color(0x780A0C10),
-                                          Color(0xCE0A0C10),
-                                          Color(0xE80A0C10),
-                                        ],
+                                  colors: const [
+                                    Color(0x00000000),
+                                    Color(0x880A0F1E),
+                                    Color(0xE00A0F1E),
+                                    Color(0xFF0A0F1E),
+                                  ],
                                   stops: const [0.0, 0.45, 0.84, 1.0],
                                 ),
                               ),
@@ -658,6 +652,7 @@ class _DetailScreenState extends State<DetailScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

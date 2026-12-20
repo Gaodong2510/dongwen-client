@@ -4,18 +4,17 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-/// Dongwen · Apple TV / Infuse 8 语义化双外观视觉令牌
-/// 完整适配 OLED 纯黑暗夜模式（#000000）与 Apple iOS 浅色模式（#F2F2F7）。
+/// Dongwen Player · 高级混合色磨砂深邃影院视觉令牌（午夜蓝曜石 × 烟紫极光 × 香槟流金）
 class DongwenColors {
-  // Apple System OLED Dark Palette
-  static const Color bgDark = Color(0xFF000000);
-  static const Color bgElevatedDark = Color(0xFF141416);
-  static const Color bgGroupedDark = Color(0xFF1C1C1E);
-  static const Color bgCardDark = Color(0xFF1C1C1E);
-  static const Color bgTertiaryDark = Color(0xFF2C2C2E);
-  static const Color bgInputDark = Color(0xFF1C1C1E);
-  static const Color bgGlassDark = Color(0xCC161618);
-  static const Color bgGlassHeavyDark = Color(0xEA121214);
+  // Deep Midnight Aurora & Frosted Obsidian Palette（告别单调纯黑，通透高级混合色）
+  static const Color bgDark = Color(0xFF0A0F1E);
+  static const Color bgElevatedDark = Color(0xFF131A2E);
+  static const Color bgGroupedDark = Color(0xA8161E33);
+  static const Color bgCardDark = Color(0xA8161E33);
+  static const Color bgTertiaryDark = Color(0xC2212B45);
+  static const Color bgInputDark = Color(0xB8172036);
+  static const Color bgGlassDark = Color(0xB5141C30);
+  static const Color bgGlassHeavyDark = Color(0xDE101627);
 
   // Apple System Label Hierarchy (Dark)
   static const Color textDark = Color(0xFFFFFFFF);
@@ -132,25 +131,25 @@ class DongwenPalette {
   static const DongwenPalette dark = DongwenPalette._(
     isDark: true,
     canvas: DongwenColors.bgDark,
-    sidebar: Color(0xFF101012),
+    sidebar: Color(0xC40D1324),
     surface: DongwenColors.bgGroupedDark,
     surfaceElevated: DongwenColors.bgTertiaryDark,
     glassTint: DongwenColors.bgGlassDark,
-    tabBarBg: Color(0xDC0D0D10),
+    tabBarBg: Color(0xBA0D1324),
     textPrimary: DongwenColors.textDark,
     textSecondary: DongwenColors.textSecondaryDark,
     textMuted: DongwenColors.textMutedDark,
     textFaint: DongwenColors.textFaintDark,
     accent: DongwenColors.accent,
-    separator: DongwenColors.separator,
-    hairline: DongwenColors.hairline,
+    separator: Color(0x2894A3B8),
+    hairline: Color(0x24FFFFFF),
     primaryBtnBg: Colors.white,
     primaryBtnFg: Colors.black,
-    secondaryBtnBg: Color(0xFF262629),
+    secondaryBtnBg: Color(0x99232D47),
     secondaryBtnFg: Colors.white,
     gold: DongwenColors.remuxGold,
-    shimmerBase: Color(0xFF151518),
-    shimmerHighlight: Color(0xFF25252A),
+    shimmerBase: Color(0xFF131B2E),
+    shimmerHighlight: Color(0xFF222E4A),
   );
 
   static const DongwenPalette light = DongwenPalette._(
@@ -178,7 +177,113 @@ class DongwenPalette {
   );
 
   static DongwenPalette of(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? dark : light;
+    return dark;
+  }
+}
+
+/// 高级混合色磨砂影院画布：午夜深蓝 × 烟紫极光 × 极淡香槟暖光 × 柔雾磨砂光泽
+class DongwenAtmosphericCanvas extends StatelessWidget {
+  const DongwenAtmosphericCanvas({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 1. 底层多段冷暖深邃混合梯度（告别呆板纯黑）
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFF0A0F1E), // 午夜曜石蓝
+                Color(0xFF12182D), // 丝绒靛蓝
+                Color(0xFF181429), // 烟紫灰韵
+                Color(0xFF0B1422), // 深海青墨
+              ],
+              stops: [0.0, 0.36, 0.72, 1.0],
+            ),
+          ),
+        ),
+        // 2. 左上角极光宝石蓝柔光晕
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(-0.88, -0.78),
+              radius: 1.05,
+              colors: [
+                Color(0x362563EB),
+                Color(0x141D4ED8),
+                Colors.transparent,
+              ],
+              stops: [0.0, 0.45, 1.0],
+            ),
+          ),
+        ),
+        // 3. 右中侧暮紫星云柔光晕
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0.95, 0.08),
+              radius: 0.95,
+              colors: [
+                Color(0x2E7C3AED),
+                Color(0x126D28D9),
+                Colors.transparent,
+              ],
+              stops: [0.0, 0.48, 1.0],
+            ),
+          ),
+        ),
+        // 4. 左下角微醺香槟金暖调氛围
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(-0.78, 0.92),
+              radius: 0.9,
+              colors: [
+                Color(0x1FD97706),
+                Color(0x0CB45309),
+                Colors.transparent,
+              ],
+              stops: [0.0, 0.46, 1.0],
+            ),
+          ),
+        ),
+        // 5. 右下角微青幽蓝玻璃景深
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0.82, 0.96),
+              radius: 0.85,
+              colors: [
+                Color(0x220891B2),
+                Colors.transparent,
+              ],
+              stops: [0.0, 1.0],
+            ),
+          ),
+        ),
+        // 6. 极细腻磨砂高光薄膜
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0x0AFFFFFF),
+                Color(0x03FFFFFF),
+                Color(0x08FFFFFF),
+              ],
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
   }
 }
 

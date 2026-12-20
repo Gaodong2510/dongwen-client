@@ -10,7 +10,7 @@ class PlayerSettings {
     this.hardwareDecode = true,
     this.bufferSizeMb = 64,
     this.darkTheme = true,
-    this.subtitleFontSize = 36,
+    this.subtitleFontSize = 22,
     this.dolbyVisionMode = 'auto',
     this.toneMapping = 'auto',
     this.fastStartProxy = true,
@@ -101,11 +101,18 @@ class PlayerSettings {
   }
 
   factory PlayerSettings.fromJson(Map<String, dynamic> json) {
+    final schemaVer = (json['schemaVersion'] as num?)?.toInt() ?? 1;
+    double subSize = (json['subtitleFontSize'] as num?)?.toDouble() ?? 22;
+    // 旧版 v1/v2.0 默认字号为 36（在手机横屏下过大），自动平滑迁移到 22
+    if (schemaVer < 2 && (subSize - 36.0).abs() < 0.1) {
+      subSize = 22;
+    }
+    subSize = subSize.clamp(14.0, 38.0);
     return PlayerSettings(
       hardwareDecode: json['hardwareDecode'] != false,
       bufferSizeMb: (json['bufferSizeMb'] as num?)?.toInt() ?? 64,
-      darkTheme: json['darkTheme'] != false,
-      subtitleFontSize: (json['subtitleFontSize'] as num?)?.toDouble() ?? 36,
+      darkTheme: true,
+      subtitleFontSize: subSize,
       dolbyVisionMode: (json['dolbyVisionMode'] as String?) ?? 'auto',
       toneMapping: (json['toneMapping'] as String?) ?? 'auto',
       fastStartProxy: json['fastStartProxy'] != false,
@@ -123,6 +130,7 @@ class PlayerSettings {
   }
 
   Map<String, dynamic> toJson() => {
+        'schemaVersion': 2,
         'hardwareDecode': hardwareDecode,
         'bufferSizeMb': bufferSizeMb,
         'darkTheme': darkTheme,
