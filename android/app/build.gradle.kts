@@ -115,7 +115,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(libmpvPlaceboDir)
+            jniLibs.srcDir(libmpvPlaceboDir.get().asFile)
         }
     }
 
@@ -135,6 +135,10 @@ android {
 }
 
 tasks.named("preBuild") {
+    dependsOn(downloadLibmpvPlacebo)
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
     dependsOn(downloadLibmpvPlacebo)
 }
 
