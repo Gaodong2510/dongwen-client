@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
+import 'cinema_motion.dart';
 
-/// 商业级无框电影海报卡（Infuse / Apple TV+ 质感）：
-/// 2:3 黄金比例 + 金属扫光骨架屏 + 悬停微浮起与液态播放浮钮 + 极克制微标
+/// 商业级无框电影海报卡（Infuse 8 / Apple TV+ 极简质感）：
+/// - 纯净 2:3 海报画面 + 下方仅保留一行清爽片名（已去除冗余年月与评分，彻底对齐零拥挤）
+/// - 弹簧按压反馈 + 悬停微浮起播放浮钮 + 完整深浅双模式适配
 class PosterCard extends StatefulWidget {
   const PosterCard({
     super.key,
@@ -33,50 +35,51 @@ class _PosterCardState extends State<PosterCard> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final posterHeight = widget.width * 1.5;
     final item = widget.item;
-
-    final subtitleParts = <String>[
-      if (item.year != null) '${item.year}',
-      if (item.communityRating != null && item.communityRating! > 0)
-        '★ ${item.communityRating!.toStringAsFixed(1)}',
-      if (item.videoTag.isNotEmpty) item.videoTag.split(' ').first,
-    ];
 
     return FocusableActionDetector(
       onShowHoverHighlight: (v) => setState(() => _hovered = v),
       onShowFocusHighlight: (v) => setState(() => _focused = v),
-      child: GestureDetector(
+      child: CinemaPressScale(
         onTap: widget.onTap,
+        pressedScale: 0.955,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: SizedBox(
             width: widget.width,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 AnimatedScale(
-                  scale: _active ? 1.045 : 1.0,
-                  duration: const Duration(milliseconds: 200),
+                  scale: _active ? 1.04 : 1.0,
+                  duration: const Duration(milliseconds: 210),
                   curve: Curves.easeOutCubic,
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
+                    duration: const Duration(milliseconds: 210),
                     width: widget.width,
                     height: posterHeight,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(11),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black
-                              .withValues(alpha: _active ? 0.78 : 0.42),
-                          blurRadius: _active ? 28 : 14,
-                          offset: Offset(0, _active ? 14 : 6),
+                          color: Colors.black.withValues(
+                            alpha: dw.isDark
+                                ? (_active ? 0.78 : 0.42)
+                                : (_active ? 0.24 : 0.12),
+                          ),
+                          blurRadius: _active ? 26 : 12,
+                          offset: Offset(0, _active ? 12 : 5),
                         ),
                       ],
                       border: Border.all(
                         color: _active
-                            ? Colors.white.withValues(alpha: 0.48)
-                            : Colors.white.withValues(alpha: 0.08),
+                            ? (dw.isDark
+                                ? Colors.white.withValues(alpha: 0.48)
+                                : dw.accent.withValues(alpha: 0.6))
+                            : dw.hairline,
                         width: _active ? 1.0 : 0.6,
                       ),
                     ),
@@ -85,21 +88,22 @@ class _PosterCardState extends State<PosterCard> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          _buildImage(item.posterUrl),
+                          _buildImage(item.posterUrl, dw),
 
-                          // 悬停轻柔暗场 + 液态播放浮钮
+                          // 悬停轻柔暗场 + 播放浮钮
                           AnimatedOpacity(
                             duration: const Duration(milliseconds: 180),
                             opacity: _active ? 1 : 0,
                             child: Container(
                               color: Colors.black.withValues(alpha: 0.24),
                               alignment: Alignment.center,
-                              child: GlassSurface(
-                                borderRadius: BorderRadius.circular(999),
-                                blur: 14,
-                                tint: Colors.black.withValues(alpha: 0.45),
-                                borderColor: Colors.white38,
+                              child: Container(
                                 padding: const EdgeInsets.all(11),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.56),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: Colors.white38),
+                                ),
                                 child: const Icon(
                                   CupertinoIcons.play_fill,
                                   color: Colors.white,
@@ -109,14 +113,14 @@ class _PosterCardState extends State<PosterCard> {
                             ),
                           ),
 
-                          // 左上角：仅对 REMUX 原盘显示克制暗金铭牌
+                          // 左上角：仅对 REMUX 原盘显示克制香槟金铭牌
                           if (item.isRemux)
                             Positioned(
-                              top: 8,
-                              left: 8,
+                              top: 7,
+                              left: 7,
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 6.5,
+                                  horizontal: 6,
                                   vertical: 2.5,
                                 ),
                                 decoration: BoxDecoration(
@@ -124,8 +128,8 @@ class _PosterCardState extends State<PosterCard> {
                                   borderRadius: BorderRadius.circular(5),
                                   boxShadow: [
                                     BoxShadow(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.45),
+                                      color: Colors.black
+                                          .withValues(alpha: 0.45),
                                       blurRadius: 8,
                                     ),
                                   ],
@@ -133,7 +137,7 @@ class _PosterCardState extends State<PosterCard> {
                                 child: const Text(
                                   'REMUX',
                                   style: TextStyle(
-                                    fontSize: 9,
+                                    fontSize: 8.8,
                                     fontWeight: FontWeight.w900,
                                     color: Color(0xFF1A1205),
                                     letterSpacing: 0.5,
@@ -162,30 +166,19 @@ class _PosterCardState extends State<PosterCard> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Text(
                   item.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 13.5,
+                    fontSize: 13,
                     fontWeight: _active ? FontWeight.w700 : FontWeight.w600,
                     letterSpacing: -0.15,
+                    color: dw.textPrimary,
+                    height: 1.25,
                   ),
                 ),
-                if (subtitleParts.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Text(
-                      subtitleParts.join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: DongwenColors.textMutedDark,
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -194,25 +187,27 @@ class _PosterCardState extends State<PosterCard> {
     );
   }
 
-  Widget _buildImage(String? url) {
-    if (url == null || url.isEmpty) return _fallback();
+  Widget _buildImage(String? url, DongwenPalette dw) {
+    if (url == null || url.isEmpty) return _fallback(dw);
     return CachedNetworkImage(
       imageUrl: url,
       httpHeaders: widget.imageHeaders,
       fit: BoxFit.cover,
       fadeInDuration: const Duration(milliseconds: 240),
       placeholder: (_, __) => const CinemaShimmer(),
-      errorWidget: (_, __, ___) => _fallback(),
+      errorWidget: (_, __, ___) => _fallback(dw),
     );
   }
 
-  Widget _fallback() {
+  Widget _fallback(DongwenPalette dw) {
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF222224), Color(0xFF141416)],
+          colors: dw.isDark
+              ? const [Color(0xFF222224), Color(0xFF141416)]
+              : const [Color(0xFFEAEAF0), Color(0xFFDCDCE3)],
         ),
       ),
       alignment: Alignment.center,
@@ -223,7 +218,7 @@ class _PosterCardState extends State<PosterCard> {
           Icon(
             CupertinoIcons.film,
             size: 24,
-            color: DongwenColors.textFaintDark.withValues(alpha: 0.9),
+            color: dw.textFaint,
           ),
           const SizedBox(height: 8),
           Text(
@@ -231,9 +226,9 @@ class _PosterCardState extends State<PosterCard> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11.5,
-              color: DongwenColors.textMutedDark,
+              color: dw.textMuted,
             ),
           ),
         ],

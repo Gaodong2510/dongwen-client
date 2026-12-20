@@ -268,6 +268,37 @@ class PlexAdapter implements MediaServerAdapter {
   }
 
   @override
+  Future<List<MediaItem>> getSimilarItems(
+    MediaItem item, {
+    int limit = 12,
+  }) async {
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        '${profile.normalizedUrl}/library/metadata/${item.id}/similar',
+        queryParameters: {'X-Plex-Container-Size': limit},
+        options: Options(headers: _headers),
+      );
+      final list = (_container(resp.data)['Metadata'] as List?) ?? const [];
+      final out = list
+          .whereType<Map>()
+          .map((e) => _parseMetadata(Map<String, dynamic>.from(e)))
+          .where((x) => x.id != item.id)
+          .take(limit)
+          .toList();
+      if (out.isNotEmpty) return out;
+    } catch (_) {}
+    try {
+      final latest = await getLatestItems(limit: limit + 4);
+      return latest
+          .where((x) => x.id != item.id && x.type == item.type)
+          .take(limit)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
   Future<List<MediaItem>> getSeasons(String seriesId) async {
     final resp = await _dio.get<Map<String, dynamic>>(
       '${profile.normalizedUrl}/library/metadata/$seriesId/children',
@@ -494,7 +525,10 @@ class PlexAdapter implements MediaServerAdapter {
             container: container,
             streamUrl: streamUrl,
             sizeBytes: (part['size'] as num?)?.toInt(),
-            bitrate: (media['bitrate'] as num?)?.toInt(),
+            bitrate: media['bitrate'] != null
+                ? ((media['bitrate'] as num).toInt() * 1000)
+                : null,
+            runtimeTicks: durationMs > 0 ? durationMs * 10000 : null,
             path: file,
             videoTracks: videoTracks,
             audioTracks: audioTracks,

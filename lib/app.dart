@@ -1,4 +1,6 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'providers/app_state.dart';
 import 'screens/login_screen.dart';
@@ -41,27 +43,62 @@ class _DongwenAppState extends State<DongwenApp> {
     return AnimatedBuilder(
       animation: _appState,
       builder: (context, _) {
-        return MaterialApp(
-          title: 'Dongwen',
-          debugShowCheckedModeBanner: false,
-          theme: DongwenTheme.light(),
-          darkTheme: DongwenTheme.dark(),
-          themeMode: _appState.settings.darkTheme
-              ? ThemeMode.dark
-              : ThemeMode.light,
-          home: !_appState.initialized
-              ? const Scaffold(
-                  backgroundColor: DongwenColors.bgDark,
-                  body: Center(
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.2,
-                      color: DongwenColors.accent,
-                    ),
-                  ),
-                )
-              : (_appState.activeProfile == null
-                  ? LoginScreen(appState: _appState)
-                  : MainShell(appState: _appState)),
+        final isDark = _appState.settings.darkTheme;
+        final overlayStyle = isDark
+            ? const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.light,
+                statusBarBrightness: Brightness.dark,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarIconBrightness: Brightness.light,
+              )
+            : const SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: Brightness.dark,
+                statusBarBrightness: Brightness.light,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarIconBrightness: Brightness.dark,
+              );
+
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: MaterialApp(
+            title: 'Dongwen',
+            debugShowCheckedModeBanner: false,
+            theme: DongwenTheme.light(),
+            darkTheme: DongwenTheme.dark(),
+            themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+            home: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 360),
+              switchInCurve: Curves.easeOutCubic,
+              child: !_appState.initialized
+                  ? Scaffold(
+                      key: const ValueKey('splash'),
+                      backgroundColor: isDark
+                          ? DongwenColors.bgDark
+                          : DongwenColors.bgLight,
+                      body: const Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DongwenLogoMark(size: 76),
+                            SizedBox(height: 22),
+                            CupertinoActivityIndicator(radius: 12),
+                          ],
+                        ),
+                      ),
+                    )
+                  : (_appState.activeProfile == null
+                      ? LoginScreen(
+                          key: const ValueKey('login'),
+                          appState: _appState,
+                        )
+                      : MainShell(
+                          key: const ValueKey('shell'),
+                          appState: _appState,
+                        )),
+            ),
+          ),
         );
       },
     );

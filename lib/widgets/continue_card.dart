@@ -4,10 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
+import 'cinema_motion.dart';
 
-/// Apple TV+ Up Next 风格「继续观看」卡：
-/// 剧照画面保持纯净（底部仅留精致细进度条 + 悬停播放浮钮），片名与剩余时间干净置于画框下方，
-/// 彻底解决浅色明亮剧照上白字看不清的问题！
+/// Apple TV+ Up Next 风格「继续观看」卡（完整深浅双模式 + 弹簧按压动效）
 class ContinueCard extends StatefulWidget {
   const ContinueCard({
     super.key,
@@ -42,6 +41,7 @@ class _ContinueCardState extends State<ContinueCard> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final item = widget.item;
     final h = widget.width * 9 / 16;
     final rem = _remainingText();
@@ -50,9 +50,10 @@ class _ContinueCardState extends State<ContinueCard> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
+      child: CinemaPressScale(
         onTap: widget.onPlay,
         onLongPress: widget.onDetail,
+        pressedScale: 0.96,
         child: SizedBox(
           width: widget.width,
           child: Column(
@@ -70,16 +71,21 @@ class _ContinueCardState extends State<ContinueCard> {
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: _hovered ? 0.75 : 0.45),
-                        blurRadius: _hovered ? 24 : 14,
-                        offset: Offset(0, _hovered ? 10 : 6),
+                        color: Colors.black.withValues(
+                          alpha: dw.isDark
+                              ? (_hovered ? 0.75 : 0.45)
+                              : (_hovered ? 0.22 : 0.12),
+                        ),
+                        blurRadius: _hovered ? 24 : 13,
+                        offset: Offset(0, _hovered ? 10 : 5),
                       ),
                     ],
                     border: Border.all(
                       color: _hovered
-                          ? Colors.white.withValues(alpha: 0.5)
-                          : Colors.white.withValues(alpha: 0.08),
+                          ? (dw.isDark
+                              ? Colors.white.withValues(alpha: 0.5)
+                              : dw.accent.withValues(alpha: 0.55))
+                          : dw.hairline,
                       width: _hovered ? 1.0 : 0.6,
                     ),
                   ),
@@ -90,8 +96,8 @@ class _ContinueCardState extends State<ContinueCard> {
                       children: [
                         _buildImg(
                           item.thumbUrl ?? item.backdropUrl ?? item.posterUrl,
+                          dw,
                         ),
-                        // 底部极细保护暗边（突出白色进度条）
                         const Positioned(
                           left: 0,
                           right: 0,
@@ -110,7 +116,6 @@ class _ContinueCardState extends State<ContinueCard> {
                             ),
                           ),
                         ),
-                        // 悬停居中磨砂播放浮钮
                         AnimatedOpacity(
                           duration: const Duration(milliseconds: 160),
                           opacity: _hovered ? 1.0 : 0.0,
@@ -132,7 +137,6 @@ class _ContinueCardState extends State<ContinueCard> {
                             ),
                           ),
                         ),
-                        // 悬停右上角详情按钮
                         if (_hovered)
                           Positioned(
                             top: 8,
@@ -154,7 +158,6 @@ class _ContinueCardState extends State<ContinueCard> {
                               ),
                             ),
                           ),
-                        // 底部悬浮细进度条
                         Positioned(
                           left: 10,
                           right: 10,
@@ -188,6 +191,7 @@ class _ContinueCardState extends State<ContinueCard> {
                         fontSize: 13.5,
                         fontWeight: _hovered ? FontWeight.w700 : FontWeight.w600,
                         letterSpacing: -0.15,
+                        color: dw.textPrimary,
                       ),
                     ),
                   ),
@@ -195,9 +199,9 @@ class _ContinueCardState extends State<ContinueCard> {
                     const SizedBox(width: 8),
                     Text(
                       rem,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11.5,
-                        color: DongwenColors.textMutedDark,
+                        color: dw.textMuted,
                       ),
                     ),
                   ],
@@ -210,16 +214,16 @@ class _ContinueCardState extends State<ContinueCard> {
     );
   }
 
-  Widget _buildImg(String? url) {
+  Widget _buildImg(String? url, DongwenPalette dw) {
     if (url == null || url.isEmpty) {
-      return Container(color: DongwenColors.bgCardDark);
+      return Container(color: dw.surface);
     }
     return CachedNetworkImage(
       imageUrl: url,
       httpHeaders: widget.imageHeaders,
       fit: BoxFit.cover,
       placeholder: (_, __) => const CinemaShimmer(),
-      errorWidget: (_, __, ___) => Container(color: DongwenColors.bgCardDark),
+      errorWidget: (_, __, ___) => Container(color: dw.surface),
     );
   }
 }

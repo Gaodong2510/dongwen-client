@@ -74,18 +74,22 @@ class MediaTrack {
   String get displayLabel {
     final parts = <String>[];
     if (title.isNotEmpty) parts.add(title);
-    if (language.isNotEmpty && !title.toLowerCase().contains(language.toLowerCase())) {
+    if (language.isNotEmpty &&
+        !title.toLowerCase().contains(language.toLowerCase())) {
       parts.add(language.toUpperCase());
     }
-    if (codec.isNotEmpty && !title.toLowerCase().contains(codec.toLowerCase())) {
+    if (codec.isNotEmpty &&
+        !title.toLowerCase().contains(codec.toLowerCase())) {
       parts.add(codec.toUpperCase());
     }
     if (channels != null && channels! > 0) {
-      parts.add(channels == 6
-          ? '5.1'
-          : channels == 8
-              ? '7.1'
-              : '${channels}ch');
+      parts.add(
+        channels == 6
+            ? '5.1'
+            : channels == 8
+                ? '7.1'
+                : '${channels}ch',
+      );
     }
     return parts.isEmpty ? '轨道 #$index' : parts.join(' · ');
   }
@@ -99,6 +103,7 @@ class MediaSourceInfo {
     required this.streamUrl,
     this.sizeBytes,
     this.bitrate,
+    this.runtimeTicks,
     this.path = '',
     this.videoTracks = const [],
     this.audioTracks = const [],
@@ -111,17 +116,26 @@ class MediaSourceInfo {
   final String container;
   final String streamUrl;
   final int? sizeBytes;
+
+  /// Bits per second (bps)
   final int? bitrate;
+
+  /// Emby ticks (10,000,000 ticks = 1s), used to estimate bitrate if server omits Bitrate
+  final int? runtimeTicks;
   final String path;
   final List<MediaTrack> videoTracks;
   final List<MediaTrack> audioTracks;
   final List<MediaTrack> subtitleTracks;
   final Map<String, String> headers;
 
+  String get _metaUpper => '$name $path'.toUpperCase();
+
   bool get isRemux {
-    final upper = '$name $path'.toUpperCase();
-    return upper.contains('REMUX') || upper.contains('BDMV') || upper.contains('原盘');
+    final u = _metaUpper;
+    return u.contains('REMUX') || u.contains('BDMV') || u.contains('原盘');
   }
+
+  bool get is4K => resolutionTag == '4K';
 
   String get resolutionTag {
     final w = videoTracks.isNotEmpty ? (videoTracks.first.width ?? 0) : 0;
@@ -129,15 +143,159 @@ class MediaSourceInfo {
     if (w >= 3800 || h >= 2100) return '4K';
     if (w >= 1900 || h >= 1000) return '1080P';
     if (w >= 1200 || h >= 700) return '720P';
+    final u = _metaUpper;
+    if (RegExp(r'(^|[^0-9A-Z])(2160P|4K|UHD)([^0-9A-Z]|$)').hasMatch(u)) {
+      return '4K';
+    }
+    if (RegExp(r'(^|[^0-9A-Z])(1080P|1080I|FHD)([^0-9A-Z]|$)').hasMatch(u)) {
+      return '1080P';
+    }
+    if (RegExp(r'(^|[^0-9A-Z])720P([^0-9A-Z]|$)').hasMatch(u)) {
+      return '720P';
+    }
+    return '';
+  }
+
+  bool get hasDolbyVision {
+    if (videoTracks.isNotEmpty) {
+      final r = (videoTracks.first.videoRange ?? '').toUpperCase();
+      final t = videoTracks.first.title.toUpperCase();
+      if (r.contains('DOVI') ||
+          r.contains('DOLBY') ||
+          t.contains('DOLBY VISION') ||
+          t.contains('DOVI')) {
+        return true;
+      }
+    }
+    final u = _metaUpper;
+    return RegExp(
+      r'(^|[^0-9A-Z])(DOVI|DV|DOLBY[\s.\-_]*VISION)([^0-9A-Z]|$)',
+    ).hasMatch(u);
+  }
+
+  String get hdrTag {
+    if (videoTracks.isNotEmpty) {
+      final r = (videoTracks.first.videoRange ?? '').toUpperCase();
+      final t = videoTracks.first.title.toUpperCase();
+      final comb = '$r $t';
+      if (comb.contains('HDR10+')) return 'HDR10+';
+      if (comb.contains('HDR10')) return 'HDR10';
+      if (comb.contains('HLG')) return 'HLG';
+      if (comb.contains('HDR')) return 'HDR';
+    }
+    final u = _metaUpper;
+    if (u.contains('HDR10+') || u.contains('HDR10PLUS')) return 'HDR10+';
+    if (RegExp(r'(^|[^0-9A-Z])HDR10([^0-9A-Z]|$)').hasMatch(u)) return 'HDR10';
+    if (RegExp(r'(^|[^0-9A-Z])HLG([^0-9A-Z]|$)').hasMatch(u)) return 'HLG';
+    if (RegExp(r'(^|[^0-9A-Z])HDR([^0-9A-Z]|$)').hasMatch(u)) return 'HDR';
     return '';
   }
 
   String get videoRangeTag {
-    if (videoTracks.isEmpty) return '';
-    final r = (videoTracks.first.videoRange ?? '').toUpperCase();
-    if (r.contains('DOVI') || r.contains('DOLBY')) return 'DV';
-    if (r.contains('HDR')) return 'HDR';
+    if (hasDolbyVision) return 'DV';
+    return hdrTag;
+  }
+
+  String get videoCodecTag {
+    if (videoTracks.isNotEmpty && videoTracks.first.codec.isNotEmpty) {
+      final c = videoTracks.first.codec.toUpperCase();
+      if (c == 'H265' || c == 'HEVC') return 'HEVC';
+      if (c == 'H264' || c == 'AVC') return 'AVC';
+      return c;
+    }
+    final u = _metaUpper;
+    if (RegExp(r'(^|[^0-9A-Z])(HEVC|H\.?265|X265)([^0-9A-Z]|$)').hasMatch(u)) {
+      return 'HEVC';
+    }
+    if (RegExp(r'(^|[^0-9A-Z])AV1([^0-9A-Z]|$)').hasMatch(u)) return 'AV1';
+    if (RegExp(r'(^|[^0-9A-Z])(AVC|H\.?264|X264)([^0-9A-Z]|$)').hasMatch(u)) {
+      return 'AVC';
+    }
+    if (u.contains('VC-1') || u.contains('VC1')) return 'VC-1';
     return '';
+  }
+
+  bool get hasAtmos {
+    for (final a in audioTracks) {
+      if (a.title.toUpperCase().contains('ATMOS')) return true;
+    }
+    return _metaUpper.contains('ATMOS');
+  }
+
+  String get audioTag {
+    if (audioTracks.isNotEmpty) {
+      final a = audioTracks.first;
+      final t = a.title.toUpperCase();
+      final c = a.codec.toUpperCase();
+      final ch = a.channels == 8
+          ? ' 7.1'
+          : (a.channels == 6 ? ' 5.1' : '');
+      if (t.contains('ATMOS')) return 'ATMOS';
+      if (c.contains('TRUEHD') || t.contains('TRUEHD')) return 'TrueHD$ch';
+      if (t.contains('DTS-HD') || t.contains('DTSHD')) return 'DTS-HD$ch';
+      if (c.contains('DTS')) return 'DTS$ch';
+      if (c.contains('EAC3') || c.contains('DDP')) return 'DD+$ch';
+      if (c.contains('AC3')) return 'DD$ch';
+      if (c.isNotEmpty) return '$c$ch';
+    }
+    final u = _metaUpper;
+    if (u.contains('ATMOS')) return 'ATMOS';
+    if (u.contains('TRUEHD')) {
+      return u.contains('7.1') ? 'TrueHD 7.1' : 'TrueHD';
+    }
+    if (u.contains('DTS-HD') || u.contains('DTSHD')) {
+      return u.contains('7.1') ? 'DTS-HD 7.1' : 'DTS-HD MA';
+    }
+    if (u.contains('DTS-X') || u.contains('DTS:X')) return 'DTS:X';
+    if (RegExp(r'(^|[^0-9A-Z])DTS([^0-9A-Z]|$)').hasMatch(u)) {
+      return u.contains('5.1') ? 'DTS 5.1' : 'DTS';
+    }
+    if (u.contains('DDP') || u.contains('DD+') || u.contains('EAC3')) {
+      return u.contains('5.1') ? 'DD+ 5.1' : 'DD+';
+    }
+    if (u.contains('LPCM')) return u.contains('5.1') ? 'LPCM 5.1' : 'LPCM';
+    if (u.contains('FLAC')) return 'FLAC';
+    if (RegExp(r'(^|[^0-9A-Z])(AC3|DD5\.1)([^0-9A-Z]|$)').hasMatch(u)) {
+      return 'DD 5.1';
+    }
+    if (RegExp(r'(^|[^0-9A-Z])AAC([^0-9A-Z]|$)').hasMatch(u)) return 'AAC';
+    return '';
+  }
+
+  String get sourceTypeTag {
+    if (isRemux) return 'REMUX';
+    final u = _metaUpper;
+    if (u.contains('BLURAY') || u.contains('BLU-RAY') || u.contains('BDRIP')) {
+      return 'Blu-ray';
+    }
+    if (u.contains('WEB-DL') || u.contains('WEBDL')) return 'WEB-DL';
+    if (u.contains('WEBRIP')) return 'WEBRip';
+    return '';
+  }
+
+  /// Actual or estimated average bitrate in bits/sec
+  int? get effectiveBitrateBps {
+    if (bitrate != null && bitrate! > 0) return bitrate;
+    if (sizeBytes != null &&
+        sizeBytes! > 0 &&
+        runtimeTicks != null &&
+        runtimeTicks! > 10000000) {
+      final seconds = runtimeTicks! / 10000000.0;
+      if (seconds > 30) {
+        return ((sizeBytes! * 8) / seconds).round();
+      }
+    }
+    return null;
+  }
+
+  String get bitrateLabel {
+    final bps = effectiveBitrateBps;
+    if (bps == null || bps <= 0) return '';
+    final mbps = bps / 1000000.0;
+    if (mbps >= 1.0) {
+      return '${mbps.toStringAsFixed(mbps >= 20 ? 1 : 2)} Mbps';
+    }
+    return '${(bps / 1000.0).round()} kbps';
   }
 
   String get sizeLabel {
@@ -146,6 +304,22 @@ class MediaSourceInfo {
     if (gb >= 1) return '${gb.toStringAsFixed(gb >= 10 ? 1 : 2)} GB';
     final mb = sizeBytes! / (1024 * 1024);
     return '${mb.toStringAsFixed(0)} MB';
+  }
+
+  String get versionSummary {
+    final parts = <String>[
+      if (resolutionTag.isNotEmpty) resolutionTag,
+      if (isRemux)
+        'REMUX'
+      else if (sourceTypeTag.isNotEmpty)
+        sourceTypeTag,
+      if (hasDolbyVision) '杜比视界',
+      if (hdrTag.isNotEmpty) hdrTag,
+      if (bitrateLabel.isNotEmpty) bitrateLabel,
+      if (sizeLabel.isNotEmpty) sizeLabel,
+    ];
+    if (parts.isEmpty) return name.isNotEmpty ? name : container.toUpperCase();
+    return parts.join(' · ');
   }
 }
 

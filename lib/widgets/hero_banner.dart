@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
+import 'cinema_motion.dart';
+import 'cinema_spec_badges.dart';
 
 /// Apple TV+ × Infuse 8 双形态主视觉舞台：
-/// - 手机端（< 800px）：Apple TV iOS 招牌「全出血竖版大海报 PageView」+ 底部居中 ClearLogo + 单主按钮 + 左右手势切卡
-/// - 桌面端（>= 800px）：Infuse macOS / Apple TV 16:9 满幅剧照舞台 + 左下排印 + 极简指示点（无冗余大框遮挡画面）
+/// - 轻盈 Ken Burns 慢镜头微推 + 定制杜比/4K/HDR/REMUX 图形徽标 + 弹簧按压按钮
+/// - 深浅双模式统一深色电影护字暗幕，浅色模式下 ClearLogo 依旧锐利通透
 class HeroBanner extends StatefulWidget {
   const HeroBanner({
     super.key,
@@ -57,13 +59,13 @@ class _HeroBannerState extends State<HeroBanner> {
 
   void _startTimer() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 7), (_) {
+    _timer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (!mounted || _hovering || _slides.length <= 1) return;
       final next = (_idx + 1) % _slides.length;
       if (_pageCtrl.hasClients) {
         _pageCtrl.animateToPage(
           next,
-          duration: const Duration(milliseconds: 520),
+          duration: const Duration(milliseconds: 560),
           curve: Curves.easeOutCubic,
         );
       } else {
@@ -77,7 +79,7 @@ class _HeroBannerState extends State<HeroBanner> {
     if (_pageCtrl.hasClients) {
       _pageCtrl.animateToPage(
         next,
-        duration: const Duration(milliseconds: 420),
+        duration: const Duration(milliseconds: 440),
         curve: Curves.easeOutCubic,
       );
     } else {
@@ -95,10 +97,9 @@ class _HeroBannerState extends State<HeroBanner> {
     return isWide ? _buildDesktopStage(size) : _buildMobilePortraitStage(size);
   }
 
-  /// 手机端：Apple TV iOS 招牌全出血无字剧照舞台（支持手势左右丝滑切换，杜绝海报烘焙字与 ClearLogo 重影）
   Widget _buildMobilePortraitStage(Size size) {
-    final heroH = (size.height * 0.58).clamp(430.0, 540.0);
-    final bg = Theme.of(context).scaffoldBackgroundColor;
+    final dw = context.dw;
+    final heroH = (size.height * 0.60).clamp(440.0, 560.0);
 
     return SizedBox(
       height: heroH,
@@ -116,26 +117,30 @@ class _HeroBannerState extends State<HeroBanner> {
             },
             itemBuilder: (_, i) {
               final item = _slides[i];
-              // 优先使用无烘焙文字的干净电影剧照（Backdrop），避免海报印刷字与 ClearLogo 重影
               final imgUrl = item.backdropUrl ?? item.posterUrl;
+              final primarySource = item.mediaSources.isNotEmpty
+                  ? item.mediaSources.first
+                  : null;
               return GestureDetector(
                 onTap: () => widget.onDetail(item),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     if (imgUrl != null && imgUrl.isNotEmpty)
-                      CachedNetworkImage(
-                        imageUrl: imgUrl,
-                        httpHeaders: widget.imageHeaders,
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0, -0.25),
-                        placeholder: (_, __) => const CinemaShimmer(),
-                        errorWidget: (_, __, ___) =>
-                            Container(color: DongwenColors.bgElevatedDark),
+                      KenBurnsFrame(
+                        maxScale: 1.045,
+                        child: CachedNetworkImage(
+                          imageUrl: imgUrl,
+                          httpHeaders: widget.imageHeaders,
+                          fit: BoxFit.cover,
+                          alignment: const Alignment(0, -0.25),
+                          placeholder: (_, __) => const CinemaShimmer(),
+                          errorWidget: (_, __, ___) =>
+                              Container(color: DongwenColors.bgElevatedDark),
+                        ),
                       )
                     else
                       Container(color: DongwenColors.bgElevatedDark),
-                    // 顶部状态栏极淡保护
                     Positioned(
                       top: 0,
                       left: 0,
@@ -147,38 +152,43 @@ class _HeroBannerState extends State<HeroBanner> {
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: [
-                              Colors.black.withValues(alpha: 0.55),
+                              Colors.black.withValues(alpha: 0.56),
                               Colors.transparent,
                             ],
                           ),
                         ),
                       ),
                     ),
-                    // 底部电影黑渐隐（从下往上 52%）
+                    // 深浅双模式统一深色电影暗幕，确保 ClearLogo 与按钮锐利清晰
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: heroH * 0.54,
+                      height: heroH * 0.58,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [
-                              bg.withValues(alpha: 0.0),
-                              bg.withValues(alpha: 0.72),
-                              bg,
-                            ],
-                            stops: const [0.0, 0.62, 1.0],
+                            colors: dw.isDark
+                                ? const [
+                                    Color(0x00000000),
+                                    Color(0xB8000000),
+                                    Color(0xFF000000),
+                                  ]
+                                : const [
+                                    Color(0x00000000),
+                                    Color(0xA00B0D12),
+                                    Color(0xEA0B0D12),
+                                  ],
+                            stops: const [0.0, 0.6, 1.0],
                           ),
                         ),
                       ),
                     ),
-                    // 居中电影排印（ClearLogo + 点分元数据 + 纯白主按钮）
                     Positioned(
-                      left: 24,
-                      right: 24,
+                      left: 22,
+                      right: 22,
                       bottom: 34,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -186,19 +196,30 @@ class _HeroBannerState extends State<HeroBanner> {
                           _buildTitleOrLogo(item, centered: true, isWide: false),
                           const SizedBox(height: 10),
                           _buildMetaLine(item, centered: true),
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 8),
+                          CinemaSpecBadges(
+                            source: primarySource,
+                            isRemux: item.isRemux,
+                            onDark: true,
+                            centered: true,
+                            showBitrate: false,
+                          ),
+                          const SizedBox(height: 16),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              SizedBox(
-                                height: 44,
-                                child: CupertinoButton(
+                              CinemaPressScale(
+                                onTap: () => widget.onPlay(item),
+                                child: Container(
+                                  height: 44,
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 28,
                                   ),
-                                  borderRadius: BorderRadius.circular(11),
-                                  color: Colors.white,
-                                  onPressed: () => widget.onPlay(item),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  alignment: Alignment.center,
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -215,7 +236,7 @@ class _HeroBannerState extends State<HeroBanner> {
                                         style: const TextStyle(
                                           color: Colors.black,
                                           fontSize: 15,
-                                          fontWeight: FontWeight.w600,
+                                          fontWeight: FontWeight.w700,
                                         ),
                                       ),
                                     ],
@@ -223,14 +244,20 @@ class _HeroBannerState extends State<HeroBanner> {
                                 ),
                               ),
                               const SizedBox(width: 10),
-                              SizedBox(
-                                height: 44,
-                                width: 44,
-                                child: CupertinoButton(
-                                  padding: EdgeInsets.zero,
-                                  borderRadius: BorderRadius.circular(11),
-                                  color: const Color(0x881C1C1E),
-                                  onPressed: () => widget.onDetail(item),
+                              CinemaPressScale(
+                                onTap: () => widget.onDetail(item),
+                                child: Container(
+                                  height: 44,
+                                  width: 44,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(alpha: 0.2),
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
                                   child: const Icon(
                                     CupertinoIcons.info,
                                     size: 19,
@@ -258,9 +285,10 @@ class _HeroBannerState extends State<HeroBanner> {
                 children: List.generate(_slides.length, (i) {
                   final active = i == _idx;
                   return AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
                     margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: active ? 16 : 5,
+                    width: active ? 18 : 5,
                     height: 5,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(99),
@@ -275,12 +303,13 @@ class _HeroBannerState extends State<HeroBanner> {
     );
   }
 
-  /// 桌面端：Infuse 8 macOS / Apple TV 16:9 满幅影院舞台（无网页感大黑框）
   Widget _buildDesktopStage(Size size) {
+    final dw = context.dw;
     final item = _slides[_idx.clamp(0, _slides.length - 1)];
-    final heroH = (size.height * 0.60).clamp(430.0, 600.0);
-    final bg = Theme.of(context).scaffoldBackgroundColor;
+    final heroH = (size.height * 0.62).clamp(440.0, 620.0);
     final imgUrl = item.backdropUrl ?? item.posterUrl;
+    final primarySource =
+        item.mediaSources.isNotEmpty ? item.mediaSources.first : null;
 
     return MouseRegion(
       onEnter: (_) => _hovering = true,
@@ -293,15 +322,19 @@ class _HeroBannerState extends State<HeroBanner> {
           children: [
             if (imgUrl != null && imgUrl.isNotEmpty)
               Positioned.fill(
-                child: CachedNetworkImage(
-                  key: ValueKey('desk_bg_${item.id}'),
-                  imageUrl: imgUrl,
-                  httpHeaders: widget.imageHeaders,
-                  fit: BoxFit.cover,
-                  alignment: const Alignment(0, -0.2),
-                  placeholder: (_, __) => const CinemaShimmer(),
-                  errorWidget: (_, __, ___) =>
-                      Container(color: DongwenColors.bgElevatedDark),
+                child: KenBurnsFrame(
+                  key: ValueKey('desk_kb_${item.id}'),
+                  maxScale: 1.045,
+                  child: CachedNetworkImage(
+                    key: ValueKey('desk_bg_${item.id}'),
+                    imageUrl: imgUrl,
+                    httpHeaders: widget.imageHeaders,
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.2),
+                    placeholder: (_, __) => const CinemaShimmer(),
+                    errorWidget: (_, __, ___) =>
+                        Container(color: DongwenColors.bgElevatedDark),
+                  ),
                 ),
               )
             else
@@ -309,31 +342,35 @@ class _HeroBannerState extends State<HeroBanner> {
                 child: Container(color: DongwenColors.bgElevatedDark),
               ),
 
-            // 底部丝滑融入纯黑画布
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              height: heroH * 0.56,
+              height: heroH * 0.58,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [
-                        bg.withValues(alpha: 0.0),
-                        bg.withValues(alpha: 0.68),
-                        bg,
-                      ],
-                      stops: const [0.0, 0.64, 1.0],
+                      colors: dw.isDark
+                          ? const [
+                              Color(0x00000000),
+                              Color(0xAE000000),
+                              Color(0xFF000000),
+                            ]
+                          : const [
+                              Color(0x00000000),
+                              Color(0x980B0D12),
+                              Color(0xE80B0D12),
+                            ],
+                      stops: const [0.0, 0.62, 1.0],
                     ),
                   ),
                 ),
               ),
             ),
 
-            // 左侧通高柔和阅读暗角
             Positioned(
               left: 0,
               top: 0,
@@ -346,9 +383,9 @@ class _HeroBannerState extends State<HeroBanner> {
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
                       colors: [
-                        bg.withValues(alpha: 0.65),
-                        bg.withValues(alpha: 0.22),
-                        bg.withValues(alpha: 0.0),
+                        Colors.black.withValues(alpha: 0.68),
+                        Colors.black.withValues(alpha: 0.24),
+                        Colors.transparent,
                       ],
                       stops: const [0.0, 0.55, 1.0],
                     ),
@@ -357,18 +394,25 @@ class _HeroBannerState extends State<HeroBanner> {
               ),
             ),
 
-            // 左下角 Apple TV 极简排印区
             Positioned(
               left: 40,
-              right: (size.width - 224) * 0.36,
+              right: (size.width - 224) * 0.34,
               bottom: 34,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _buildTitleOrLogo(item, centered: false, isWide: true),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 11),
                   _buildMetaLine(item, centered: false),
+                  const SizedBox(height: 9),
+                  CinemaSpecBadges(
+                    source: primarySource,
+                    isRemux: item.isRemux,
+                    onDark: true,
+                    centered: false,
+                    showBitrate: false,
+                  ),
                   if (item.tagline.isNotEmpty || item.overview.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     ConstrainedBox(
@@ -391,13 +435,16 @@ class _HeroBannerState extends State<HeroBanner> {
                   const SizedBox(height: 18),
                   Row(
                     children: [
-                      SizedBox(
-                        height: 42,
-                        child: CupertinoButton(
+                      CinemaPressScale(
+                        onTap: () => widget.onPlay(item),
+                        child: Container(
+                          height: 42,
                           padding: const EdgeInsets.symmetric(horizontal: 24),
-                          borderRadius: BorderRadius.circular(10),
-                          color: Colors.white,
-                          onPressed: () => widget.onPlay(item),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          alignment: Alignment.center,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -414,7 +461,7 @@ class _HeroBannerState extends State<HeroBanner> {
                                 style: const TextStyle(
                                   color: Colors.black,
                                   fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ],
@@ -422,13 +469,20 @@ class _HeroBannerState extends State<HeroBanner> {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      SizedBox(
-                        height: 42,
-                        child: CupertinoButton(
+                      CinemaPressScale(
+                        onTap: () => widget.onDetail(item),
+                        child: Container(
+                          height: 42,
                           padding: const EdgeInsets.symmetric(horizontal: 20),
-                          borderRadius: BorderRadius.circular(10),
-                          color: const Color(0x99242428),
-                          onPressed: () => widget.onDetail(item),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              width: 0.6,
+                            ),
+                          ),
+                          alignment: Alignment.center,
                           child: const Text(
                             '更多信息',
                             style: TextStyle(
@@ -445,7 +499,6 @@ class _HeroBannerState extends State<HeroBanner> {
               ),
             ),
 
-            // 右下角极简指示点 + 左右微切换（绝不堆砌笨重黑框）
             if (_slides.length > 1)
               Positioned(
                 right: 40,
@@ -459,7 +512,8 @@ class _HeroBannerState extends State<HeroBanner> {
                       child: GestureDetector(
                         onTap: () => _goTo(i),
                         child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
+                          duration: const Duration(milliseconds: 240),
+                          curve: Curves.easeOutCubic,
                           margin: const EdgeInsets.only(left: 7),
                           width: active ? 22 : 7,
                           height: 7,
@@ -563,9 +617,6 @@ class _HeroBannerState extends State<HeroBanner> {
               color: Color(0xFFDCE1EB),
             ),
           ),
-        if (item.isRemux) const AppleSpecGlyph(text: 'REMUX', gold: true),
-        if (item.videoTag.isNotEmpty)
-          AppleSpecGlyph(text: item.videoTag.split(' ').first),
       ],
     );
   }

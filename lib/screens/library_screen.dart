@@ -4,9 +4,14 @@ import 'package:flutter/material.dart';
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
+import '../widgets/cinema_motion.dart';
 import '../widgets/poster_card.dart';
 import 'detail_screen.dart';
 
+/// 片库浏览页：
+/// - 顶部大标题与分类筛选胶囊全面升级为高质感彩色艺术字（CategoryArtText）
+/// - 精确计算网格行高（mainAxisExtent = cellW * 1.5 + 34），配合极简无年月/评分海报卡，行间距一丝不苟
+/// - 完整适配深色 OLED 与浅色 Apple 外观 + 弹簧按压与电影转场动画
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
     super.key,
@@ -146,26 +151,41 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  MediaLibrary? get _activeLibrary {
+    if (_selectedLibId == null) return null;
+    for (final l in _libraries) {
+      if (l.id == _selectedLibId) return l;
+    }
+    return null;
+  }
+
   String get _pageTitle {
     if (_onlyFavorites) return '我的收藏';
-    if (_selectedLibId != null) {
-      for (final l in _libraries) {
-        if (l.id == _selectedLibId) return l.name;
-      }
-    }
-    return '片库';
+    return _activeLibrary?.name ?? '全部片库';
   }
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
     final contentW = isWide ? width - 225 : width;
-    final hPad = isWide ? 36.0 : 18.0;
+    final hPad = isWide ? 36.0 : 16.0;
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((contentW - hPad * 2) / (isWide ? 172 : 122)).floor().clamp(3, 8);
+        ((contentW - hPad * 2) / (isWide ? 168 : 114)).floor().clamp(3, 8);
+    const crossSpacing = 12.0;
+    final cellW =
+        ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
+            .clamp(80.0, 260.0);
+    // 精确匹配 2:3 海报 + 8px 间距 + 单行片名，彻底杜绝行距偏移与遮挡
+    final cellExtent = cellW * 1.5 + 34;
+
+    final titleArt = CategoryArtStyle.forName(
+      _pageTitle,
+      isRemux: _activeLibrary?.isRemuxLibrary ?? false,
+    );
 
     return SafeArea(
       bottom: false,
@@ -176,30 +196,67 @@ class _LibraryScreenState extends State<LibraryScreen> {
             padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 12),
             child: Row(
               children: [
-                Text(
-                  _pageTitle,
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.6,
+                // 顶部彩色艺术字大标题（切换分类时流畅过渡）
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Flexible(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 260),
+                          switchInCurve: Curves.easeOutCubic,
+                          transitionBuilder: (child, anim) => FadeTransition(
+                            opacity: anim,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(0, 0.14),
+                                end: Offset.zero,
+                              ).animate(anim),
+                              child: child,
+                            ),
+                          ),
+                          child: CategoryArtText(
+                            _pageTitle,
+                            key: ValueKey(_pageTitle),
+                            isRemux: _activeLibrary?.isRemuxLibrary ?? false,
+                            fontSize: isWide ? 32 : 28,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.4,
+                          ),
+                        ),
+                      ),
+                      if (_totalCount > 0) ...[
+                        const SizedBox(width: 9),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: titleArt.glowColor.withValues(
+                              alpha: dw.isDark ? 0.16 : 0.12,
+                            ),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            '$_totalCount',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: titleArt.colorsFor(dw.isDark).first,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                const SizedBox(width: 10),
-                if (_totalCount > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      '$_totalCount',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: DongwenColors.textMutedDark,
-                      ),
-                    ),
-                  ),
-                const Spacer(),
                 if (!isWide)
                   CupertinoButton(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: Size.zero,
                     onPressed: () {
                       setState(() => _onlyFavorites = !_onlyFavorites);
                       _reloadItems();
@@ -211,25 +268,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       size: 20,
                       color: _onlyFavorites
                           ? DongwenColors.danger
-                          : DongwenColors.textSecondaryDark,
+                          : dw.textSecondary,
                     ),
                   ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
                   decoration: BoxDecoration(
-                    color: DongwenColors.bgGroupedDark,
+                    color: dw.surface,
                     borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: dw.hairline, width: 0.5),
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       value: _sortBy,
                       isDense: true,
                       borderRadius: BorderRadius.circular(12),
-                      dropdownColor: DongwenColors.bgTertiaryDark,
-                      style: const TextStyle(
+                      dropdownColor: dw.surface,
+                      iconEnabledColor: dw.textMuted,
+                      style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        color: dw.textPrimary,
                       ),
                       items: const [
                         DropdownMenuItem(
@@ -261,20 +320,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
           ),
 
-          // 手机端提供横向分类筛选（桌面端侧栏已有全部片库直达）
+          // 手机端：横向彩色艺术字分类筛选条
           if (!isWide && _libraries.isNotEmpty) ...[
             SizedBox(
-              height: 34,
+              height: 38,
               child: ListView(
                 physics: const BouncingScrollPhysics(),
                 padding: EdgeInsets.symmetric(horizontal: hPad),
                 scrollDirection: Axis.horizontal,
                 children: [
-                  _libChip('全部', null, false),
-                  const SizedBox(width: 8),
+                  _libChip('全部', null, false, dw),
+                  const SizedBox(width: 9),
                   for (final lib in _libraries) ...[
-                    _libChip(lib.name, lib.id, lib.isRemuxLibrary),
-                    const SizedBox(width: 8),
+                    _libChip(lib.name, lib.id, lib.isRemuxLibrary, dw),
+                    const SizedBox(width: 9),
                   ],
                 ],
               ),
@@ -286,26 +345,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
             child: _loading
                 ? const Center(child: CupertinoActivityIndicator(radius: 13))
                 : _items.isEmpty
-                    ? const Center(
+                    ? Center(
                         child: Text(
                           '当前分类暂无影片',
-                          style: TextStyle(color: DongwenColors.textMutedDark),
+                          style: TextStyle(color: dw.textMuted),
                         ),
                       )
                     : RefreshIndicator(
                         onRefresh: _reloadItems,
+                        color: dw.accent,
                         child: GridView.builder(
                           controller: _scrollCtrl,
                           physics: const BouncingScrollPhysics(
                             parent: AlwaysScrollableScrollPhysics(),
                           ),
-                          padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 100),
+                          padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 108),
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: cols,
-                            crossAxisSpacing: 14,
-                            mainAxisSpacing: 18,
-                            childAspectRatio: 0.56,
+                            crossAxisSpacing: crossSpacing,
+                            mainAxisSpacing: 16,
+                            mainAxisExtent: cellExtent,
                           ),
                           itemCount: _items.length + (_loadingMore ? 1 : 0),
                           itemBuilder: (_, i) {
@@ -315,22 +375,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               );
                             }
                             final item = _items[i];
-                            return LayoutBuilder(
-                              builder: (_, constraints) => PosterCard(
-                                item: item,
-                                width: constraints.maxWidth,
-                                imageHeaders: headers,
-                                onTap: () {
-                                  Navigator.of(context).push(
-                                    CupertinoPageRoute<void>(
-                                      builder: (_) => DetailScreen(
-                                        appState: widget.appState,
-                                        item: item,
-                                      ),
+                            return PosterCard(
+                              item: item,
+                              width: cellW,
+                              imageHeaders: headers,
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  CinemaPageRoute<void>(
+                                    builder: (_) => DetailScreen(
+                                      appState: widget.appState,
+                                      item: item,
                                     ),
-                                  );
-                                },
-                              ),
+                                  ),
+                                );
+                              },
                             );
                           },
                         ),
@@ -341,9 +399,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _libChip(String label, String? id, bool isRemux) {
+  Widget _libChip(
+    String label,
+    String? id,
+    bool isRemux,
+    DongwenPalette dw,
+  ) {
     final selected = _selectedLibId == id && !_onlyFavorites;
-    return GestureDetector(
+    final art = CategoryArtStyle.forName(label, isRemux: isRemux);
+
+    return CinemaPressScale(
+      pressedScale: 0.93,
       onTap: () {
         setState(() {
           _onlyFavorites = false;
@@ -352,24 +418,37 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _reloadItems();
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 14),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(11),
           color: selected
-              ? (isRemux ? DongwenColors.remuxGold : Colors.white)
-              : DongwenColors.bgGroupedDark,
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ? art.glowColor.withValues(alpha: dw.isDark ? 0.22 : 0.14)
+              : dw.surface,
+          border: Border.all(
             color: selected
-                ? Colors.black
-                : (isRemux ? DongwenColors.remuxGold : Colors.white),
+                ? art.glowColor.withValues(alpha: dw.isDark ? 0.85 : 0.65)
+                : dw.hairline,
+            width: selected ? 1.15 : 0.6,
           ),
+          boxShadow: selected && dw.isDark
+              ? [
+                  BoxShadow(
+                    color: art.glowColor.withValues(alpha: 0.22),
+                    blurRadius: 12,
+                  ),
+                ]
+              : null,
+        ),
+        child: CategoryArtText(
+          label,
+          isRemux: isRemux,
+          fontSize: 13.5,
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+          letterSpacing: -0.1,
+          withGlow: selected,
         ),
       ),
     );

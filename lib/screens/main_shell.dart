@@ -8,16 +8,14 @@ import '../models/media_models.dart';
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
+import '../widgets/cinema_motion.dart';
 import '../widgets/line_switcher_sheet.dart';
 import 'account_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'search_screen.dart';
 
-/// Apple TV / Infuse 8 原生级多端主壳：
-/// - 桌面 / 平板（>= 800px）：左侧 224px macOS/iPadOS 原生细图标半透明侧栏（含直达各片库入口 + 底部线路与设置），
-///   右侧内容区彻底去除网页顶栏药丸，100% 纯粹留给电影画面。
-/// - 手机（< 800px）：贴底原生 iOS 磨砂 TabBar（0.33px 顶细线 + CupertinoIcons），彻底摆脱网页套壳感。
+/// Apple TV / Infuse 8 原生级多端主壳（完整深浅双模式 + Tab 丝滑切换动画）
 class MainShell extends StatefulWidget {
   const MainShell({super.key, required this.appState});
 
@@ -71,8 +69,35 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
+  Widget _buildAnimatedStack(List<Widget> pages) {
+    return Stack(
+      fit: StackFit.expand,
+      children: List.generate(pages.length, (i) {
+        final active = i == _index;
+        return IgnorePointer(
+          ignoring: !active,
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            opacity: active ? 1.0 : 0.0,
+            child: AnimatedScale(
+              duration: const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              scale: active ? 1.0 : 0.988,
+              child: Offstage(
+                offstage: !active,
+                child: pages[i],
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final isWide = MediaQuery.sizeOf(context).width >= 800;
 
     final pages = [
@@ -91,61 +116,52 @@ class _MainShellState extends State<MainShell> {
 
     if (isWide) {
       return Scaffold(
-        backgroundColor: DongwenColors.bgDark,
+        backgroundColor: dw.canvas,
         body: Row(
           children: [
-            _buildAppleSidebar(),
-            const VerticalDivider(
+            _buildAppleSidebar(dw),
+            VerticalDivider(
               width: 0.5,
               thickness: 0.5,
-              color: DongwenColors.separator,
+              color: dw.separator,
             ),
-            Expanded(
-              child: IndexedStack(
-                index: _index,
-                children: pages,
-              ),
-            ),
+            Expanded(child: _buildAnimatedStack(pages)),
           ],
         ),
       );
     }
 
     return Scaffold(
-      backgroundColor: DongwenColors.bgDark,
+      backgroundColor: dw.canvas,
       extendBody: true,
-      body: IndexedStack(
-        index: _index,
-        children: pages,
-      ),
-      bottomNavigationBar: _buildNativeIosTabBar(),
+      body: _buildAnimatedStack(pages),
+      bottomNavigationBar: _buildNativeIosTabBar(dw),
     );
   }
 
   /// macOS / iPadOS Apple TV & Infuse 8 风格原生侧边栏
-  Widget _buildAppleSidebar() {
+  Widget _buildAppleSidebar(DongwenPalette dw) {
     return Container(
       width: 224,
-      color: const Color(0xFF101012),
+      color: dw.sidebar,
       child: SafeArea(
         right: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 顶部极简应用标
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
               child: Row(
                 children: [
-                  const DongwenLogoMark(size: 26),
+                  const DongwenLogoMark(size: 28),
                   const SizedBox(width: 10),
-                  const Text(
+                  Text(
                     'Dongwen',
                     style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: -0.2,
-                      color: Colors.white,
+                      color: dw.textPrimary,
                     ),
                   ),
                 ],
@@ -157,30 +173,33 @@ class _MainShellState extends State<MainShell> {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
-                child: GestureDetector(
+                child: CinemaPressScale(
+                  pressedScale: 0.97,
                   onTap: () => setState(() => _index = 2),
                   child: Container(
                     height: 34,
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     decoration: BoxDecoration(
                       color: _index == 2
-                          ? DongwenColors.bgTertiaryDark
-                          : const Color(0xFF1C1C1F),
+                          ? dw.surfaceElevated
+                          : (dw.isDark
+                              ? const Color(0xFF1C1C1F)
+                              : const Color(0xFFEAEAF0)),
                       borderRadius: BorderRadius.circular(9),
                     ),
-                    child: const Row(
+                    child: Row(
                       children: [
                         Icon(
                           CupertinoIcons.search,
                           size: 15,
-                          color: DongwenColors.textMutedDark,
+                          color: dw.textMuted,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
                           '搜索影片...',
                           style: TextStyle(
                             fontSize: 13,
-                            color: DongwenColors.textMutedDark,
+                            color: dw.textMuted,
                           ),
                         ),
                       ],
@@ -198,12 +217,14 @@ class _MainShellState extends State<MainShell> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 children: [
                   _sidebarItem(
+                    dw: dw,
                     icon: CupertinoIcons.house_fill,
                     label: '首页',
                     active: _index == 0,
                     onTap: () => setState(() => _index = 0),
                   ),
                   _sidebarItem(
+                    dw: dw,
                     icon: CupertinoIcons.rectangle_stack_fill,
                     label: '全部片库',
                     active: _index == 1 &&
@@ -212,46 +233,40 @@ class _MainShellState extends State<MainShell> {
                     onTap: () => _openLibrary(null, favoritesOnly: false),
                   ),
                   _sidebarItem(
+                    dw: dw,
                     icon: CupertinoIcons.heart_fill,
+                    iconColor: _index == 1 && _jumpFavoritesOnly
+                        ? DongwenColors.danger
+                        : null,
                     label: '我的收藏',
                     active: _index == 1 && _jumpFavoritesOnly,
                     onTap: () => _openLibrary(null, favoritesOnly: true),
                   ),
                   if (_sidebarLibraries.isNotEmpty) ...[
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(10, 20, 10, 8),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 20, 10, 8),
                       child: Text(
                         '我的媒体库',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: DongwenColors.textFaintDark,
+                          color: dw.textFaint,
                           letterSpacing: 0.3,
                         ),
                       ),
                     ),
                     for (final lib in _sidebarLibraries)
-                      _sidebarItem(
-                        icon: _iconForLibrary(lib),
-                        iconColor: lib.isRemuxLibrary
-                            ? DongwenColors.remuxGold
-                            : null,
-                        label: lib.name,
-                        active: _index == 1 &&
-                            !_jumpFavoritesOnly &&
-                            _jumpLibrary?.id == lib.id,
-                        onTap: () => _openLibrary(lib),
-                      ),
+                      _sidebarLibraryItem(dw, lib),
                   ],
                 ],
               ),
             ),
 
             // 底部线路状态与设置入口
-            const Divider(
+            Divider(
               height: 0.5,
               thickness: 0.5,
-              color: DongwenColors.separator,
+              color: dw.separator,
             ),
             AnimatedBuilder(
               animation: widget.appState,
@@ -260,9 +275,10 @@ class _MainShellState extends State<MainShell> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildSidebarLineTile(),
+                    _buildSidebarLineTile(dw),
                     const SizedBox(height: 2),
                     _sidebarItem(
+                      dw: dw,
                       icon: CupertinoIcons.settings,
                       label: '设置与账号',
                       active: _index == 3,
@@ -278,35 +294,90 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  IconData _iconForLibrary(MediaLibrary lib) {
-    if (lib.isRemuxLibrary) return CupertinoIcons.sparkles;
-    final n = lib.name;
-    if (n.contains('剧') || n.contains('番')) return CupertinoIcons.tv;
-    if (n.contains('综艺')) return CupertinoIcons.mic;
-    if (n.contains('纪录')) return CupertinoIcons.globe;
-    if (n.contains('儿童')) return CupertinoIcons.smiley;
-    return CupertinoIcons.film;
+  Widget _sidebarLibraryItem(DongwenPalette dw, MediaLibrary lib) {
+    final active = _index == 1 &&
+        !_jumpFavoritesOnly &&
+        _jumpLibrary?.id == lib.id;
+    final art = CategoryArtStyle.forName(lib.name, isRemux: lib.isRemuxLibrary);
+    final activeBg =
+        dw.isDark ? const Color(0xFF262629) : const Color(0xFFE5E5EC);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: CinemaPressScale(
+          pressedScale: 0.975,
+          onTap: () => _openLibrary(lib),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: active ? activeBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  art.icon,
+                  size: 16.5,
+                  color: active
+                      ? art.colorsFor(dw.isDark).first
+                      : art.glowColor.withValues(alpha: dw.isDark ? 0.78 : 0.85),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: active
+                      ? CategoryArtText(
+                          lib.name,
+                          isRemux: lib.isRemuxLibrary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          withGlow: false,
+                        )
+                      : Text(
+                          lib.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w400,
+                            color: dw.textSecondary,
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _sidebarItem({
+    required DongwenPalette dw,
     required IconData icon,
     required String label,
     required bool active,
     required VoidCallback onTap,
     Color? iconColor,
   }) {
+    final activeBg =
+        dw.isDark ? const Color(0xFF262629) : const Color(0xFFE5E5EC);
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        child: GestureDetector(
+        child: CinemaPressScale(
+          pressedScale: 0.975,
           onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              color: active ? const Color(0xFF262629) : Colors.transparent,
+              color: active ? activeBg : Colors.transparent,
               borderRadius: BorderRadius.circular(9),
             ),
             child: Row(
@@ -314,10 +385,7 @@ class _MainShellState extends State<MainShell> {
                 Icon(
                   icon,
                   size: 17,
-                  color: iconColor ??
-                      (active
-                          ? DongwenColors.accent
-                          : DongwenColors.textMutedDark),
+                  color: iconColor ?? (active ? dw.accent : dw.textMuted),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -328,9 +396,7 @@ class _MainShellState extends State<MainShell> {
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active
-                          ? Colors.white
-                          : DongwenColors.textSecondaryDark,
+                      color: active ? dw.textPrimary : dw.textSecondary,
                     ),
                   ),
                 ),
@@ -342,13 +408,14 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  Widget _buildSidebarLineTile() {
+  Widget _buildSidebarLineTile(DongwenPalette dw) {
     final profile = widget.appState.activeProfile;
     if (profile == null) return const SizedBox.shrink();
     final isDongwen = profile.type == ServerType.dongwen;
     final activeLine = profile.dongwen?.activeLine;
-    final ms =
-        activeLine != null ? widget.appState.lineLatencies[activeLine.key] : null;
+    final ms = activeLine != null
+        ? widget.appState.lineLatencies[activeLine.key]
+        : null;
 
     Color dotColor = DongwenColors.success;
     String? msText;
@@ -360,7 +427,7 @@ class _MainShellState extends State<MainShell> {
         dotColor = DongwenColors.success;
         msText = '${ms}ms';
       } else if (ms <= 550) {
-        dotColor = DongwenColors.accentSoft;
+        dotColor = dw.isDark ? DongwenColors.accentSoft : dw.accent;
         msText = '${ms}ms';
       } else {
         dotColor = DongwenColors.warning;
@@ -370,7 +437,8 @@ class _MainShellState extends State<MainShell> {
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: GestureDetector(
+      child: CinemaPressScale(
+        pressedScale: 0.97,
         onTap: () => showLineSwitcherSheet(
           context,
           appState: widget.appState,
@@ -380,7 +448,9 @@ class _MainShellState extends State<MainShell> {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(9),
-            color: Colors.white.withValues(alpha: 0.04),
+            color: dw.isDark
+                ? Colors.white.withValues(alpha: 0.05)
+                : Colors.black.withValues(alpha: 0.045),
           ),
           child: Row(
             children: [
@@ -398,10 +468,10 @@ class _MainShellState extends State<MainShell> {
                   isDongwen ? (activeLine?.name ?? '冬温线路') : profile.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
-                    color: Colors.white,
+                    color: dw.textPrimary,
                   ),
                 ),
               ),
@@ -410,15 +480,15 @@ class _MainShellState extends State<MainShell> {
                   msText,
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                     color: dotColor,
                   ),
                 ),
               const SizedBox(width: 2),
-              const Icon(
+              Icon(
                 CupertinoIcons.chevron_up_chevron_down,
                 size: 12,
-                color: DongwenColors.textMutedDark,
+                color: dw.textMuted,
               ),
             ],
           ),
@@ -427,8 +497,8 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  /// 手机端：贴底原生 iOS / Infuse 8 磨砂 TabBar
-  Widget _buildNativeIosTabBar() {
+  /// 手机端：贴底原生 iOS 磨砂 TabBar（深浅双模式自适应 + 图标弹跳反馈）
+  Widget _buildNativeIosTabBar(DongwenPalette dw) {
     const items = [
       (icon: CupertinoIcons.house, activeIcon: CupertinoIcons.house_fill, label: '首页'),
       (icon: CupertinoIcons.rectangle_stack, activeIcon: CupertinoIcons.rectangle_stack_fill, label: '片库'),
@@ -437,12 +507,13 @@ class _MainShellState extends State<MainShell> {
     ];
 
     final useBlur = !kIsWeb && defaultTargetPlatform != TargetPlatform.linux;
+    final activeColor = dw.isDark ? Colors.white : dw.accent;
 
     final barContent = Container(
-      decoration: const BoxDecoration(
-        color: Color(0xD80D0D10),
+      decoration: BoxDecoration(
+        color: dw.tabBarBg,
         border: Border(
-          top: BorderSide(color: Color(0x22FFFFFF), width: 0.5),
+          top: BorderSide(color: dw.separator, width: 0.5),
         ),
       ),
       child: SafeArea(
@@ -460,10 +531,15 @@ class _MainShellState extends State<MainShell> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                        active ? it.activeIcon : it.icon,
-                        size: 22,
-                        color: active ? Colors.white : DongwenColors.textMutedDark,
+                      AnimatedScale(
+                        scale: active ? 1.08 : 1.0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutBack,
+                        child: Icon(
+                          active ? it.activeIcon : it.icon,
+                          size: 22,
+                          color: active ? activeColor : dw.textMuted,
+                        ),
                       ),
                       const SizedBox(height: 3),
                       Text(
@@ -471,9 +547,7 @@ class _MainShellState extends State<MainShell> {
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                          color: active
-                              ? Colors.white
-                              : DongwenColors.textMutedDark,
+                          color: active ? activeColor : dw.textMuted,
                         ),
                       ),
                     ],

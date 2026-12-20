@@ -1,12 +1,12 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
+import 'cinema_motion.dart';
 
 /// Apple TV+ / Infuse 风格 16:9 精选频道片库卡：
-/// 优先使用该片库真实电影无字剧照（artUrl）作为画布，彻底杜绝服务端拼图重影双文字！
+/// 干净电影剧照 + 彩色艺术字频道名 + 弹簧按压动效
 class CategoryTile extends StatefulWidget {
   const CategoryTile({
     super.key,
@@ -19,8 +19,6 @@ class CategoryTile extends StatefulWidget {
 
   final MediaLibrary library;
   final VoidCallback onTap;
-
-  /// 该片库代表影片的干净剧照（无烘焙文字），未加载前使用高级质感暗色基底
   final String? artUrl;
   final Map<String, String> imageHeaders;
   final double width;
@@ -32,88 +30,22 @@ class CategoryTile extends StatefulWidget {
 class _CategoryTileState extends State<CategoryTile> {
   bool _hovered = false;
 
-  (List<Color>, IconData, String) _styleFor(MediaLibrary lib) {
-    if (lib.isRemuxLibrary) {
-      return (
-        const [Color(0xFF332712), Color(0xFF141008)],
-        CupertinoIcons.sparkles,
-        'UHD 蓝光原盘',
-      );
-    }
-    final name = lib.name;
-    if (name.contains('华语')) {
-      return (
-        const [Color(0xFF28191D), Color(0xFF120C0E)],
-        CupertinoIcons.film,
-        '精选华语佳作',
-      );
-    }
-    if (name.contains('外语') || name.contains('电影')) {
-      return (
-        const [Color(0xFF1A222E), Color(0xFF101318)],
-        CupertinoIcons.film,
-        '院线电影片库',
-      );
-    }
-    if (name.contains('动画') || name.contains('动漫')) {
-      return (
-        const [Color(0xFF231B32), Color(0xFF110E18)],
-        CupertinoIcons.sparkles,
-        '动画与番剧',
-      );
-    }
-    if (name.contains('国产') ||
-        name.contains('日韩') ||
-        name.contains('欧美') ||
-        name.contains('剧')) {
-      return (
-        const [Color(0xFF16262E), Color(0xFF0D1418)],
-        CupertinoIcons.tv,
-        '精选连续剧集',
-      );
-    }
-    if (name.contains('综艺')) {
-      return (
-        const [Color(0xFF2B1C2A), Color(0xFF140E14)],
-        CupertinoIcons.mic,
-        '热门综艺节目',
-      );
-    }
-    if (name.contains('纪录')) {
-      return (
-        const [Color(0xFF162822), Color(0xFF0D1412)],
-        CupertinoIcons.globe,
-        '人文与自然纪实',
-      );
-    }
-    if (name.contains('儿童')) {
-      return (
-        const [Color(0xFF1D2630), Color(0xFF10141A)],
-        CupertinoIcons.smiley,
-        '合家欢少儿精选',
-      );
-    }
-    return (
-      const [Color(0xFF222226), Color(0xFF121214)],
-      CupertinoIcons.square_grid_2x2,
-      '媒体库频道',
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final lib = widget.library;
     final remux = lib.isRemuxLibrary;
     final h = widget.width * 9 / 16;
-    final (colors, icon, subtitle) = _styleFor(lib);
+    final artStyle = CategoryArtStyle.forName(lib.name, isRemux: remux);
     final cleanArt = widget.artUrl;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
+      child: CinemaPressScale(
         onTap: widget.onTap,
+        pressedScale: 0.96,
         child: AnimatedScale(
           scale: _hovered ? 1.03 : 1.0,
           duration: const Duration(milliseconds: 200),
@@ -126,20 +58,22 @@ class _CategoryTileState extends State<CategoryTile> {
               borderRadius: BorderRadius.circular(14),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: _hovered ? 0.72 : 0.42),
-                  blurRadius: _hovered ? 24 : 14,
-                  offset: Offset(0, _hovered ? 10 : 6),
+                  color: Colors.black.withValues(
+                    alpha: dw.isDark
+                        ? (_hovered ? 0.72 : 0.42)
+                        : (_hovered ? 0.24 : 0.14),
+                  ),
+                  blurRadius: _hovered ? 24 : 13,
+                  offset: Offset(0, _hovered ? 10 : 5),
                 ),
               ],
               border: Border.all(
                 color: _hovered
-                    ? (remux
-                        ? DongwenColors.remuxGold.withValues(alpha: 0.85)
-                        : Colors.white.withValues(alpha: 0.48))
+                    ? artStyle.glowColor.withValues(alpha: 0.8)
                     : (remux
-                        ? DongwenColors.remuxGold.withValues(alpha: 0.35)
-                        : DongwenColors.hairlineStrong),
-                width: _hovered ? 1.1 : 0.75,
+                        ? DongwenColors.remuxGold.withValues(alpha: 0.45)
+                        : Colors.white.withValues(alpha: 0.14)),
+                width: _hovered ? 1.1 : 0.7,
               ),
             ),
             child: ClipRRect(
@@ -147,17 +81,18 @@ class _CategoryTileState extends State<CategoryTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // 基底暗色渐层
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: colors,
+                        colors: [
+                          artStyle.glowColor.withValues(alpha: 0.28),
+                          const Color(0xFF101014),
+                        ],
                       ),
                     ),
                   ),
-                  // 干净的代表影片剧照（零烘焙重影文字）
                   if (cleanArt != null && cleanArt.isNotEmpty)
                     AnimatedScale(
                       scale: _hovered ? 1.07 : 1.0,
@@ -171,22 +106,20 @@ class _CategoryTileState extends State<CategoryTile> {
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
                       ),
                     ),
-                  // 精致频道调色遮罩（左下压暗护字，右上露剧照细节）
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topRight,
                         end: Alignment.bottomLeft,
                         colors: [
-                          colors.first.withValues(alpha: 0.16),
-                          colors.last.withValues(alpha: 0.68),
+                          artStyle.glowColor.withValues(alpha: 0.14),
+                          const Color(0xAA0C0D12),
                           const Color(0xEB000000),
                         ],
                         stops: const [0.0, 0.52, 1.0],
                       ),
                     ),
                   ),
-                  // 右上角极简频道徽记
                   Positioned(
                     top: 10,
                     right: 11,
@@ -211,12 +144,11 @@ class _CategoryTileState extends State<CategoryTile> {
                             ),
                           )
                         : Icon(
-                            icon,
+                            artStyle.icon,
                             size: 16,
-                            color: Colors.white.withValues(alpha: 0.55),
+                            color: artStyle.glowColor.withValues(alpha: 0.85),
                           ),
                   ),
-                  // 左下角清爽单层文字排版
                   Positioned(
                     left: 14,
                     right: 14,
@@ -225,27 +157,21 @@ class _CategoryTileState extends State<CategoryTile> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
+                        CategoryArtText(
                           lib.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.2,
-                            color: remux
-                                ? const Color(0xFFF6DFA6)
-                                : Colors.white,
-                          ),
+                          isRemux: remux,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          forceDark: true,
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          subtitle,
+                          artStyle.subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: Colors.white.withValues(alpha: 0.62),
+                            color: Colors.white.withValues(alpha: 0.65),
                           ),
                         ),
                       ],

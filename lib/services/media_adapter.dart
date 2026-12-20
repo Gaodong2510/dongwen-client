@@ -37,6 +37,8 @@ abstract class MediaServerAdapter {
 
   Future<MediaItem> getItemDetail(String itemId);
 
+  Future<List<MediaItem>> getSimilarItems(MediaItem item, {int limit = 12});
+
   Future<List<MediaItem>> getSeasons(String seriesId);
 
   Future<List<MediaItem>> getEpisodes(String seriesId, {String? seasonId});

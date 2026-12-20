@@ -5,6 +5,7 @@ import '../models/media_models.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/category_tile.dart';
+import '../widgets/cinema_motion.dart';
 import '../widgets/cinema_rail.dart';
 import '../widgets/continue_card.dart';
 import '../widgets/hero_banner.dart';
@@ -138,7 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _openDetail(MediaItem item) {
     Navigator.of(context).push(
-      CupertinoPageRoute<void>(
+      CinemaPageRoute<void>(
         builder: (_) => DetailScreen(
           appState: widget.appState,
           item: item,
@@ -153,7 +154,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     Navigator.of(context).push(
-      CupertinoPageRoute<void>(
+      CinemaPageRoute<void>(
         builder: (_) => PlayerScreen(
           appState: widget.appState,
           item: item,
@@ -164,13 +165,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final adapter = widget.appState.adapter;
     final headers = adapter?.imageHeaders ?? const <String, String>{};
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
     final hPad = isWide ? 40.0 : 18.0;
-    final cardW = isWide ? 156.0 : 122.0;
-    final railH = cardW * 1.5 + 58;
+    final cardW = isWide ? 156.0 : 120.0;
+    final railH = cardW * 1.5 + 36;
     final contW = isWide ? 276.0 : 236.0;
     final contH = contW * 9 / 16 + 40;
     final catW = isWide ? 222.0 : 176.0;
@@ -181,11 +183,11 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_loading && _latestAll.isEmpty)
           const Center(child: CupertinoActivityIndicator(radius: 14))
         else if (_error != null && _latestAll.isEmpty)
-          _buildErrorView()
+          _buildErrorView(dw)
         else
           RefreshIndicator(
             onRefresh: _load,
-            color: DongwenColors.accent,
+            color: dw.accent,
             child: CustomScrollView(
               physics: const BouncingScrollPhysics(
                 parent: AlwaysScrollableScrollPhysics(),
@@ -207,7 +209,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_continueItems.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 22),
+                      padding: const EdgeInsets.only(top: 16, bottom: 22),
                       child: CinemaRail(
                         title: '继续观看',
                         horizontalPadding: hPad,
@@ -232,7 +234,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_libraries.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 24),
+                      padding: EdgeInsets.only(
+                        top: _continueItems.isEmpty ? 16 : 0,
+                        bottom: 24,
+                      ),
                       child: CinemaRail(
                         title: '媒体库',
                         horizontalPadding: hPad,
@@ -257,12 +262,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (_latestAll.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 20),
+                      padding: const EdgeInsets.only(bottom: 22),
                       child: CinemaRail(
                         title: '最新入库',
                         horizontalPadding: hPad,
                         height: railH,
-                        spacing: 15,
+                        spacing: 14,
                         itemCount: _latestAll.length,
                         itemBuilder: (_, i) => PosterCard(
                           item: _latestAll[i],
@@ -274,18 +279,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
 
-                // 4. 各片库精选横排
+                // 4. 各片库精选横排（彩色艺术字分类标题）
                 for (final lib in _libraries)
                   if ((_latestByLib[lib.id] ?? const []).isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.only(bottom: 20),
+                        padding: const EdgeInsets.only(bottom: 22),
                         child: CinemaRail(
                           title: lib.name,
+                          artTitle: true,
+                          isRemux: lib.isRemuxLibrary,
                           subtitle: lib.isRemuxLibrary ? '无损蓝光原盘' : null,
                           horizontalPadding: hPad,
                           height: railH,
-                          spacing: 15,
+                          spacing: 14,
                           onSeeAll: () => widget.onOpenLibrary?.call(lib),
                           itemCount: _latestByLib[lib.id]!.length,
                           itemBuilder: (_, i) => PosterCard(
@@ -298,12 +305,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
 
-                const SliverToBoxAdapter(child: SizedBox(height: 96)),
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
               ],
             ),
           ),
 
-        // 手机端：右上角仅保留一枚极克制的线路状态胶囊（不放多余网页大 Logo）
+        // 手机端：右上角极克制线路状态胶囊
         if (!isWide)
           Positioned(
             top: 0,
@@ -323,30 +330,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildErrorView() {
+  Widget _buildErrorView(DongwenPalette dw) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               CupertinoIcons.wifi_slash,
               size: 42,
-              color: DongwenColors.textMutedDark,
+              color: dw.textMuted,
             ),
             const SizedBox(height: 14),
-            const Text(
+            Text(
               '暂时无法连接媒体库',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: dw.textPrimary,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
               _error ?? '',
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: DongwenColors.textMutedDark,
+                color: dw.textMuted,
               ),
             ),
             const SizedBox(height: 18),

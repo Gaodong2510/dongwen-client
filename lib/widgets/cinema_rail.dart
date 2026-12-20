@@ -4,10 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/dongwen_theme.dart';
 
-/// Apple TV+ / Infuse 8 风格横向货架：
-/// - 标题紧贴行内 › 箭头（不再用网页式右对齐「查看全部」）
-/// - 原生 iOS BouncingScrollPhysics 弹性阻尼
-/// - 桌面鼠标悬停自动浮现左右极简玻璃箭头
+/// Apple TV+ / Infuse 8 风格横向货架（深浅双模式 + 可选彩色艺术字分类标题 + 桌面悬浮箭头）
 class CinemaRail extends StatefulWidget {
   const CinemaRail({
     super.key,
@@ -19,6 +16,8 @@ class CinemaRail extends StatefulWidget {
     this.horizontalPadding = 36,
     this.spacing = 16,
     this.onSeeAll,
+    this.artTitle = false,
+    this.isRemux = false,
   });
 
   final String title;
@@ -29,6 +28,8 @@ class CinemaRail extends StatefulWidget {
   final double horizontalPadding;
   final double spacing;
   final VoidCallback? onSeeAll;
+  final bool artTitle;
+  final bool isRemux;
 
   @override
   State<CinemaRail> createState() => _CinemaRailState();
@@ -81,6 +82,7 @@ class _CinemaRailState extends State<CinemaRail> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final isWide = MediaQuery.sizeOf(context).width >= 800;
 
     return Column(
@@ -102,20 +104,29 @@ class _CinemaRailState extends State<CinemaRail> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    widget.title,
-                    style: TextStyle(
-                      fontSize: isWide ? 20 : 18.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.35,
+                  if (widget.artTitle)
+                    CategoryArtText(
+                      widget.title,
+                      isRemux: widget.isRemux,
+                      fontSize: isWide ? 21 : 19,
+                      fontWeight: FontWeight.w800,
+                    )
+                  else
+                    Text(
+                      widget.title,
+                      style: TextStyle(
+                        fontSize: isWide ? 20 : 18.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.35,
+                        color: dw.textPrimary,
+                      ),
                     ),
-                  ),
                   if (widget.onSeeAll != null) ...[
                     const SizedBox(width: 4),
-                    const Icon(
+                    Icon(
                       CupertinoIcons.chevron_right,
                       size: 16,
-                      color: DongwenColors.textMutedDark,
+                      color: dw.textMuted,
                     ),
                   ],
                   if (widget.subtitle != null &&
@@ -123,9 +134,9 @@ class _CinemaRailState extends State<CinemaRail> {
                     const SizedBox(width: 10),
                     Text(
                       widget.subtitle!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: DongwenColors.textMutedDark,
+                        color: dw.textMuted,
                       ),
                     ),
                   ],
@@ -166,7 +177,7 @@ class _CinemaRailState extends State<CinemaRail> {
                   Positioned(
                     left: 8,
                     top: 0,
-                    bottom: 42,
+                    bottom: 34,
                     child: Center(
                       child: AnimatedOpacity(
                         duration: const Duration(milliseconds: 160),
@@ -174,6 +185,7 @@ class _CinemaRailState extends State<CinemaRail> {
                         child: IgnorePointer(
                           ignoring: !_hovering,
                           child: _arrowButton(
+                            dw,
                             CupertinoIcons.chevron_left,
                             () => _scrollPage(-1),
                           ),
@@ -185,7 +197,7 @@ class _CinemaRailState extends State<CinemaRail> {
                   Positioned(
                     right: 8,
                     top: 0,
-                    bottom: 42,
+                    bottom: 34,
                     child: Center(
                       child: AnimatedOpacity(
                         duration: const Duration(milliseconds: 160),
@@ -193,6 +205,7 @@ class _CinemaRailState extends State<CinemaRail> {
                         child: IgnorePointer(
                           ignoring: !_hovering,
                           child: _arrowButton(
+                            dw,
                             CupertinoIcons.chevron_right,
                             () => _scrollPage(1),
                           ),
@@ -208,7 +221,7 @@ class _CinemaRailState extends State<CinemaRail> {
     );
   }
 
-  Widget _arrowButton(IconData icon, VoidCallback onTap) {
+  Widget _arrowButton(DongwenPalette dw, IconData icon, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -216,11 +229,17 @@ class _CinemaRailState extends State<CinemaRail> {
         height: 36,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: const Color(0xCC1C1C1E),
+          color: dw.isDark ? const Color(0xCC1C1C1E) : const Color(0xE8FFFFFF),
           shape: BoxShape.circle,
-          border: Border.all(color: DongwenColors.hairlineStrong, width: 0.6),
+          border: Border.all(color: dw.hairline, width: 0.7),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dw.isDark ? 0.5 : 0.14),
+              blurRadius: 12,
+            ),
+          ],
         ),
-        child: Icon(icon, size: 17, color: Colors.white),
+        child: Icon(icon, size: 17, color: dw.textPrimary),
       ),
     );
   }

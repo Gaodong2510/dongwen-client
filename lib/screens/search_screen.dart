@@ -1,15 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
+import '../widgets/cinema_motion.dart';
 import '../widgets/poster_card.dart';
 import 'detail_screen.dart';
 
-/// 原生 iOS / Apple TV 搜索页（CupertinoSearchTextField + 弹性瀑布流）
+/// 原生 iOS / Apple TV 搜索页（完整深浅双模式 + 精确网格行距 + 电影转场）
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, required this.appState});
 
@@ -68,14 +68,20 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
     final contentW = isWide ? width - 225 : width;
-    final hPad = isWide ? 36.0 : 18.0;
+    final hPad = isWide ? 36.0 : 16.0;
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((contentW - hPad * 2) / (isWide ? 172 : 122)).floor().clamp(3, 8);
+        ((contentW - hPad * 2) / (isWide ? 168 : 114)).floor().clamp(3, 8);
+    const crossSpacing = 12.0;
+    final cellW =
+        ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
+            .clamp(80.0, 260.0);
+    final cellExtent = cellW * 1.5 + 34;
 
     return SafeArea(
       bottom: false,
@@ -87,12 +93,13 @@ class _SearchScreenState extends State<SearchScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   '搜索',
                   style: TextStyle(
                     fontSize: 30,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: FontWeight.w800,
                     letterSpacing: -0.6,
+                    color: dw.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -103,10 +110,11 @@ class _SearchScreenState extends State<SearchScreen> {
                     onChanged: _onChanged,
                     onSubmitted: _search,
                     placeholder: '电影、剧集、REMUX 原盘...',
-                    backgroundColor: DongwenColors.bgGroupedDark,
-                    style: const TextStyle(color: Colors.white, fontSize: 15),
-                    placeholderStyle: const TextStyle(
-                      color: DongwenColors.textMutedDark,
+                    backgroundColor: dw.surface,
+                    itemColor: dw.textMuted,
+                    style: TextStyle(color: dw.textPrimary, fontSize: 15),
+                    placeholderStyle: TextStyle(
+                      color: dw.textMuted,
                       fontSize: 15,
                     ),
                     borderRadius: BorderRadius.circular(11),
@@ -123,63 +131,57 @@ class _SearchScreenState extends State<SearchScreen> {
             child: _loading
                 ? const Center(child: CupertinoActivityIndicator(radius: 13))
                 : !_searched
-                    ? const Center(
+                    ? Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
                               CupertinoIcons.search,
                               size: 44,
-                              color: DongwenColors.textFaintDark,
+                              color: dw.textFaint,
                             ),
-                            SizedBox(height: 12),
+                            const SizedBox(height: 12),
                             Text(
                               '输入片名，检索当前媒体库全部作品',
-                              style: TextStyle(
-                                color: DongwenColors.textMutedDark,
-                              ),
+                              style: TextStyle(color: dw.textMuted),
                             ),
                           ],
                         ),
                       )
                     : _results.isEmpty
-                        ? const Center(
+                        ? Center(
                             child: Text(
                               '未找到匹配影片',
-                              style: TextStyle(
-                                color: DongwenColors.textMutedDark,
-                              ),
+                              style: TextStyle(color: dw.textMuted),
                             ),
                           )
                         : GridView.builder(
                             physics: const BouncingScrollPhysics(),
-                            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 100),
+                            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 108),
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: cols,
-                              crossAxisSpacing: 14,
-                              mainAxisSpacing: 18,
-                              childAspectRatio: 0.56,
+                              crossAxisSpacing: crossSpacing,
+                              mainAxisSpacing: 16,
+                              mainAxisExtent: cellExtent,
                             ),
                             itemCount: _results.length,
                             itemBuilder: (_, i) {
                               final item = _results[i];
-                              return LayoutBuilder(
-                                builder: (_, constraints) => PosterCard(
-                                  item: item,
-                                  width: constraints.maxWidth,
-                                  imageHeaders: headers,
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      CupertinoPageRoute<void>(
-                                        builder: (_) => DetailScreen(
-                                          appState: widget.appState,
-                                          item: item,
-                                        ),
+                              return PosterCard(
+                                item: item,
+                                width: cellW,
+                                imageHeaders: headers,
+                                onTap: () {
+                                  Navigator.of(context).push(
+                                    CinemaPageRoute<void>(
+                                      builder: (_) => DetailScreen(
+                                        appState: widget.appState,
+                                        item: item,
                                       ),
-                                    );
-                                  },
-                                ),
+                                    ),
+                                  );
+                                },
                               );
                             },
                           ),

@@ -252,6 +252,71 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   }
 
   @override
+  Future<List<MediaItem>> getSimilarItems(
+    MediaItem item, {
+    int limit = 12,
+  }) async {
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        _url('/Items/${item.id}/Similar'),
+        queryParameters: {
+          'UserId': profile.userId,
+          'Limit': limit + 2,
+          'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path',
+          'EnableImageTypes': 'Primary,Backdrop,Thumb',
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      final raw = (resp.data?['Items'] as List?) ?? const [];
+      final similar = raw
+          .whereType<Map>()
+          .map((e) => _parseItem(Map<String, dynamic>.from(e)))
+          .where((x) => x.id != item.id)
+          .take(limit)
+          .toList();
+      if (similar.isNotEmpty) return similar;
+    } catch (_) {}
+
+    // 冬温 Lumen 等轻量服务端 /Similar 暂为空时，自动按同类型（Genres）+ 高评分智能推荐
+    final includeType =
+        item.type == MediaItemType.series ? 'Series' : 'Movie';
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        _url('/Users/${profile.userId}/Items'),
+        queryParameters: {
+          'Recursive': true,
+          'IncludeItemTypes': includeType,
+          if (item.genres.isNotEmpty) 'Genres': item.genres.take(2).join('|'),
+          'Limit': limit + 6,
+          'SortBy': 'CommunityRating',
+          'SortOrder': 'Descending',
+          'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path',
+          'EnableImageTypes': 'Primary,Backdrop,Thumb',
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      final raw = (resp.data?['Items'] as List?) ?? const [];
+      final byGenre = raw
+          .whereType<Map>()
+          .map((e) => _parseItem(Map<String, dynamic>.from(e)))
+          .where((x) => x.id != item.id)
+          .take(limit)
+          .toList();
+      if (byGenre.isNotEmpty) return byGenre;
+    } catch (_) {}
+
+    try {
+      final latest = await getLatestItems(limit: limit + 6);
+      return latest
+          .where((x) => x.id != item.id && x.type == item.type)
+          .take(limit)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
   Future<List<MediaItem>> getSeasons(String seriesId) async {
     final resp = await _dio.get<Map<String, dynamic>>(
       _url('/Shows/$seriesId/Seasons'),
@@ -440,10 +505,17 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         ? Map<String, dynamic>.from(m['UserData'] as Map)
         : const <String, dynamic>{};
 
+    final itemRuntimeTicks = (m['RunTimeTicks'] as num?)?.toInt();
     final rawSources = (m['MediaSources'] as List?) ?? const [];
     final sources = rawSources
         .whereType<Map>()
-        .map((e) => _parseMediaSource(id, Map<String, dynamic>.from(e)))
+        .map(
+          (e) => _parseMediaSource(
+            id,
+            Map<String, dynamic>.from(e),
+            fallbackRuntimeTicks: itemRuntimeTicks,
+          ),
+        )
         .toList();
 
     final seriesId = m['SeriesId']?.toString();
@@ -591,7 +663,11 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     );
   }
 
-  MediaSourceInfo _parseMediaSource(String itemId, Map<String, dynamic> s) {
+  MediaSourceInfo _parseMediaSource(
+    String itemId,
+    Map<String, dynamic> s, {
+    int? fallbackRuntimeTicks,
+  }) {
     final sid = (s['Id'] ?? itemId).toString();
     final container = (s['Container'] ?? 'mkv').toString().split(',').first;
     final directPath = (s['DirectStreamUrl'] ?? '').toString();
@@ -657,6 +733,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       streamUrl: streamUrl,
       sizeBytes: (s['Size'] as num?)?.toInt(),
       bitrate: (s['Bitrate'] as num?)?.toInt(),
+      runtimeTicks: (s['RunTimeTicks'] as num?)?.toInt() ?? fallbackRuntimeTicks,
       path: (s['Path'] ?? '').toString(),
       videoTracks: videoTracks,
       audioTracks: audioTracks,

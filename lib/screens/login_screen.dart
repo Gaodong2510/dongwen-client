@@ -12,10 +12,9 @@ import '../providers/app_state.dart';
 import '../services/dongwen_api.dart';
 import '../services/plex_adapter.dart';
 import '../theme/dongwen_theme.dart';
+import '../widgets/cinema_motion.dart';
 
-/// Apple TV / Infuse 8 原生极简登录页：
-/// 彻底告别网页弹窗外框与 Material 浮标输入框，
-/// 采用纯黑 OLED 无边界画布 + Cupertino 分段控件 + iOS 分组内嵌表单。
+/// Apple TV / Infuse 8 原生极简登录页（完整深浅双模式 + 新冬温播放器徽标 + 流畅进场动效）
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -205,26 +204,27 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final dw = context.dw;
     return Scaffold(
-      backgroundColor: DongwenColors.bgDark,
+      backgroundColor: dw.canvas,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 顶部极淡环境微光（Apple TV / iOS 原生静谧暗场）
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: Alignment(0, -1.05),
-                radius: 1.15,
-                colors: [
-                  Color(0x281B2C45),
-                  Color(0x0A0E1624),
-                  Colors.black,
-                ],
-                stops: [0.0, 0.45, 1.0],
+          if (dw.isDark)
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(0, -1.05),
+                  radius: 1.15,
+                  colors: [
+                    Color(0x28352A18),
+                    Color(0x0A141218),
+                    Colors.black,
+                  ],
+                  stops: [0.0, 0.45, 1.0],
+                ),
               ),
             ),
-          ),
           SafeArea(
             child: Column(
               children: [
@@ -237,11 +237,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         vertical: 12,
                       ),
                       onPressed: () => Navigator.of(context).pop(),
-                      child: const Text(
+                      child: Text(
                         '取消',
                         style: TextStyle(
                           fontSize: 16,
-                          color: DongwenColors.accent,
+                          color: dw.accent,
                         ),
                       ),
                     ),
@@ -256,139 +256,163 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 400),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // 品牌标与标题（无外框，原生 App 居中排印）
-                            const Center(child: DongwenLogoMark(size: 64)),
-                            const SizedBox(height: 18),
-                            const Text(
-                              'DONGWEN',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 4.5,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              _mode == ServerType.dongwen
-                                  ? '登录冬温账号，免填地址直连片库'
-                                  : '添加 ${_mode.label} 媒体服务器',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                color: DongwenColors.textMutedDark,
-                              ),
-                            ),
-                            const SizedBox(height: 30),
-
-                            // 原生 Cupertino 滑动分段切换器
-                            CupertinoSlidingSegmentedControl<ServerType>(
-                              groupValue: _mode,
-                              backgroundColor: DongwenColors.bgGroupedDark,
-                              thumbColor: const Color(0xFF3A3A3C),
-                              padding: const EdgeInsets.all(3),
-                              children: const {
-                                ServerType.dongwen: _SegmentText('冬温'),
-                                ServerType.emby: _SegmentText('Emby'),
-                                ServerType.jellyfin: _SegmentText('Jellyfin'),
-                                ServerType.plex: _SegmentText('Plex'),
-                              },
-                              onValueChanged: (v) {
-                                if (v == null) return;
-                                setState(() {
-                                  _mode = v;
-                                  _error = null;
-                                });
-                              },
-                            ),
-                            const SizedBox(height: 24),
-
-                            // iOS 原生分组内嵌无框输入列表（Infuse / iOS Settings 风格）
-                            if (_mode == ServerType.dongwen)
-                              _buildDongwenGroupedForm()
-                            else
-                              _buildCustomGroupedForm(),
-
-                            if (_error != null) ...[
-                              const SizedBox(height: 14),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 6),
-                                child: Text(
-                                  _error!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: DongwenColors.danger,
-                                    fontSize: 13,
-                                    height: 1.45,
-                                  ),
+                        child: StaggeredEntrance(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Center(child: DongwenLogoMark(size: 76)),
+                              const SizedBox(height: 18),
+                              Text(
+                                'DONGWEN',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 4.5,
+                                  color: dw.textPrimary,
                                 ),
                               ),
-                            ],
+                              const SizedBox(height: 6),
+                              Text(
+                                _mode == ServerType.dongwen
+                                    ? '登录冬温账号，免填地址直连片库'
+                                    : '添加 ${_mode.label} 媒体服务器',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: dw.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 28),
 
-                            const SizedBox(height: 24),
+                              CupertinoSlidingSegmentedControl<ServerType>(
+                                groupValue: _mode,
+                                backgroundColor: dw.isDark
+                                    ? DongwenColors.bgGroupedDark
+                                    : const Color(0xFFE4E4EA),
+                                thumbColor: dw.isDark
+                                    ? const Color(0xFF3A3A3C)
+                                    : Colors.white,
+                                padding: const EdgeInsets.all(3),
+                                children: {
+                                  ServerType.dongwen:
+                                      _SegmentText('冬温', color: dw.textPrimary),
+                                  ServerType.emby: _SegmentText(
+                                    'Emby',
+                                    color: dw.textPrimary,
+                                  ),
+                                  ServerType.jellyfin: _SegmentText(
+                                    'Jellyfin',
+                                    color: dw.textPrimary,
+                                  ),
+                                  ServerType.plex: _SegmentText(
+                                    'Plex',
+                                    color: dw.textPrimary,
+                                  ),
+                                },
+                                onValueChanged: (v) {
+                                  if (v == null) return;
+                                  setState(() {
+                                    _mode = v;
+                                    _error = null;
+                                  });
+                                },
+                              ),
+                              const SizedBox(height: 22),
 
-                            // 原生全宽圆角主按钮
-                            SizedBox(
-                              height: 50,
-                              child: CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                borderRadius: BorderRadius.circular(13),
-                                color: Colors.white,
-                                disabledColor: Colors.white54,
-                                onPressed: _loading
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 220),
+                                child: _mode == ServerType.dongwen
+                                    ? KeyedSubtree(
+                                        key: const ValueKey('form_dw'),
+                                        child: _buildDongwenGroupedForm(dw),
+                                      )
+                                    : KeyedSubtree(
+                                        key: ValueKey('form_${_mode.name}'),
+                                        child: _buildCustomGroupedForm(dw),
+                                      ),
+                              ),
+
+                              if (_error != null) ...[
+                                const SizedBox(height: 14),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 6),
+                                  child: Text(
+                                    _error!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: DongwenColors.danger,
+                                      fontSize: 13,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                ),
+                              ],
+
+                              const SizedBox(height: 24),
+
+                              CinemaPressScale(
+                                pressedScale: 0.97,
+                                onTap: _loading
                                     ? null
                                     : (_mode == ServerType.dongwen
                                         ? _submitDongwen
                                         : _submitCustom),
-                                child: _loading
-                                    ? const CupertinoActivityIndicator(
-                                        color: Colors.black,
-                                      )
-                                    : Text(
-                                        _mode == ServerType.dongwen
-                                            ? '一键登录冬温'
-                                            : '连接 ${_mode.label} 服务器',
-                                        style: const TextStyle(
-                                          color: Colors.black,
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                              ),
-                            ),
-
-                            if (_mode == ServerType.plex) ...[
-                              const SizedBox(height: 12),
-                              CupertinoButton(
-                                onPressed: _startPlexPinAuth,
-                                child: Text(
-                                  _plexPin == null
-                                      ? '通过 Plex.tv 网页授权获取 Token'
-                                      : '等待网页授权（代码 ${_plexPin!.code}）...',
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    color: DongwenColors.accent,
+                                child: Container(
+                                  height: 50,
+                                  decoration: BoxDecoration(
+                                    color: _loading
+                                        ? dw.primaryBtnBg
+                                            .withValues(alpha: 0.55)
+                                        : dw.primaryBtnBg,
+                                    borderRadius: BorderRadius.circular(13),
                                   ),
+                                  alignment: Alignment.center,
+                                  child: _loading
+                                      ? CupertinoActivityIndicator(
+                                          color: dw.primaryBtnFg,
+                                        )
+                                      : Text(
+                                          _mode == ServerType.dongwen
+                                              ? '一键登录冬温'
+                                              : '连接 ${_mode.label} 服务器',
+                                          style: TextStyle(
+                                            color: dw.primaryBtnFg,
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                ),
+                              ),
+
+                              if (_mode == ServerType.plex) ...[
+                                const SizedBox(height: 12),
+                                CupertinoButton(
+                                  onPressed: _startPlexPinAuth,
+                                  child: Text(
+                                    _plexPin == null
+                                        ? '通过 Plex.tv 网页授权获取 Token'
+                                        : '等待网页授权（代码 ${_plexPin!.code}）...',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: dw.accent,
+                                    ),
+                                  ),
+                                ),
+                              ],
+
+                              const SizedBox(height: 26),
+                              Text(
+                                '支持 4K HDR · 杜比视界 · 蓝光 REMUX · libmpv 硬件解码',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: dw.textFaint,
                                 ),
                               ),
                             ],
-
-                            const SizedBox(height: 26),
-                            Text(
-                              '支持 4K HDR · 杜比视界 · 蓝光 REMUX · libmpv 硬件解码',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: DongwenColors.textFaintDark
-                                    .withValues(alpha: 0.9),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -402,50 +426,54 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Widget _buildDongwenGroupedForm() {
+  Widget _buildDongwenGroupedForm(DongwenPalette dw) {
     return Container(
       decoration: BoxDecoration(
-        color: DongwenColors.bgGroupedDark,
+        color: dw.surface,
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: dw.hairline, width: 0.5),
       ),
       child: Column(
         children: [
           _groupedRow(
+            dw: dw,
             label: '账号',
             child: TextField(
               controller: _dwUserCtrl,
               textInputAction: TextInputAction.next,
-              style: const TextStyle(fontSize: 15.5, color: Colors.white),
-              decoration: _plainInput('用户名或邮箱'),
+              style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+              decoration: _plainInput('用户名或邮箱', dw),
             ),
           ),
-          _rowDivider(),
+          _rowDivider(dw),
           _groupedRow(
+            dw: dw,
             label: '密码',
             child: TextField(
               controller: _dwPassCtrl,
               obscureText: _obscure,
               onSubmitted: (_) => _submitDongwen(),
-              style: const TextStyle(fontSize: 15.5, color: Colors.white),
-              decoration: _plainInput('输入密码'),
+              style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+              decoration: _plainInput('输入密码', dw),
             ),
             trailing: GestureDetector(
               onTap: () => setState(() => _obscure = !_obscure),
               child: Icon(
                 _obscure ? CupertinoIcons.eye_slash : CupertinoIcons.eye,
                 size: 19,
-                color: DongwenColors.textMutedDark,
+                color: dw.textMuted,
               ),
             ),
           ),
           if (_captcha != null) ...[
-            _rowDivider(),
+            _rowDivider(dw),
             _groupedRow(
+              dw: dw,
               label: '验证',
               child: TextField(
                 controller: _dwCaptchaCtrl,
-                style: const TextStyle(fontSize: 15.5, color: Colors.white),
-                decoration: _plainInput('图形验证码'),
+                style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+                decoration: _plainInput('图形验证码', dw),
               ),
               trailing: GestureDetector(
                 onTap: _loadCaptcha,
@@ -467,73 +495,80 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Widget _buildCustomGroupedForm() {
+  Widget _buildCustomGroupedForm(DongwenPalette dw) {
     final isPlex = _mode == ServerType.plex;
     return Container(
       decoration: BoxDecoration(
-        color: DongwenColors.bgGroupedDark,
+        color: dw.surface,
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: dw.hairline, width: 0.5),
       ),
       child: Column(
         children: [
           _groupedRow(
+            dw: dw,
             label: '名称',
             child: TextField(
               controller: _customNameCtrl,
               textInputAction: TextInputAction.next,
-              style: const TextStyle(fontSize: 15.5, color: Colors.white),
-              decoration: _plainInput('可选，如 客厅 ${_mode.label}'),
+              style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+              decoration: _plainInput('可选，如 客厅 ${_mode.label}', dw),
             ),
           ),
-          _rowDivider(),
+          _rowDivider(dw),
           _groupedRow(
+            dw: dw,
             label: '地址',
             child: TextField(
               controller: _customUrlCtrl,
               keyboardType: TextInputType.url,
               textInputAction: TextInputAction.next,
-              style: const TextStyle(fontSize: 15.5, color: Colors.white),
+              style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
               decoration: _plainInput(
                 isPlex ? 'https://plex:32400' : 'https://emby.example.com',
+                dw,
               ),
             ),
           ),
-          _rowDivider(),
+          _rowDivider(dw),
           if (isPlex)
             _groupedRow(
+              dw: dw,
               label: 'Token',
               child: TextField(
                 controller: _plexTokenCtrl,
-                style: const TextStyle(fontSize: 15.5, color: Colors.white),
-                decoration: _plainInput('X-Plex-Token'),
+                style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+                decoration: _plainInput('X-Plex-Token', dw),
               ),
             )
           else ...[
             _groupedRow(
+              dw: dw,
               label: '用户',
               child: TextField(
                 controller: _customUserCtrl,
                 textInputAction: TextInputAction.next,
-                style: const TextStyle(fontSize: 15.5, color: Colors.white),
-                decoration: _plainInput('用户名'),
+                style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+                decoration: _plainInput('用户名', dw),
               ),
             ),
-            _rowDivider(),
+            _rowDivider(dw),
             _groupedRow(
+              dw: dw,
               label: '密码',
               child: TextField(
                 controller: _customPassCtrl,
                 obscureText: _obscure,
                 onSubmitted: (_) => _submitCustom(),
-                style: const TextStyle(fontSize: 15.5, color: Colors.white),
-                decoration: _plainInput('输入密码'),
+                style: TextStyle(fontSize: 15.5, color: dw.textPrimary),
+                decoration: _plainInput('输入密码', dw),
               ),
               trailing: GestureDetector(
                 onTap: () => setState(() => _obscure = !_obscure),
                 child: Icon(
                   _obscure ? CupertinoIcons.eye_slash : CupertinoIcons.eye,
                   size: 19,
-                  color: DongwenColors.textMutedDark,
+                  color: dw.textMuted,
                 ),
               ),
             ),
@@ -544,6 +579,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _groupedRow({
+    required DongwenPalette dw,
     required String label,
     required Widget child,
     Widget? trailing,
@@ -556,10 +592,10 @@ class _LoginScreenState extends State<LoginScreen> {
             width: 54,
             child: Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w500,
-                color: DongwenColors.textSecondaryDark,
+                color: dw.textSecondary,
               ),
             ),
           ),
@@ -573,20 +609,20 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Widget _rowDivider() {
-    return const Divider(
+  Widget _rowDivider(DongwenPalette dw) {
+    return Divider(
       height: 0.5,
       thickness: 0.5,
       indent: 16,
-      color: DongwenColors.separator,
+      color: dw.separator,
     );
   }
 
-  InputDecoration _plainInput(String hint) {
+  InputDecoration _plainInput(String hint, DongwenPalette dw) {
     return InputDecoration(
       hintText: hint,
-      hintStyle: const TextStyle(
-        color: DongwenColors.textFaintDark,
+      hintStyle: TextStyle(
+        color: dw.textFaint,
         fontSize: 15,
       ),
       filled: false,
@@ -616,9 +652,10 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class _SegmentText extends StatelessWidget {
-  const _SegmentText(this.text);
+  const _SegmentText(this.text, {required this.color});
 
   final String text;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
@@ -626,10 +663,10 @@ class _SegmentText extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
       child: Text(
         text,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 13,
           fontWeight: FontWeight.w600,
-          color: Colors.white,
+          color: color,
         ),
       ),
     );

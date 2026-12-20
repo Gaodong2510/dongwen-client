@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
+import 'cinema_motion.dart';
 
 /// 线路胶囊按钮：一眼看到当前线路与延迟，点击弹出 iOS 原生分组切线面板
 class LinePillButton extends StatelessWidget {
@@ -51,63 +52,61 @@ class LinePillButton extends StatelessWidget {
           }
         }
 
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
+        return CinemaPressScale(
+          pressedScale: 0.94,
+          onTap: () => showLineSwitcherSheet(
+            context,
+            appState: appState,
+            onSwitched: onSwitched,
+          ),
+          child: GlassSurface(
             borderRadius: BorderRadius.circular(999),
-            onTap: () => showLineSwitcherSheet(
-              context,
-              appState: appState,
-              onSwitched: onSwitched,
-            ),
-            child: GlassSurface(
-              borderRadius: BorderRadius.circular(999),
-              blur: 20,
-              tint: const Color(0xCC1C1C1E),
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
+            blur: 20,
+            tint: const Color(0xCC18181B),
+            borderColor: Colors.white.withValues(alpha: 0.16),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 155),
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                if (msText != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    msText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                       color: dotColor,
-                      shape: BoxShape.circle,
                     ),
-                  ),
-                  const SizedBox(width: 7),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 155),
-                    child: Text(
-                      label,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  if (msText != null) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      msText,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: dotColor,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 4),
-                  const Icon(
-                    CupertinoIcons.chevron_down,
-                    size: 12,
-                    color: DongwenColors.textMutedDark,
                   ),
                 ],
-              ),
+                const SizedBox(width: 4),
+                const Icon(
+                  CupertinoIcons.chevron_down,
+                  size: 12,
+                  color: DongwenColors.textMutedDark,
+                ),
+              ],
             ),
           ),
         );
@@ -157,10 +156,12 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
     return AnimatedBuilder(
       animation: widget.appState,
       builder: (context, _) {
+        final dw = context.dw;
         final profile = widget.appState.activeProfile;
         final lines = profile?.dongwen?.lines ?? const <DongwenLine>[];
         final activeKey = profile?.dongwen?.activeLineKey;
         final profiles = widget.appState.profiles;
+        final sheetBg = dw.isDark ? const Color(0xFF141416) : dw.canvas;
 
         return SafeArea(
           child: Padding(
@@ -170,15 +171,14 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                 constraints: const BoxConstraints(maxWidth: 480),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFF141416),
+                    color: sheetBg,
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.12),
-                      width: 0.5,
-                    ),
+                    border: Border.all(color: dw.hairline, width: 0.6),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.7),
+                        color: Colors.black.withValues(
+                          alpha: dw.isDark ? 0.7 : 0.2,
+                        ),
                         blurRadius: 36,
                         offset: const Offset(0, 12),
                       ),
@@ -194,7 +194,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                           width: 36,
                           height: 4,
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.24),
+                            color: dw.textFaint,
                             borderRadius: BorderRadius.circular(99),
                           ),
                         ),
@@ -204,13 +204,13 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                           lines.isNotEmpty) ...[
                         Row(
                           children: [
-                            const Text(
+                            Text(
                               '冬温播放线路',
                               style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: -0.2,
-                                color: Colors.white,
+                                color: dw.textPrimary,
                               ),
                             ),
                             const Spacer(),
@@ -230,18 +230,18 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                                   if (widget.appState.pingingLines)
                                     const CupertinoActivityIndicator(radius: 7)
                                   else
-                                    const Icon(
+                                    Icon(
                                       CupertinoIcons.gauge,
                                       size: 15,
-                                      color: DongwenColors.accent,
+                                      color: dw.accent,
                                     ),
                                   const SizedBox(width: 5),
-                                  const Text(
+                                  Text(
                                     '测速',
                                     style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w500,
-                                      color: DongwenColors.accent,
+                                      color: dw.accent,
                                     ),
                                   ),
                                 ],
@@ -250,27 +250,27 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                           ],
                         ),
                         const SizedBox(height: 12),
-                        // iOS 分组列表容器
                         Container(
                           decoration: BoxDecoration(
-                            color: DongwenColors.bgGroupedDark,
+                            color: dw.surface,
                             borderRadius: BorderRadius.circular(14),
                           ),
                           child: Column(
                             children: [
                               for (int i = 0; i < lines.length; i++) ...[
                                 _buildLineRow(
+                                  dw,
                                   lines[i],
                                   activeKey == lines[i].key,
                                   isFirst: i == 0,
                                   isLast: i == lines.length - 1,
                                 ),
                                 if (i < lines.length - 1)
-                                  const Divider(
+                                  Divider(
                                     height: 0.5,
                                     thickness: 0.5,
                                     indent: 16,
-                                    color: DongwenColors.separator,
+                                    color: dw.separator,
                                   ),
                               ],
                             ],
@@ -279,37 +279,38 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                       ],
                       if (profiles.length > 1) ...[
                         const SizedBox(height: 18),
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4, bottom: 8),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, bottom: 8),
                           child: Text(
                             '媒体服务器',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
-                              color: DongwenColors.textMutedDark,
+                              color: dw.textMuted,
                             ),
                           ),
                         ),
                         Container(
                           decoration: BoxDecoration(
-                            color: DongwenColors.bgGroupedDark,
+                            color: dw.surface,
                             borderRadius: BorderRadius.circular(14),
                           ),
                           child: Column(
                             children: [
                               for (int i = 0; i < profiles.length; i++) ...[
                                 _buildProfileRow(
+                                  dw,
                                   profiles[i],
                                   profiles[i].id == profile?.id,
                                   isFirst: i == 0,
                                   isLast: i == profiles.length - 1,
                                 ),
                                 if (i < profiles.length - 1)
-                                  const Divider(
+                                  Divider(
                                     height: 0.5,
                                     thickness: 0.5,
                                     indent: 48,
-                                    color: DongwenColors.separator,
+                                    color: dw.separator,
                                   ),
                               ],
                             ],
@@ -341,6 +342,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
   }
 
   Widget _buildLineRow(
+    DongwenPalette dw,
     DongwenLine line,
     bool selected, {
     required bool isFirst,
@@ -349,7 +351,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
     final ms = widget.appState.lineLatencies[line.key];
     final isSwitching = _switchingKey == line.key;
 
-    Color badgeColor = DongwenColors.textMutedDark;
+    Color badgeColor = dw.textMuted;
     String badgeText = '待测速';
     if (ms != null) {
       if (ms < 0) {
@@ -359,7 +361,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
         badgeColor = DongwenColors.success;
         badgeText = '${ms}ms';
       } else if (ms <= 550) {
-        badgeColor = DongwenColors.accentSoft;
+        badgeColor = dw.isDark ? DongwenColors.accentSoft : dw.accent;
         badgeText = '${ms}ms';
       } else {
         badgeColor = DongwenColors.warning;
@@ -406,10 +408,10 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                   children: [
                     Text(
                       line.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w500,
-                        color: Colors.white,
+                        color: dw.textPrimary,
                       ),
                     ),
                     if (line.hint.isNotEmpty)
@@ -417,9 +419,9 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
                           line.hint,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: DongwenColors.textMutedDark,
+                            color: dw.textMuted,
                           ),
                         ),
                       ),
@@ -442,9 +444,9 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                 SizedBox(
                   width: 18,
                   child: selected
-                      ? const Icon(
+                      ? Icon(
                           CupertinoIcons.checkmark_alt,
-                          color: DongwenColors.accent,
+                          color: dw.accent,
                           size: 18,
                         )
                       : null,
@@ -458,6 +460,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
   }
 
   Widget _buildProfileRow(
+    DongwenPalette dw,
     ServerProfile p,
     bool selected, {
     required bool isFirst,
@@ -484,9 +487,7 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                 p.type == ServerType.dongwen
                     ? CupertinoIcons.play_rectangle_fill
                     : CupertinoIcons.globe,
-                color: selected
-                    ? DongwenColors.accent
-                    : DongwenColors.textMutedDark,
+                color: selected ? dw.accent : dw.textMuted,
                 size: 19,
               ),
               const SizedBox(width: 12),
@@ -496,28 +497,28 @@ class _LineSwitcherSheetState extends State<_LineSwitcherSheet> {
                   children: [
                     Text(
                       p.name,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w500,
-                        color: Colors.white,
+                        color: dw.textPrimary,
                       ),
                     ),
                     Text(
                       '${p.type.label} · ${p.subtitle}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: DongwenColors.textMutedDark,
+                        color: dw.textMuted,
                       ),
                     ),
                   ],
                 ),
               ),
               if (selected)
-                const Icon(
+                Icon(
                   CupertinoIcons.checkmark_alt,
-                  color: DongwenColors.accent,
+                  color: dw.accent,
                   size: 18,
                 ),
             ],
