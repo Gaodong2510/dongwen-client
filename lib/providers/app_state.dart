@@ -92,53 +92,106 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 冬温官方一键登录：免填服务器地址，自动拉取套餐线路并认证首选线路
+  static const List<DongwenLine> _fallbackLines = [
+    DongwenLine(
+      key: 'premium',
+      name: '三网优化线路',
+      url: 'https://cdn.dongwen.cc',
+      hint: '国内三网低延迟优化',
+    ),
+    DongwenLine(
+      key: 'lite',
+      name: '春川直连线路',
+      url: 'https://stream.dongwen.cc',
+      hint: '韩国春川直连',
+    ),
+    DongwenLine(
+      key: 'phoenix',
+      name: '德国直连线路',
+      url: 'https://de.dongwen.cc',
+      hint: '德国主节点 · 含 REMUX 原盘',
+    ),
+  ];
+
+  /// 冬温官方一键登录：免填服务器地址，自动拉取套餐线路并认证首选线路。
+  /// 当国内移动 4G/5G 晚高峰直连德国主站超时时，自动容灾直连三网优化 / 春川高速节点完成认证。
   Future<ServerProfile> loginDongwen({
     required String username,
     required String password,
     String? captchaToken,
     String? captchaCode,
   }) async {
-    final meta = await _dongwenApi.login(
-      username: username,
-      password: password,
-      captchaToken: captchaToken,
-      captchaCode: captchaCode,
-    );
-
-    final lines = meta.lines;
-    if (lines.isEmpty) {
-      throw DongwenLoginException('当前账号暂无可用播放线路，请先在冬温官网开通套餐');
+    DongwenAccountMeta? meta;
+    DongwenLoginException? portalNetErr;
+    try {
+      meta = await _dongwenApi.login(
+        username: username,
+        password: password,
+        captchaToken: captchaToken,
+        captchaCode: captchaCode,
+      );
+    } on DongwenLoginException catch (e) {
+      if (!e.isNetworkError || e.captchaRequired) {
+        rethrow;
+      }
+      portalNetErr = e;
     }
 
-    // 优先认证第一条线路，如不可达则自动尝试后续线路
+    final lines = (meta != null && meta.lines.isNotEmpty)
+        ? meta.lines
+        : _fallbackLines;
+
+    // 优先认证首选线路，如不可达或无权限（403）则自动尝试后续线路
     DongwenLine? chosenLine;
     AuthResult? auth;
-    Object? lastErr;
+    int? lastStatus;
     for (final line in lines) {
       try {
         auth = await EmbyJellyfinAdapter.authenticate(
           serverUrl: line.url,
           serverType: ServerType.dongwen,
-          username: meta.username.isNotEmpty ? meta.username : username.trim(),
+          username: (meta != null && meta.username.isNotEmpty)
+              ? meta.username
+              : username.trim(),
           password: password,
           deviceId: _deviceId,
         );
         chosenLine = line;
         break;
       } catch (e) {
-        lastErr = e;
+        final msg = e.toString();
+        if (msg.contains('401')) {
+          lastStatus = 401;
+          break;
+        }
+        if (msg.contains('403')) {
+          lastStatus = 403;
+        }
       }
     }
 
     if (chosenLine == null || auth == null) {
+      if (lastStatus == 401) {
+        throw DongwenLoginException('用户名或密码错误');
+      }
+      if (lastStatus == 403) {
+        throw DongwenLoginException('当前账号暂无可用播放线路或套餐已到期');
+      }
       throw DongwenLoginException(
-        '冬温门户登录成功，但播放线路认证失败（请确认套餐未到期）：$lastErr',
+        portalNetErr?.message ?? '连接冬温播放节点超时，请检查当前网络后重试',
       );
     }
 
-    final updatedMeta = meta.copyWith(activeLineKey: chosenLine.key);
-    final profileId = 'dongwen_${updatedMeta.username.toLowerCase()}';
+    final effectiveMeta = (meta ??
+            DongwenAccountMeta(
+              portalToken: '',
+              username: auth.username,
+              lines: _fallbackLines,
+              activeLineKey: chosenLine.key,
+            ))
+        .copyWith(activeLineKey: chosenLine.key);
+
+    final profileId = 'dongwen_${effectiveMeta.username.toLowerCase()}';
     final profile = ServerProfile(
       id: profileId,
       name: '冬温 · ${chosenLine.name}',
@@ -148,14 +201,19 @@ class AppState extends ChangeNotifier {
       userId: auth.userId,
       username: auth.username,
       password: password,
-      dongwen: updatedMeta,
+      dongwen: effectiveMeta,
       lineTokens: {chosenLine.key: auth.accessToken},
       lineUserIds: {chosenLine.key: auth.userId},
     );
 
     await _upsertAndActivate(profile);
     unawaited(refreshDongwenAccount());
-    unawaited(pingAllDongwenLines());
+    unawaited(
+      Future<void>.delayed(
+        const Duration(milliseconds: 2500),
+        pingAllDongwenLines,
+      ),
+    );
     return profile;
   }
 
@@ -274,8 +332,32 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final portalToken = cur.dongwen!.portalToken;
-    if (portalToken.isEmpty) return;
+    var portalToken = cur.dongwen!.portalToken;
+    if (portalToken.isEmpty) {
+      final pw = cur.password;
+      if (pw == null || pw.isEmpty) return;
+      try {
+        final hydrated = await _dongwenApi.login(
+          username: cur.username,
+          password: pw,
+        );
+        portalToken = hydrated.portalToken;
+        final activeKey = cur.dongwen!.activeLineKey;
+        final keepKey = hydrated.lines.any((l) => l.key == activeKey)
+            ? activeKey
+            : (hydrated.lines.isNotEmpty ? hydrated.lines.first.key : null);
+        final updated = cur.copyWith(
+          dongwen: hydrated.copyWith(activeLineKey: keepKey),
+        );
+        final idx = _profiles.indexWhere((p) => p.id == cur.id);
+        if (idx >= 0) {
+          _profiles[idx] = updated;
+          await _storage.saveProfiles(_profiles);
+        }
+      } catch (_) {
+        return;
+      }
+    }
 
     try {
       final latestMeta = await _dongwenApi.refreshMe(portalToken);

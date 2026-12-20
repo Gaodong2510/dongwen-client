@@ -16,8 +16,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   }) : _dio = dio ??
             Dio(
               BaseOptions(
-                connectTimeout: const Duration(seconds: 12),
-                receiveTimeout: const Duration(seconds: 20),
+                connectTimeout: const Duration(seconds: 18),
+                receiveTimeout: const Duration(seconds: 25),
               ),
             );
 
@@ -70,8 +70,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     final client = dio ??
         Dio(
           BaseOptions(
-            connectTimeout: const Duration(seconds: 12),
-            receiveTimeout: const Duration(seconds: 15),
+            connectTimeout: const Duration(seconds: 15),
+            receiveTimeout: const Duration(seconds: 20),
           ),
         );
     final base = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');

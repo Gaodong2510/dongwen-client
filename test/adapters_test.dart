@@ -80,6 +80,25 @@ void main() {
       expect(meta.lines.first.url, 'https://cdn.dongwen.cc');
       expect(meta.activeLine?.key, 'premium');
     });
+
+    test('maps connectionTimeout to clean Chinese network error', () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://www.dongwen.cc'));
+      dio.httpClientAdapter = _MockAdapter((opts) {
+        throw DioException(
+          requestOptions: opts,
+          type: DioExceptionType.connectionTimeout,
+          message: 'The request connection took longer than 0:00:06.000000',
+        );
+      });
+      final api = DongwenPortalApi(dio: dio);
+      try {
+        await api.login(username: 'alice', password: 'secret');
+        fail('should throw DongwenLoginException');
+      } on DongwenLoginException catch (e) {
+        expect(e.isNetworkError, isTrue);
+        expect(e.message, contains('超时'));
+      }
+    });
   });
 
   group('EmbyJellyfinAdapter', () {

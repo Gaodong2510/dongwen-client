@@ -14,10 +14,15 @@ class DongwenCaptchaChallenge {
 }
 
 class DongwenLoginException implements Exception {
-  DongwenLoginException(this.message, {this.captchaRequired = false});
+  DongwenLoginException(
+    this.message, {
+    this.captchaRequired = false,
+    this.isNetworkError = false,
+  });
 
   final String message;
   final bool captchaRequired;
+  final bool isNetworkError;
 
   @override
   String toString() => message;
@@ -32,8 +37,8 @@ class DongwenPortalApi {
             Dio(
               BaseOptions(
                 baseUrl: baseUrl,
-                connectTimeout: const Duration(seconds: 12),
-                receiveTimeout: const Duration(seconds: 15),
+                connectTimeout: const Duration(seconds: 6),
+                receiveTimeout: const Duration(seconds: 10),
                 headers: const {
                   'Accept': 'application/json',
                   'Content-Type': 'application/json',
@@ -92,13 +97,26 @@ class DongwenPortalApi {
       final captchaRequired =
           e.response?.headers.value('x-captcha-required') == '1';
       final body = e.response?.data;
-      String detail = '连接冬温服务器失败，请检查网络';
+      final isNet = e.response == null ||
+          e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout ||
+          e.type == DioExceptionType.connectionError;
+      String detail = '连接冬温服务器超时，请检查网络或切换 Wi-Fi / 代理后重试';
       if (body is Map && body['detail'] != null) {
         detail = body['detail'].toString();
-      } else if (e.message != null && e.message!.isNotEmpty) {
-        detail = e.message!;
+      } else if (e.response?.statusCode == 401) {
+        detail = '用户名或密码错误';
+      } else if (e.response?.statusCode == 403) {
+        detail = '账号已被禁用或套餐已到期';
+      } else if (e.response?.statusCode != null) {
+        detail = '冬温服务暂时繁忙（HTTP ${e.response!.statusCode}），请稍后重试';
       }
-      throw DongwenLoginException(detail, captchaRequired: captchaRequired);
+      throw DongwenLoginException(
+        detail,
+        captchaRequired: captchaRequired,
+        isNetworkError: isNet,
+      );
     }
   }
 
