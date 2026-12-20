@@ -9,8 +9,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val libmpvPlaceboDir = layout.buildDirectory.dir("libmpv-placebo-jniLibs")
-val libmpvCacheDir = layout.buildDirectory.dir("libmpv-placebo-cache")
+val libmpvPlaceboDir = layout.buildDirectory.dir("libmpv-full-jniLibs")
+val libmpvCacheDir = layout.buildDirectory.dir("libmpv-full-cache")
 
 val downloadLibmpvPlacebo by tasks.registering {
     val outDir = libmpvPlaceboDir.get().asFile
@@ -18,24 +18,25 @@ val downloadLibmpvPlacebo by tasks.registering {
     outputs.dir(outDir)
 
     doLast {
-        // Prebuilt Android libmpv v0.41.0 with libplacebo (gpu-next / Dolby Vision RPU)
-        // and 16KB ELF page alignment for Android 15/16.
+        // Official mpv-android 2026-09-17 native libraries:
+        // mpv v0.41.0 + libplacebo (gpu-next / Dolby Vision) + FULL FFmpeg audio decoders
+        // (DTS/dca, TrueHD, AC3, EAC3, FLAC, MLP, Opus) + 16KB ELF page alignment for Android 15/16.
         data class AbiArtifact(val abi: String, val url: String, val sha256: String)
         val artifacts = listOf(
             AbiArtifact(
                 abi = "arm64-v8a",
-                url = "https://github.com/My-Responsitories/libmpv-android-video-build/releases/download/20260930/default-arm64-v8a.jar",
-                sha256 = "f6e11847ae1b7f3c55706881067d34cd119b3ab96f320688dbafc896f14968b1",
+                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk",
+                sha256 = "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d",
             ),
             AbiArtifact(
                 abi = "armeabi-v7a",
-                url = "https://github.com/My-Responsitories/libmpv-android-video-build/releases/download/20260930/default-armeabi-v7a.jar",
-                sha256 = "5a4d42552aaf32967ec1e5dbfdd3ca335ef42bb6dcc631ca99f6827f528f22ab",
+                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-armeabi-v7a-release.apk",
+                sha256 = "30c63f5528530f56cdece5d6466c749976f01bdcd8c8e67ae76e70a54b7243aa",
             ),
             AbiArtifact(
                 abi = "x86_64",
-                url = "https://github.com/My-Responsitories/libmpv-android-video-build/releases/download/20260930/default-x86_64.jar",
-                sha256 = "83a178be7505152d0627137c9f03a632d217b3eb63b0eef07e4f1b49931cfa83",
+                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-x86_64-release.apk",
+                sha256 = "347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07",
             ),
         )
 
@@ -56,10 +57,10 @@ val downloadLibmpvPlacebo by tasks.registering {
         outDir.mkdirs()
 
         for (art in artifacts) {
-            val jarFile = File(cacheDir, "libmpv-20260930-${art.abi}.jar")
-            if (!jarFile.exists() || sha256Hex(jarFile) != art.sha256) {
-                logger.lifecycle("Downloading libmpv (libplacebo/gpu-next) for ${art.abi}...")
-                val tmp = File(cacheDir, "libmpv-20260930-${art.abi}.jar.tmp")
+            val apkFile = File(cacheDir, "mpv-android-20260917-${art.abi}.apk")
+            if (!apkFile.exists() || sha256Hex(apkFile) != art.sha256) {
+                logger.lifecycle("Downloading full mpv-android (libplacebo + DTS/TrueHD) for ${art.abi}...")
+                val tmp = File(cacheDir, "mpv-android-20260917-${art.abi}.apk.tmp")
                 URI(art.url).toURL().openStream().use { input ->
                     tmp.outputStream().use { output -> input.copyTo(output) }
                 }
@@ -68,20 +69,31 @@ val downloadLibmpvPlacebo by tasks.registering {
                     tmp.delete()
                     throw GradleException("SHA-256 mismatch for ${art.abi}: expected ${art.sha256}, got $got")
                 }
-                if (jarFile.exists()) jarFile.delete()
-                tmp.renameTo(jarFile)
+                if (apkFile.exists()) apkFile.delete()
+                tmp.renameTo(apkFile)
             }
 
             val abiDir = File(outDir, art.abi)
             abiDir.mkdirs()
-            val targetSo = File(abiDir, "libmpv.so")
-            ZipFile(jarFile).use { zip ->
-                val entry = zip.getEntry("lib/${art.abi}/libmpv.so")
-                    ?: throw GradleException("lib/${art.abi}/libmpv.so missing in ${jarFile.name}")
-                if (!targetSo.exists() || targetSo.length() != entry.size) {
-                    zip.getInputStream(entry).use { input ->
-                        targetSo.outputStream().use { output -> input.copyTo(output) }
+            val prefix = "lib/${art.abi}/"
+            ZipFile(apkFile).use { zip ->
+                val entries = zip.entries()
+                var extractedMpv = false
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!entry.name.startsWith(prefix) || !entry.name.endsWith(".so")) continue
+                    val soName = entry.name.removePrefix(prefix)
+                    if (soName == "libplayer.so") continue // mpv-android JNI wrapper not needed
+                    if (soName == "libmpv.so") extractedMpv = true
+                    val targetSo = File(abiDir, soName)
+                    if (!targetSo.exists() || targetSo.length() != entry.size) {
+                        zip.getInputStream(entry).use { input ->
+                            targetSo.outputStream().use { output -> input.copyTo(output) }
+                        }
                     }
+                }
+                if (!extractedMpv) {
+                    throw GradleException("${prefix}libmpv.so missing in ${apkFile.name}")
                 }
             }
         }
@@ -99,16 +111,9 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "cc.dongwen.dongwen"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
@@ -122,16 +127,29 @@ android {
     packaging {
         jniLibs {
             pickFirsts += "**/libmpv.so"
+            pickFirsts += "**/libc++_shared.so"
+            pickFirsts += "**/libavcodec.so"
+            pickFirsts += "**/libavformat.so"
+            pickFirsts += "**/libavfilter.so"
+            pickFirsts += "**/libavutil.so"
+            pickFirsts += "**/libavdevice.so"
+            pickFirsts += "**/libswresample.so"
+            pickFirsts += "**/libswscale.so"
         }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+}
+
+dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.9.0")
+    implementation("androidx.media3:media3-ui:1.9.0")
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
+    implementation("androidx.annotation:annotation:1.9.1")
 }
 
 tasks.named("preBuild") {

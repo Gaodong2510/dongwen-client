@@ -1,0 +1,232 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../models/media_models.dart';
+
+/// 字幕智能匹配与冬温 AI 翻译字幕下载管理
+class SubtitleCandidate {
+  const SubtitleCandidate({
+    required this.id,
+    required this.title,
+    required this.language,
+    required this.codec,
+    required this.isExternal,
+    this.deliveryUrl,
+    this.isAiTranslation = false,
+  });
+
+  final String id;
+  final String title;
+  final String language;
+  final String codec;
+  final bool isExternal;
+  final String? deliveryUrl;
+  final bool isAiTranslation;
+}
+
+class SubtitleHelper {
+  static const int aiSubIndexOffset = 9000;
+
+  static bool isAiTrack(MediaTrack track) {
+    if (track.index >= aiSubIndexOffset) return true;
+    final t = track.title.toUpperCase();
+    return t.contains('AI 翻译') ||
+        t.contains('AI 双语') ||
+        t.contains('AI翻译') ||
+        t.contains('AI双语');
+  }
+
+  /// 对单条字幕按用户语言偏好打分：
+  /// - `pref == 'chs'`：简体中文 > 通用中文 > 繁体中文
+  /// - `pref == 'cht'`：繁体中文 > 通用中文 > 简体中文
+  /// - 返回 <= 0 表示非中文或不应自动选中（AI 翻译永不自动触发以免消耗配额）
+  static int scoreTrack({
+    required String title,
+    required String language,
+    required String codec,
+    bool isAi = false,
+    String pref = 'chs',
+  }) {
+    if (pref == 'off' || isAi) return -1;
+    final lang = language.toLowerCase().trim();
+    final t = title.toLowerCase().trim();
+    final comb = '$lang $t';
+
+    if (comb.contains('ai 翻译') || comb.contains('ai 双语')) return -1;
+
+    final isSimplified = lang == 'chs' ||
+        lang == 'zhs' ||
+        lang == 'zh-cn' ||
+        lang == 'zh_cn' ||
+        lang == 'zh-hans' ||
+        lang == 'zh-sg' ||
+        lang == 'sc' ||
+        t.contains('简') ||
+        t.contains('chs') ||
+        t.contains('hans') ||
+        t.contains('simplified') ||
+        RegExp(r'(^|[^a-z])sc([^a-z]|$)').hasMatch(t);
+
+    final isTraditional = lang == 'cht' ||
+        lang == 'zht' ||
+        lang == 'zh-tw' ||
+        lang == 'zh_tw' ||
+        lang == 'zh-hk' ||
+        lang == 'zh-hant' ||
+        lang == 'tc' ||
+        t.contains('繁') ||
+        t.contains('cht') ||
+        t.contains('hant') ||
+        t.contains('traditional') ||
+        RegExp(r'(^|[^a-z])tc([^a-z]|$)').hasMatch(t);
+
+    final isGenericZh = lang == 'zh' ||
+        lang == 'chi' ||
+        lang == 'zho' ||
+        lang == 'cmn' ||
+        lang.startsWith('zh-') ||
+        lang.startsWith('zh_') ||
+        t.contains('中文') ||
+        t.contains('中字') ||
+        t.contains('中英') ||
+        t.contains('双语') ||
+        t.contains('国语') ||
+        t.contains('chinese');
+
+    int base = 0;
+    if (pref == 'cht') {
+      if (isTraditional && !isSimplified) {
+        base = 100;
+      } else if (isGenericZh && !isSimplified) {
+        base = 78;
+      } else if (isSimplified) {
+        base = 60;
+      }
+    } else {
+      if (isSimplified && !isTraditional) {
+        base = 100;
+      } else if (isSimplified && isTraditional) {
+        // 简繁双语或标注含简
+        base = 92;
+      } else if (isGenericZh && !isTraditional) {
+        base = 80;
+      } else if (isTraditional) {
+        base = 58;
+      }
+    }
+
+    if (base <= 0) return 0;
+
+    // 文本字幕优先于图形字幕，中英双语微加分
+    final c = codec.toLowerCase();
+    final isBitmap = c.contains('pgs') ||
+        c.contains('dvd') ||
+        c.contains('vob') ||
+        c.contains('dvb');
+    if (!isBitmap) base += 8;
+    if (t.contains('双语') || t.contains('中英')) base += 4;
+    if (t.contains('特效') || c.contains('ass') || c.contains('ssa')) base += 2;
+    return base;
+  }
+
+  /// 从候选字幕列表中挑出最高分的默认中文字幕；若无中文字幕返回 null
+  static SubtitleCandidate? pickPreferredSubtitle(
+    List<SubtitleCandidate> candidates, {
+    String pref = 'chs',
+  }) {
+    if (pref == 'off' || candidates.isEmpty) return null;
+    SubtitleCandidate? best;
+    int bestScore = 0;
+    for (final c in candidates) {
+      final s = scoreTrack(
+        title: c.title,
+        language: c.language,
+        codec: c.codec,
+        isAi: c.isAiTranslation,
+        pref: pref,
+      );
+      if (s > bestScore) {
+        bestScore = s;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /// 查找服务端注入的冬温 AI 翻译字幕轨（lumen-server Index >= 9000）
+  static MediaTrack? findServerAiTrack(MediaSourceInfo? source) {
+    if (source == null) return null;
+    for (final t in source.subtitleTracks) {
+      if (isAiTrack(t) && t.deliveryUrl != null && t.deliveryUrl!.isNotEmpty) {
+        return t;
+      }
+    }
+    return null;
+  }
+}
+
+/// 负责触发并下载冬温服务端 DeepSeek AI 双语翻译字幕，落盘到本地缓存文件供 MDK / EXO / MPV 统一加载。
+/// （服务端首次翻译需要 10–45 秒，必须使用长超时下载，避免播放器直接请求 URL 在 15 秒超时失败。）
+class AiSubtitleService {
+  AiSubtitleService._();
+  static final AiSubtitleService instance = AiSubtitleService._();
+
+  final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 20),
+      receiveTimeout: const Duration(seconds: 240),
+      responseType: ResponseType.plain,
+    ),
+  );
+
+  Future<File> fetchAndCache({
+    required String deliveryUrl,
+    required Map<String, String> headers,
+    CancelToken? cancelToken,
+  }) async {
+    final dir = await getTemporaryDirectory();
+    final cacheDir = Directory('${dir.path}${Platform.pathSeparator}dw_ai_subs');
+    if (!await cacheDir.exists()) {
+      await cacheDir.create(recursive: true);
+    }
+    final key = _fnv1aHex(deliveryUrl);
+    final file = File('${cacheDir.path}${Platform.pathSeparator}ai_$key.vtt');
+    if (await file.exists() && await file.length() > 64) {
+      return file;
+    }
+
+    final resp = await _dio.get<String>(
+      deliveryUrl,
+      options: Options(
+        headers: {
+          ...headers,
+          'Accept': 'text/vtt, text/plain, */*',
+        },
+        receiveTimeout: const Duration(seconds: 240),
+      ),
+      cancelToken: cancelToken,
+    );
+    final body = resp.data ?? '';
+    if (body.trim().isEmpty ||
+        (!body.contains('-->') && !body.toUpperCase().contains('WEBVTT'))) {
+      throw Exception('AI 字幕返回内容无效，请稍后重试');
+    }
+    await file.writeAsString(body, flush: true);
+    return file;
+  }
+
+  static String _fnv1aHex(String input) {
+    int h1 = 0x811c9dc5;
+    int h2 = 0x9e3779b9;
+    for (final b in utf8.encode(input)) {
+      h1 ^= b;
+      h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
+      h2 ^= (b ^ 0x5A);
+      h2 = (h2 * 0x01000193) & 0xFFFFFFFF;
+    }
+    return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+}

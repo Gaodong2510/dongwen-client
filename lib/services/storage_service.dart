@@ -15,6 +15,15 @@ class PlayerSettings {
     this.toneMapping = 'auto',
     this.fastStartProxy = true,
     this.showPlaybackStats = false,
+    this.playerEngine = 'auto',
+    this.subtitlePref = 'chs',
+    this.danmakuEnabled = true,
+    this.danmakuOpacity = 0.84,
+    this.danmakuFontSize = 18.0,
+    this.danmakuArea = 0.5,
+    this.danmakuSpeed = 1.0,
+    this.danmakuCustomApi = '',
+    this.autoPipOnBackground = true,
   });
 
   final bool hardwareDecode;
@@ -34,6 +43,23 @@ class PlayerSettings {
   /// 播放器内实时画质/网速参数浮窗
   final bool showPlaybackStats;
 
+  /// auto（Android 默认 MDK，桌面默认 MPV） | mdk | exo | mpv
+  final String playerEngine;
+
+  /// 默认字幕偏好：chs（简体中文优先） | cht（繁体中文优先） | off（默认关闭）
+  final String subtitlePref;
+
+  /// 弹幕配置
+  final bool danmakuEnabled;
+  final double danmakuOpacity;
+  final double danmakuFontSize;
+  final double danmakuArea;
+  final double danmakuSpeed;
+  final String danmakuCustomApi;
+
+  /// 切后台自动进入画中画（Android 8+）
+  final bool autoPipOnBackground;
+
   PlayerSettings copyWith({
     bool? hardwareDecode,
     int? bufferSizeMb,
@@ -43,6 +69,15 @@ class PlayerSettings {
     String? toneMapping,
     bool? fastStartProxy,
     bool? showPlaybackStats,
+    String? playerEngine,
+    String? subtitlePref,
+    bool? danmakuEnabled,
+    double? danmakuOpacity,
+    double? danmakuFontSize,
+    double? danmakuArea,
+    double? danmakuSpeed,
+    String? danmakuCustomApi,
+    bool? autoPipOnBackground,
   }) {
     return PlayerSettings(
       hardwareDecode: hardwareDecode ?? this.hardwareDecode,
@@ -53,6 +88,15 @@ class PlayerSettings {
       toneMapping: toneMapping ?? this.toneMapping,
       fastStartProxy: fastStartProxy ?? this.fastStartProxy,
       showPlaybackStats: showPlaybackStats ?? this.showPlaybackStats,
+      playerEngine: playerEngine ?? this.playerEngine,
+      subtitlePref: subtitlePref ?? this.subtitlePref,
+      danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
+      danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
+      danmakuFontSize: danmakuFontSize ?? this.danmakuFontSize,
+      danmakuArea: danmakuArea ?? this.danmakuArea,
+      danmakuSpeed: danmakuSpeed ?? this.danmakuSpeed,
+      danmakuCustomApi: danmakuCustomApi ?? this.danmakuCustomApi,
+      autoPipOnBackground: autoPipOnBackground ?? this.autoPipOnBackground,
     );
   }
 
@@ -66,6 +110,15 @@ class PlayerSettings {
       toneMapping: (json['toneMapping'] as String?) ?? 'auto',
       fastStartProxy: json['fastStartProxy'] != false,
       showPlaybackStats: json['showPlaybackStats'] == true,
+      playerEngine: (json['playerEngine'] as String?) ?? 'auto',
+      subtitlePref: (json['subtitlePref'] as String?) ?? 'chs',
+      danmakuEnabled: json['danmakuEnabled'] != false,
+      danmakuOpacity: (json['danmakuOpacity'] as num?)?.toDouble() ?? 0.84,
+      danmakuFontSize: (json['danmakuFontSize'] as num?)?.toDouble() ?? 18.0,
+      danmakuArea: (json['danmakuArea'] as num?)?.toDouble() ?? 0.5,
+      danmakuSpeed: (json['danmakuSpeed'] as num?)?.toDouble() ?? 1.0,
+      danmakuCustomApi: (json['danmakuCustomApi'] as String?) ?? '',
+      autoPipOnBackground: json['autoPipOnBackground'] != false,
     );
   }
 
@@ -78,6 +131,15 @@ class PlayerSettings {
         'toneMapping': toneMapping,
         'fastStartProxy': fastStartProxy,
         'showPlaybackStats': showPlaybackStats,
+        'playerEngine': playerEngine,
+        'subtitlePref': subtitlePref,
+        'danmakuEnabled': danmakuEnabled,
+        'danmakuOpacity': danmakuOpacity,
+        'danmakuFontSize': danmakuFontSize,
+        'danmakuArea': danmakuArea,
+        'danmakuSpeed': danmakuSpeed,
+        'danmakuCustomApi': danmakuCustomApi,
+        'autoPipOnBackground': autoPipOnBackground,
       };
 }
 

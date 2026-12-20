@@ -1,0 +1,1891 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:fvp/mdk.dart' as mdk;
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_hdr/media_kit_hdr.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../models/media_models.dart';
+import '../services/storage_service.dart';
+
+/// 播放引擎类型：
+/// - [mdk]: libmdk (fvp) — Android 硬件杜比视界 P5/P7 + 全格式音频（DTS/TrueHD/AC3/EAC3）零掉帧默认内核
+/// - [exo]: AndroidX Media3 ExoPlayer + Jellyfin FFmpeg 扩展 + SurfaceView 原生杜比视界直通（仅 Android）
+/// - [mpv]: libmpv 0.41 + libplacebo (gpu-next) — Windows / Linux 默认旗舰内核，Android 内置完整 mpv-android 库
+enum EngineKind {
+  mdk,
+  exo,
+  mpv;
+
+  String get shortTag => switch (this) {
+        EngineKind.mdk => 'MDK',
+        EngineKind.exo => 'EXO',
+        EngineKind.mpv => 'MPV',
+      };
+
+  String get displayName => switch (this) {
+        EngineKind.mdk => 'MDK（推荐 · 杜比硬解）',
+        EngineKind.exo => 'EXO（安卓原生直通）',
+        EngineKind.mpv => 'MPV（libplacebo 渲染）',
+      };
+
+  String get prefValue => name;
+
+  static List<EngineKind> availableOnCurrentPlatform() {
+    if (!kIsWeb && Platform.isAndroid) {
+      return const [EngineKind.mdk, EngineKind.exo, EngineKind.mpv];
+    }
+    return const [EngineKind.mpv, EngineKind.mdk];
+  }
+
+  static EngineKind resolve(String pref) {
+    final p = pref.toLowerCase().trim();
+    if (p == 'mdk') return EngineKind.mdk;
+    if (p == 'mpv') return EngineKind.mpv;
+    if (p == 'exo' && !kIsWeb && Platform.isAndroid) return EngineKind.exo;
+    // auto：Android 默认 MDK（硬解 4K60 杜比视界不偏色不掉帧 + DTS/TrueHD），桌面端默认 MPV（gpu-next 真 HDR）
+    if (!kIsWeb && Platform.isAndroid) return EngineKind.mdk;
+    return EngineKind.mpv;
+  }
+}
+
+class EngineTrack {
+  const EngineTrack({
+    required this.id,
+    required this.title,
+    this.language = '',
+    this.codec = '',
+    this.channels,
+    this.isBitmap = false,
+  });
+
+  final String id;
+  final String title;
+  final String language;
+  final String codec;
+  final int? channels;
+  final bool isBitmap;
+
+  String get displayLabel {
+    final parts = <String>[
+      if (title.isNotEmpty) title,
+      if (language.isNotEmpty) language.toUpperCase(),
+      if (codec.isNotEmpty) codec.toUpperCase(),
+      if (channels != null && channels! > 0)
+        channels == 6
+            ? '5.1'
+            : channels == 8
+                ? '7.1'
+                : channels == 2
+                    ? '2.0'
+                    : '${channels}ch',
+    ];
+    return parts.isNotEmpty ? parts.join(' · ') : '轨道 #$id';
+  }
+}
+
+class EngineVideoInfo {
+  const EngineVideoInfo({
+    this.width = 0,
+    this.height = 0,
+    this.colorInfo = '',
+    this.decoderLabel = '',
+    this.pipelineLabel = '',
+    this.isSoftwareDecode = false,
+    this.dvP5AutoSw = false,
+  });
+
+  final int width;
+  final int height;
+  final String colorInfo;
+  final String decoderLabel;
+  final String pipelineLabel;
+  final bool isSoftwareDecode;
+  final bool dvP5AutoSw;
+}
+
+/// 统一三引擎播放抽象层（MDK / EXO / MPV 共用同一套 HUD、弹幕、AI 字幕与画中画逻辑）
+abstract class DongwenPlayerEngine {
+  EngineKind get kind;
+
+  /// Windows / Linux 使用 media_kit_hdr 原生渲染面时需将 Scaffold 置为透明
+  bool get requiresSeeThroughScaffold => false;
+
+  /// 为 true 时由引擎本身绘制图形字幕（PGS/VobSub），关闭 Flutter 文本字幕叠层防止重影
+  bool get engineDrawsSubtitles => false;
+
+  Stream<bool> get playingStream;
+  Stream<bool> get bufferingStream;
+  Stream<Duration> get positionStream;
+  Stream<Duration> get durationStream;
+  Stream<Duration> get bufferedStream;
+  Stream<List<EngineTrack>> get audioTracksStream;
+  Stream<List<EngineTrack>> get subtitleTracksStream;
+  Stream<String> get activeAudioIdStream;
+  Stream<String> get activeSubtitleIdStream;
+  Stream<List<String>> get subtitleLinesStream;
+  Stream<EngineVideoInfo> get videoInfoStream;
+  Stream<String> get fatalErrorStream;
+  Stream<String> get warningStream;
+  Stream<void> get completedStream;
+  Stream<void> get surfaceChangedStream;
+
+  Future<void> initialize({
+    required PlayerSettings settings,
+    required MediaSourceInfo? initialSource,
+    required String title,
+  });
+
+  Future<void> open({
+    required String url,
+    required Map<String, String> headers,
+    required MediaSourceInfo? source,
+    Duration? startAt,
+    bool play = true,
+  });
+
+  Future<void> play();
+  Future<void> pause();
+  Future<void> playOrPause();
+  Future<void> seek(Duration position);
+  Future<void> setRate(double rate);
+  Future<void> setVolume(double volume0To100);
+  Future<void> setFit(BoxFit fit);
+  Future<void> selectAudio(EngineTrack track);
+  Future<void> selectSubtitle(EngineTrack? track);
+  Future<void> loadExternalSubtitle({
+    required String uriOrPath,
+    required String title,
+    required String language,
+  });
+
+  Future<void> setToneMapping(String mode) async {}
+  Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {}
+
+  Future<void> onAppBackground({required bool inPip});
+  Future<void> onAppResume({
+    required Duration resumePosition,
+    required bool wasPlaying,
+  });
+
+  Widget buildVideoView({
+    required BoxFit fit,
+    required bool routeTransitionDone,
+  });
+
+  Future<void> dispose();
+
+  static DongwenPlayerEngine create(EngineKind kind) => switch (kind) {
+        EngineKind.mdk => MdkPlayerEngine(),
+        EngineKind.exo => ExoPlayerEngine(),
+        EngineKind.mpv => MpvPlayerEngine(),
+      };
+}
+
+bool _isBitmapSubtitleCodec(String codec) {
+  final c = codec.toLowerCase();
+  return c.contains('pgs') ||
+      c.contains('dvd') ||
+      c.contains('vob') ||
+      c.contains('dvb') ||
+      c.contains('xsub');
+}
+
+// =============================================================================
+// 1. MDK 播放引擎（fvp / libmdk）
+// =============================================================================
+class MdkPlayerEngine extends DongwenPlayerEngine {
+  @override
+  EngineKind get kind => EngineKind.mdk;
+
+  final _playingCtrl = StreamController<bool>.broadcast();
+  final _bufferingCtrl = StreamController<bool>.broadcast();
+  final _positionCtrl = StreamController<Duration>.broadcast();
+  final _durationCtrl = StreamController<Duration>.broadcast();
+  final _bufferedCtrl = StreamController<Duration>.broadcast();
+  final _audioTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _subtitleTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _activeAudioCtrl = StreamController<String>.broadcast();
+  final _activeSubCtrl = StreamController<String>.broadcast();
+  final _subtitleLinesCtrl = StreamController<List<String>>.broadcast();
+  final _videoInfoCtrl = StreamController<EngineVideoInfo>.broadcast();
+  final _fatalErrCtrl = StreamController<String>.broadcast();
+  final _warnCtrl = StreamController<String>.broadcast();
+  final _completedCtrl = StreamController<void>.broadcast();
+  final _surfaceCtrl = StreamController<void>.broadcast();
+
+  @override
+  Stream<bool> get playingStream => _playingCtrl.stream;
+  @override
+  Stream<bool> get bufferingStream => _bufferingCtrl.stream;
+  @override
+  Stream<Duration> get positionStream => _positionCtrl.stream;
+  @override
+  Stream<Duration> get durationStream => _durationCtrl.stream;
+  @override
+  Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get audioTracksStream => _audioTracksCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get subtitleTracksStream =>
+      _subtitleTracksCtrl.stream;
+  @override
+  Stream<String> get activeAudioIdStream => _activeAudioCtrl.stream;
+  @override
+  Stream<String> get activeSubtitleIdStream => _activeSubCtrl.stream;
+  @override
+  Stream<List<String>> get subtitleLinesStream => _subtitleLinesCtrl.stream;
+  @override
+  Stream<EngineVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
+  @override
+  Stream<String> get fatalErrorStream => _fatalErrCtrl.stream;
+  @override
+  Stream<String> get warningStream => _warnCtrl.stream;
+  @override
+  Stream<void> get completedStream => _completedCtrl.stream;
+  @override
+  Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
+
+  mdk.Player? _player;
+  final List<StreamSubscription<dynamic>> _subs = [];
+  Timer? _pollTimer;
+  bool _disposed = false;
+  bool _playing = false;
+  bool _suppressErrors = false;
+  bool _drawsSubtitles = false;
+  double _videoWidth = 1920;
+  double _videoHeight = 1080;
+  String _lastUrl = '';
+  Map<String, String> _lastHeaders = const {};
+  MediaSourceInfo? _lastSource;
+  String _decoderName = 'AMediaCodec';
+  double _subExpireSec = -1;
+  bool _hasActiveSubCue = false;
+
+  @override
+  bool get engineDrawsSubtitles => _drawsSubtitles;
+
+  List<String> _resolveVideoDecoders(PlayerSettings settings) {
+    if (!settings.hardwareDecode || settings.dolbyVisionMode == 'software') {
+      return const ['FFmpeg', 'dav1d'];
+    }
+    if (Platform.isAndroid) {
+      return const ['AMediaCodec', 'FFmpeg', 'dav1d'];
+    }
+    if (Platform.isWindows) {
+      return const ['MFT:d3d=11', 'D3D11', 'DXVA', 'CUDA', 'FFmpeg', 'dav1d'];
+    }
+    return const ['VAAPI', 'CUDA', 'VDPAU', 'FFmpeg', 'dav1d'];
+  }
+
+  @override
+  Future<void> initialize({
+    required PlayerSettings settings,
+    required MediaSourceInfo? initialSource,
+    required String title,
+  }) async {
+    final p = mdk.Player();
+    _player = p;
+
+    p.setProperty('video.decoder', 'shader_resource=0');
+    p.setProperty('avformat.strict', 'experimental');
+    p.setProperty('avformat.safe', '0');
+    p.setProperty('avformat.fflags', '+fastseek');
+    p.setProperty('avformat.extension_picky', '0');
+    p.setProperty('avformat.allowed_segment_extensions', 'ALL');
+    p.setProperty('avio.reconnect', '1');
+    p.setProperty('avio.reconnect_streamed', '1');
+    p.setProperty('avio.reconnect_delay_max', '3');
+    p.setProperty('avio.multiple_requests', '1');
+    p.setProperty(
+      'avio.protocol_whitelist',
+      'file,ftp,rtmp,http,https,tls,rtp,tcp,udp,crypto,httpproxy,data,concatf,concat,subfile',
+    );
+    // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
+    p.setProperty('subtitle', '0');
+    p.setBufferRange(min: 1000, max: 30000);
+
+    final decoders = _resolveVideoDecoders(settings);
+    p.videoDecoders = decoders;
+    _decoderName = decoders.first;
+
+    p.onSubtitleText((double start, double end, List<String> lines) {
+      if (_disposed || _drawsSubtitles) return;
+      final cleaned =
+          lines.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      _subExpireSec = end > start ? end : -1;
+      _hasActiveSubCue = cleaned.isNotEmpty;
+      if (!_subtitleLinesCtrl.isClosed) {
+        _subtitleLinesCtrl.add(cleaned);
+      }
+    });
+
+    _subs.add(
+      p.onStateChanged.listen((ev) {
+        if (_disposed) return;
+        _playing = ev.newValue == mdk.PlaybackState.playing;
+        _playingCtrl.add(_playing);
+        if (ev.newValue == mdk.PlaybackState.stopped &&
+            p.mediaStatus.test(mdk.MediaStatus.end)) {
+          _completedCtrl.add(null);
+        }
+      }),
+    );
+
+    _subs.add(
+      p.onMediaStatus.listen((ev) {
+        if (_disposed) return;
+        final st = ev.newValue;
+        final isBuf = st.test(mdk.MediaStatus.buffering) ||
+            st.test(mdk.MediaStatus.loading) ||
+            st.test(mdk.MediaStatus.stalled);
+        _bufferingCtrl.add(isBuf && !st.test(mdk.MediaStatus.buffered));
+
+        if (!ev.oldValue.test(mdk.MediaStatus.loaded) &&
+            st.test(mdk.MediaStatus.loaded)) {
+          _emitMediaInfo(p);
+        }
+        if (st.test(mdk.MediaStatus.invalid) && !_suppressErrors) {
+          _fatalErrCtrl.add('MDK 引擎无法加载当前媒体流，可点击切换 EXO 或 MPV 引擎重试');
+        }
+      }),
+    );
+
+    _subs.add(
+      p.onEvent.listen((ev) {
+        if (_disposed) return;
+        if (ev.category == 'decoder.video' && ev.detail.isNotEmpty) {
+          _decoderName = ev.detail;
+          _emitVideoInfo(p);
+        } else if (ev.category == 'reader.buffering') {
+          _bufferingCtrl.add(ev.error < 100);
+        }
+      }),
+    );
+
+    p.textureId.addListener(_onTextureChanged);
+
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      if (_disposed) return;
+      final posMs = p.position;
+      if (posMs >= 0) {
+        _positionCtrl.add(Duration(milliseconds: posMs));
+        final bufMs = p.buffered();
+        if (bufMs >= 0) {
+          _bufferedCtrl.add(Duration(milliseconds: posMs + bufMs));
+        }
+        // 自动清除已过期的文本字幕
+        if (_hasActiveSubCue &&
+            _subExpireSec > 0 &&
+            (posMs / 1000.0) > _subExpireSec + 0.25) {
+          _hasActiveSubCue = false;
+          _subtitleLinesCtrl.add(const []);
+        }
+      }
+    });
+
+    _emitVideoInfo(p);
+  }
+
+  void _onTextureChanged() {
+    if (!_disposed && !_surfaceCtrl.isClosed) {
+      _surfaceCtrl.add(null);
+    }
+  }
+
+  void _emitMediaInfo(mdk.Player p) {
+    try {
+      final info = p.mediaInfo;
+      if (info.duration > 0) {
+        _durationCtrl.add(Duration(milliseconds: info.duration));
+      }
+      final videos = info.video;
+      if (videos != null && videos.isNotEmpty) {
+        final v = videos.first.codec;
+        if (v.width > 0 && v.height > 0) {
+          _videoWidth = v.width.toDouble();
+          _videoHeight = (v.height / (v.par > 0 ? v.par : 1.0));
+        }
+      }
+
+      final audios = <EngineTrack>[];
+      final rawAudios = info.audio ?? const <mdk.AudioStreamInfo>[];
+      for (int i = 0; i < rawAudios.length; i++) {
+        final a = rawAudios[i];
+        audios.add(
+          EngineTrack(
+            id: '$i',
+            title: a.metadata['title'] ?? '',
+            language: a.metadata['language'] ?? '',
+            codec: a.codec.codec,
+            channels: a.codec.channels > 0 ? a.codec.channels : null,
+          ),
+        );
+      }
+      _audioTracksCtrl.add(audios);
+      if (audios.isNotEmpty) {
+        final activeIdx = p.activeAudioTracks.isNotEmpty
+            ? p.activeAudioTracks.first
+            : 0;
+        _activeAudioCtrl.add('$activeIdx');
+      }
+
+      final subs = <EngineTrack>[];
+      final rawSubs = info.subtitle ?? const <mdk.SubtitleStreamInfo>[];
+      for (int i = 0; i < rawSubs.length; i++) {
+        final s = rawSubs[i];
+        final codec = s.codec.codec;
+        subs.add(
+          EngineTrack(
+            id: '$i',
+            title: s.metadata['title'] ?? '',
+            language: s.metadata['language'] ?? '',
+            codec: codec,
+            isBitmap: _isBitmapSubtitleCodec(codec),
+          ),
+        );
+      }
+      _subtitleTracksCtrl.add(subs);
+      if (subs.isNotEmpty && p.activeSubtitleTracks.isNotEmpty) {
+        final activeIdx = p.activeSubtitleTracks.first;
+        _activeSubCtrl.add('$activeIdx');
+        if (activeIdx >= 0 && activeIdx < subs.length) {
+          _syncSubtitleDrawMode(subs[activeIdx].isBitmap);
+        }
+      }
+      _emitVideoInfo(p);
+    } catch (_) {}
+  }
+
+  void _syncSubtitleDrawMode(bool bitmap) {
+    final p = _player;
+    if (p == null || _disposed) return;
+    if (_drawsSubtitles != bitmap) {
+      _drawsSubtitles = bitmap;
+      p.setProperty('subtitle', bitmap ? '1' : '0');
+      if (bitmap) {
+        _subtitleLinesCtrl.add(const []);
+      }
+      _surfaceCtrl.add(null);
+    }
+  }
+
+  void _emitVideoInfo(mdk.Player p) {
+    String color = '';
+    try {
+      final v = p.mediaInfo.video;
+      if (v != null && v.isNotEmpty) {
+        final vc = v.first.codec;
+        final parts = <String>[
+          if (vc.doviProfile > 0) 'DV P${vc.doviProfile}',
+          if (vc.colorSpace != mdk.ColorSpace.unknown) vc.colorSpace.name,
+        ];
+        color = parts.join(' / ');
+      }
+    } catch (_) {}
+    final isSw = _decoderName.toLowerCase().contains('ffmpeg') ||
+        _decoderName.toLowerCase().contains('dav1d');
+    if (!_videoInfoCtrl.isClosed) {
+      _videoInfoCtrl.add(
+        EngineVideoInfo(
+          width: _videoWidth.round(),
+          height: _videoHeight.round(),
+          colorInfo: color,
+          decoderLabel: _decoderName,
+          pipelineLabel: 'MDK ($_decoderName)',
+          isSoftwareDecode: isSw,
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<void> open({
+    required String url,
+    required Map<String, String> headers,
+    required MediaSourceInfo? source,
+    Duration? startAt,
+    bool play = true,
+  }) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    _lastUrl = url;
+    _lastHeaders = headers;
+    _lastSource = source;
+    _hasActiveSubCue = false;
+    _subtitleLinesCtrl.add(const []);
+    _bufferingCtrl.add(true);
+
+    if (headers.isNotEmpty) {
+      final buf = StringBuffer();
+      headers.forEach((k, v) => buf.write('$k: $v\r\n'));
+      p.setProperty('avio.headers', buf.toString());
+    } else {
+      p.setProperty('avio.headers', '');
+    }
+
+    p.media = url;
+    final startMs = (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30);
+    final prepRes = await p.prepare(
+      position: startMs,
+      flags: const mdk.SeekFlag(
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.inCache,
+      ),
+    );
+    if (_disposed) return;
+    if (prepRes < 0) {
+      if (!_suppressErrors) {
+        _fatalErrCtrl.add('MDK 加载流失败（代码 $prepRes），可切换 EXO 或 MPV 引擎');
+      }
+      return;
+    }
+
+    _emitMediaInfo(p);
+    await p.updateTexture();
+    if (_disposed) return;
+    p.state = play ? mdk.PlaybackState.playing : mdk.PlaybackState.paused;
+    _playing = play;
+    _playingCtrl.add(play);
+    _bufferingCtrl.add(false);
+    _surfaceCtrl.add(null);
+  }
+
+  @override
+  Future<void> play() async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    p.state = mdk.PlaybackState.playing;
+  }
+
+  @override
+  Future<void> pause() async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    p.state = mdk.PlaybackState.paused;
+  }
+
+  @override
+  Future<void> playOrPause() async {
+    if (_playing) {
+      await pause();
+    } else {
+      await play();
+    }
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    _hasActiveSubCue = false;
+    _subtitleLinesCtrl.add(const []);
+    await p.seek(
+      position: position.inMilliseconds.clamp(0, 1 << 30),
+      flags: const mdk.SeekFlag(
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.inCache,
+      ),
+    );
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    p.playbackRate = rate.clamp(0.25, 4.0);
+  }
+
+  @override
+  Future<void> setVolume(double volume0To100) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    p.volume = (volume0To100 / 100.0).clamp(0.0, 2.0);
+  }
+
+  @override
+  Future<void> setFit(BoxFit fit) async {
+    _surfaceCtrl.add(null);
+  }
+
+  @override
+  Future<void> selectAudio(EngineTrack track) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    final idx = int.tryParse(track.id);
+    if (idx != null) {
+      p.activeAudioTracks = [idx];
+      _activeAudioCtrl.add(track.id);
+    }
+  }
+
+  @override
+  Future<void> selectSubtitle(EngineTrack? track) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    _hasActiveSubCue = false;
+    _subtitleLinesCtrl.add(const []);
+    if (track == null) {
+      p.activeSubtitleTracks = const [-1];
+      _syncSubtitleDrawMode(false);
+      _activeSubCtrl.add('no');
+      return;
+    }
+    final idx = int.tryParse(track.id);
+    if (idx != null) {
+      _syncSubtitleDrawMode(track.isBitmap);
+      p.activeSubtitleTracks = [idx];
+      _activeSubCtrl.add(track.id);
+    }
+  }
+
+  @override
+  Future<void> loadExternalSubtitle({
+    required String uriOrPath,
+    required String title,
+    required String language,
+  }) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    _hasActiveSubCue = false;
+    _subtitleLinesCtrl.add(const []);
+    _syncSubtitleDrawMode(false);
+    p.setMedia(uriOrPath, mdk.MediaType.subtitle);
+    // 清除内封字幕选中，让外挂字幕立即生效
+    p.activeSubtitleTracks = const [0];
+    _activeSubCtrl.add('ext:$uriOrPath');
+  }
+
+  @override
+  Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    final decoders = dvMode == 'software'
+        ? const ['FFmpeg', 'dav1d']
+        : Platform.isAndroid
+            ? const ['AMediaCodec', 'FFmpeg', 'dav1d']
+            : Platform.isWindows
+                ? const ['MFT:d3d=11', 'D3D11', 'DXVA', 'FFmpeg', 'dav1d']
+                : const ['VAAPI', 'CUDA', 'VDPAU', 'FFmpeg', 'dav1d'];
+    p.videoDecoders = decoders;
+    _decoderName = decoders.first;
+    _emitVideoInfo(p);
+  }
+
+  @override
+  Future<void> onAppBackground({required bool inPip}) async {
+    _suppressErrors = true;
+    if (!inPip) {
+      await pause();
+    }
+  }
+
+  @override
+  Future<void> onAppResume({
+    required Duration resumePosition,
+    required bool wasPlaying,
+  }) async {
+    final p = _player;
+    if (p == null || _disposed) return;
+    // 给系统 Surface 重建留 1.5s 静默期，绝不弹红框错误
+    Future<void>.delayed(const Duration(milliseconds: 1500), () {
+      _suppressErrors = false;
+    });
+    try {
+      if ((p.textureId.value ?? -1) < 0 && _lastUrl.isNotEmpty) {
+        await open(
+          url: _lastUrl,
+          headers: _lastHeaders,
+          source: _lastSource,
+          startAt: resumePosition,
+          play: wasPlaying,
+        );
+        return;
+      }
+      if (wasPlaying) {
+        await play();
+      }
+    } catch (_) {
+      if (_lastUrl.isNotEmpty) {
+        await open(
+          url: _lastUrl,
+          headers: _lastHeaders,
+          source: _lastSource,
+          startAt: resumePosition,
+          play: wasPlaying,
+        );
+      }
+    }
+  }
+
+  @override
+  Widget buildVideoView({
+    required BoxFit fit,
+    required bool routeTransitionDone,
+  }) {
+    final p = _player;
+    if (p == null) return const ColoredBox(color: Colors.black);
+    return ValueListenableBuilder<int?>(
+      valueListenable: p.textureId,
+      builder: (_, tid, __) {
+        if (tid == null || tid < 0) {
+          return const ColoredBox(color: Colors.black);
+        }
+        final w = _videoWidth > 0 ? _videoWidth : 1920.0;
+        final h = _videoHeight > 0 ? _videoHeight : 1080.0;
+        return ColoredBox(
+          color: Colors.black,
+          child: SizedBox.expand(
+            child: FittedBox(
+              fit: fit,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: w,
+                height: h,
+                child: Texture(textureId: tid),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _pollTimer?.cancel();
+    for (final s in _subs) {
+      await s.cancel();
+    }
+    _subs.clear();
+    final p = _player;
+    _player = null;
+    if (p != null) {
+      p.textureId.removeListener(_onTextureChanged);
+      p.onSubtitleText(null);
+      try {
+        await p.disposeAsync();
+      } catch (_) {}
+    }
+    for (final c in <StreamController<dynamic>>[
+      _playingCtrl,
+      _bufferingCtrl,
+      _positionCtrl,
+      _durationCtrl,
+      _bufferedCtrl,
+      _audioTracksCtrl,
+      _subtitleTracksCtrl,
+      _activeAudioCtrl,
+      _activeSubCtrl,
+      _subtitleLinesCtrl,
+      _videoInfoCtrl,
+      _fatalErrCtrl,
+      _warnCtrl,
+      _completedCtrl,
+      _surfaceCtrl,
+    ]) {
+      if (!c.isClosed) await c.close();
+    }
+  }
+}
+
+// =============================================================================
+// 2. EXO 播放引擎（Android 原生 Media3 ExoPlayer + Jellyfin FFmpeg + SurfaceView）
+// =============================================================================
+class ExoPlayerEngine extends DongwenPlayerEngine {
+  @override
+  EngineKind get kind => EngineKind.exo;
+
+  final _playingCtrl = StreamController<bool>.broadcast();
+  final _bufferingCtrl = StreamController<bool>.broadcast();
+  final _positionCtrl = StreamController<Duration>.broadcast();
+  final _durationCtrl = StreamController<Duration>.broadcast();
+  final _bufferedCtrl = StreamController<Duration>.broadcast();
+  final _audioTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _subtitleTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _activeAudioCtrl = StreamController<String>.broadcast();
+  final _activeSubCtrl = StreamController<String>.broadcast();
+  final _subtitleLinesCtrl = StreamController<List<String>>.broadcast();
+  final _videoInfoCtrl = StreamController<EngineVideoInfo>.broadcast();
+  final _fatalErrCtrl = StreamController<String>.broadcast();
+  final _warnCtrl = StreamController<String>.broadcast();
+  final _completedCtrl = StreamController<void>.broadcast();
+  final _surfaceCtrl = StreamController<void>.broadcast();
+
+  @override
+  Stream<bool> get playingStream => _playingCtrl.stream;
+  @override
+  Stream<bool> get bufferingStream => _bufferingCtrl.stream;
+  @override
+  Stream<Duration> get positionStream => _positionCtrl.stream;
+  @override
+  Stream<Duration> get durationStream => _durationCtrl.stream;
+  @override
+  Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get audioTracksStream => _audioTracksCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get subtitleTracksStream =>
+      _subtitleTracksCtrl.stream;
+  @override
+  Stream<String> get activeAudioIdStream => _activeAudioCtrl.stream;
+  @override
+  Stream<String> get activeSubtitleIdStream => _activeSubCtrl.stream;
+  @override
+  Stream<List<String>> get subtitleLinesStream => _subtitleLinesCtrl.stream;
+  @override
+  Stream<EngineVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
+  @override
+  Stream<String> get fatalErrorStream => _fatalErrCtrl.stream;
+  @override
+  Stream<String> get warningStream => _warnCtrl.stream;
+  @override
+  Stream<void> get completedStream => _completedCtrl.stream;
+  @override
+  Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
+
+  final Completer<int> _viewCreated = Completer<int>();
+  MethodChannel? _methodChannel;
+  StreamSubscription<dynamic>? _eventSub;
+  bool _disposed = false;
+  bool _playing = false;
+  bool _suppressErrors = false;
+  bool _hadBackgroundError = false;
+  int _videoWidth = 0;
+  int _videoHeight = 0;
+  String _videoCodec = '';
+  String _lastUrl = '';
+  Map<String, String> _lastHeaders = const {};
+  MediaSourceInfo? _lastSource;
+  final Map<String, ({int group, int track})> _audioMap = {};
+  final Map<String, ({int group, int track})> _subMap = {};
+
+  @override
+  Future<void> initialize({
+    required PlayerSettings settings,
+    required MediaSourceInfo? initialSource,
+    required String title,
+  }) async {
+    _videoInfoCtrl.add(
+      const EngineVideoInfo(
+        decoderLabel: 'MediaCodec + FFmpeg Audio',
+        pipelineLabel: 'EXO (Media3 SurfaceView)',
+        isSoftwareDecode: false,
+      ),
+    );
+  }
+
+  void _onPlatformViewCreated(int viewId) {
+    if (_disposed) return;
+    _methodChannel = MethodChannel('dongwen/exo_player_$viewId');
+    final evChannel = EventChannel('dongwen/exo_events_$viewId');
+    _eventSub = evChannel.receiveBroadcastStream().listen(
+      _handleEvent,
+      onError: (_) {},
+    );
+    if (!_viewCreated.isCompleted) {
+      _viewCreated.complete(viewId);
+    }
+  }
+
+  void _handleEvent(dynamic raw) {
+    if (_disposed || raw is! Map) return;
+    final m = Map<String, dynamic>.from(raw);
+    switch (m['type']) {
+      case 'progress':
+        final pos = (m['positionMs'] as num?)?.toInt() ?? 0;
+        final dur = (m['durationMs'] as num?)?.toInt() ?? 0;
+        final buf = (m['bufferedMs'] as num?)?.toInt() ?? 0;
+        _playing = m['playing'] == true;
+        _positionCtrl.add(Duration(milliseconds: pos));
+        if (dur > 0) _durationCtrl.add(Duration(milliseconds: dur));
+        _bufferedCtrl.add(Duration(milliseconds: buf));
+        _playingCtrl.add(_playing);
+        _bufferingCtrl.add(m['buffering'] == true);
+        break;
+
+      case 'state':
+        _playing = m['playing'] == true;
+        _playingCtrl.add(_playing);
+        _bufferingCtrl.add(m['buffering'] == true);
+        if (m['ended'] == true) _completedCtrl.add(null);
+        break;
+
+      case 'videoSize':
+        _videoWidth = (m['width'] as num?)?.toInt() ?? 0;
+        _videoHeight = (m['height'] as num?)?.toInt() ?? 0;
+        _emitVideoInfo();
+        break;
+
+      case 'tracks':
+        _videoCodec = (m['videoCodec'] ?? m['videoMime'] ?? '').toString();
+        _audioMap.clear();
+        _subMap.clear();
+
+        final audios = <EngineTrack>[];
+        for (final entry in (m['audio'] as List? ?? const [])) {
+          if (entry is! Map) continue;
+          final em = Map<String, dynamic>.from(entry);
+          final id = (em['id'] ?? '').toString();
+          _audioMap[id] = (
+            group: (em['groupIndex'] as num?)?.toInt() ?? -1,
+            track: (em['trackIndex'] as num?)?.toInt() ?? 0,
+          );
+          audios.add(
+            EngineTrack(
+              id: id,
+              title: (em['title'] ?? '').toString(),
+              language: (em['language'] ?? '').toString(),
+              codec: (em['codec'] ?? '').toString(),
+              channels: (em['channels'] as num?)?.toInt(),
+            ),
+          );
+        }
+        _audioTracksCtrl.add(audios);
+        _activeAudioCtrl.add((m['activeAudioId'] ?? '').toString());
+
+        final subs = <EngineTrack>[];
+        for (final entry in (m['subtitle'] as List? ?? const [])) {
+          if (entry is! Map) continue;
+          final em = Map<String, dynamic>.from(entry);
+          final id = (em['id'] ?? '').toString();
+          final codec = (em['codec'] ?? '').toString();
+          _subMap[id] = (
+            group: (em['groupIndex'] as num?)?.toInt() ?? -1,
+            track: (em['trackIndex'] as num?)?.toInt() ?? 0,
+          );
+          subs.add(
+            EngineTrack(
+              id: id,
+              title: (em['title'] ?? '').toString(),
+              language: (em['language'] ?? '').toString(),
+              codec: codec,
+              isBitmap: _isBitmapSubtitleCodec(codec),
+            ),
+          );
+        }
+        _subtitleTracksCtrl.add(subs);
+        _activeSubCtrl.add((m['activeSubtitleId'] ?? 'no').toString());
+        _emitVideoInfo();
+        break;
+
+      case 'subtitle':
+        final lines = ((m['lines'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        _subtitleLinesCtrl.add(lines);
+        break;
+
+      case 'error':
+        final msg = (m['message'] ?? 'ExoPlayer 播放异常').toString();
+        final code = (m['code'] ?? '').toString();
+        if (_suppressErrors) {
+          _hadBackgroundError = true;
+          return;
+        }
+        _fatalErrCtrl.add('$msg ($code)');
+        break;
+    }
+  }
+
+  void _emitVideoInfo() {
+    if (_videoInfoCtrl.isClosed) return;
+    _videoInfoCtrl.add(
+      EngineVideoInfo(
+        width: _videoWidth,
+        height: _videoHeight,
+        colorInfo: _videoCodec,
+        decoderLabel: 'MediaCodec 硬件直通',
+        pipelineLabel: 'EXO (Media3 SurfaceView)',
+        isSoftwareDecode: false,
+      ),
+    );
+  }
+
+  Future<MethodChannel?> _readyChannel() async {
+    if (_disposed) return null;
+    if (_methodChannel != null) return _methodChannel;
+    try {
+      await _viewCreated.future.timeout(const Duration(seconds: 6));
+      return _methodChannel;
+    } catch (_) {
+      return _methodChannel;
+    }
+  }
+
+  @override
+  Future<void> open({
+    required String url,
+    required Map<String, String> headers,
+    required MediaSourceInfo? source,
+    Duration? startAt,
+    bool play = true,
+  }) async {
+    _lastUrl = url;
+    _lastHeaders = headers;
+    _lastSource = source;
+    _hadBackgroundError = false;
+    _subtitleLinesCtrl.add(const []);
+    final ch = await _readyChannel();
+    if (ch == null || _disposed) return;
+    await ch.invokeMethod('open', {
+      'url': url,
+      'headers': headers,
+      'startMs': (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30),
+      'play': play,
+    });
+  }
+
+  @override
+  Future<void> play() async => (await _readyChannel())?.invokeMethod('play');
+
+  @override
+  Future<void> pause() async => (await _readyChannel())?.invokeMethod('pause');
+
+  @override
+  Future<void> playOrPause() async {
+    if (_playing) {
+      await pause();
+    } else {
+      await play();
+    }
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    await (await _readyChannel())?.invokeMethod('seek', {
+      'ms': position.inMilliseconds.clamp(0, 1 << 30),
+    });
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    await (await _readyChannel())?.invokeMethod('setRate', {'rate': rate});
+  }
+
+  @override
+  Future<void> setVolume(double volume0To100) async {
+    await (await _readyChannel())?.invokeMethod('setVolume', {
+      'volume': (volume0To100 / 100.0).clamp(0.0, 1.0),
+    });
+  }
+
+  @override
+  Future<void> setFit(BoxFit fit) async {
+    await (await _readyChannel())?.invokeMethod('setFit', {
+      'cover': fit == BoxFit.cover,
+    });
+  }
+
+  @override
+  Future<void> selectAudio(EngineTrack track) async {
+    final mapped = _audioMap[track.id];
+    if (mapped == null) return;
+    await (await _readyChannel())?.invokeMethod('selectAudioTrack', {
+      'groupIndex': mapped.group,
+      'trackIndex': mapped.track,
+    });
+  }
+
+  @override
+  Future<void> selectSubtitle(EngineTrack? track) async {
+    if (track == null) {
+      await (await _readyChannel())?.invokeMethod('selectSubtitleTrack', {
+        'groupIndex': -1,
+        'trackIndex': 0,
+      });
+      return;
+    }
+    final mapped = _subMap[track.id];
+    if (mapped == null) return;
+    await (await _readyChannel())?.invokeMethod('selectSubtitleTrack', {
+      'groupIndex': mapped.group,
+      'trackIndex': mapped.track,
+    });
+  }
+
+  @override
+  Future<void> loadExternalSubtitle({
+    required String uriOrPath,
+    required String title,
+    required String language,
+  }) async {
+    await (await _readyChannel())?.invokeMethod('loadExternalSubtitle', {
+      'url': uriOrPath,
+      'label': title,
+      'language': language,
+    });
+  }
+
+  @override
+  Future<void> onAppBackground({required bool inPip}) async {
+    _suppressErrors = true;
+    if (!inPip) {
+      await pause();
+    }
+  }
+
+  @override
+  Future<void> onAppResume({
+    required Duration resumePosition,
+    required bool wasPlaying,
+  }) async {
+    Future<void>.delayed(const Duration(milliseconds: 1500), () {
+      _suppressErrors = false;
+    });
+    if (_hadBackgroundError && _lastUrl.isNotEmpty) {
+      _hadBackgroundError = false;
+      await open(
+        url: _lastUrl,
+        headers: _lastHeaders,
+        source: _lastSource,
+        startAt: resumePosition,
+        play: wasPlaying,
+      );
+      return;
+    }
+    if (wasPlaying) {
+      await play();
+    }
+  }
+
+  @override
+  Widget buildVideoView({
+    required BoxFit fit,
+    required bool routeTransitionDone,
+  }) {
+    if (kIsWeb || !Platform.isAndroid) {
+      return const ColoredBox(color: Colors.black);
+    }
+    return AndroidView(
+      viewType: 'dongwen/exo_surface',
+      creationParamsCodec: const StandardMessageCodec(),
+      onPlatformViewCreated: _onPlatformViewCreated,
+    );
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    await _eventSub?.cancel();
+    _methodChannel = null;
+    for (final c in <StreamController<dynamic>>[
+      _playingCtrl,
+      _bufferingCtrl,
+      _positionCtrl,
+      _durationCtrl,
+      _bufferedCtrl,
+      _audioTracksCtrl,
+      _subtitleTracksCtrl,
+      _activeAudioCtrl,
+      _activeSubCtrl,
+      _subtitleLinesCtrl,
+      _videoInfoCtrl,
+      _fatalErrCtrl,
+      _warnCtrl,
+      _completedCtrl,
+      _surfaceCtrl,
+    ]) {
+      if (!c.isClosed) await c.close();
+    }
+  }
+}
+
+// =============================================================================
+// 3. MPV 播放引擎（libmpv 0.41 + libplacebo gpu-next + media_kit_hdr）
+// =============================================================================
+enum _MpvOutputMode { initializing, hdrSurface, texture }
+
+class MpvPlayerEngine extends DongwenPlayerEngine {
+  @override
+  EngineKind get kind => EngineKind.mpv;
+
+  final _playingCtrl = StreamController<bool>.broadcast();
+  final _bufferingCtrl = StreamController<bool>.broadcast();
+  final _positionCtrl = StreamController<Duration>.broadcast();
+  final _durationCtrl = StreamController<Duration>.broadcast();
+  final _bufferedCtrl = StreamController<Duration>.broadcast();
+  final _audioTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _subtitleTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _activeAudioCtrl = StreamController<String>.broadcast();
+  final _activeSubCtrl = StreamController<String>.broadcast();
+  final _subtitleLinesCtrl = StreamController<List<String>>.broadcast();
+  final _videoInfoCtrl = StreamController<EngineVideoInfo>.broadcast();
+  final _fatalErrCtrl = StreamController<String>.broadcast();
+  final _warnCtrl = StreamController<String>.broadcast();
+  final _completedCtrl = StreamController<void>.broadcast();
+  final _surfaceCtrl = StreamController<void>.broadcast();
+
+  @override
+  Stream<bool> get playingStream => _playingCtrl.stream;
+  @override
+  Stream<bool> get bufferingStream => _bufferingCtrl.stream;
+  @override
+  Stream<Duration> get positionStream => _positionCtrl.stream;
+  @override
+  Stream<Duration> get durationStream => _durationCtrl.stream;
+  @override
+  Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get audioTracksStream => _audioTracksCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get subtitleTracksStream =>
+      _subtitleTracksCtrl.stream;
+  @override
+  Stream<String> get activeAudioIdStream => _activeAudioCtrl.stream;
+  @override
+  Stream<String> get activeSubtitleIdStream => _activeSubCtrl.stream;
+  @override
+  Stream<List<String>> get subtitleLinesStream => _subtitleLinesCtrl.stream;
+  @override
+  Stream<EngineVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
+  @override
+  Stream<String> get fatalErrorStream => _fatalErrCtrl.stream;
+  @override
+  Stream<String> get warningStream => _warnCtrl.stream;
+  @override
+  Stream<void> get completedStream => _completedCtrl.stream;
+  @override
+  Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
+
+  late final Player _player;
+  HdrVideoController? _hdrController;
+  VideoController? _textureController;
+  _MpvOutputMode _outputMode = _MpvOutputMode.initializing;
+  bool _hdrAttached = false;
+  bool _fellBackToTexture = false;
+  bool _disposed = false;
+  bool _suppressErrors = false;
+  bool _mpvDrawsSubtitles = false;
+  int _openGen = 0;
+
+  late PlayerSettings _settings;
+  String _activeToneMapping = 'auto';
+  String _activeDvMode = 'auto';
+  String _voLabel = 'gpu-next';
+  String _hwdecRuntime = '';
+  bool _usingSoftwareDecode = false;
+  bool _androidDvP5AutoSw = false;
+  VideoParams _videoParams = const VideoParams();
+  Duration _lastPos = Duration.zero;
+  String? _lastUrl;
+  Map<String, String> _lastHeaders = const {};
+  MediaSourceInfo? _lastSource;
+  bool _hasStartedVideo = false;
+  final Map<String, AudioTrack> _audioTrackMap = {};
+  final Map<String, SubtitleTrack> _subTrackMap = {};
+  final List<StreamSubscription<dynamic>> _subs = [];
+
+  @override
+  bool get requiresSeeThroughScaffold =>
+      _outputMode == _MpvOutputMode.hdrSurface &&
+      _hdrAttached &&
+      !kIsWeb &&
+      (Platform.isWindows || Platform.isLinux);
+
+  @override
+  bool get engineDrawsSubtitles => _mpvDrawsSubtitles;
+
+  bool _shouldUseSoftwareDecodeFor(MediaSourceInfo? source) {
+    if (!_settings.hardwareDecode) return true;
+    if (_activeDvMode == 'software') return true;
+    if (_activeDvMode == 'hardware') return false;
+    if (!kIsWeb &&
+        Platform.isAndroid &&
+        source != null &&
+        source.isDolbyVisionProfile5) {
+      return true;
+    }
+    return false;
+  }
+
+  String _resolveHwdecString(MediaSourceInfo? source) {
+    if (_shouldUseSoftwareDecodeFor(source)) return 'no';
+    if (kIsWeb) return 'auto-safe';
+    if (Platform.isAndroid) return 'mediacodec-copy';
+    if (Platform.isWindows) return 'd3d11va';
+    if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox';
+    return 'auto-safe';
+  }
+
+  List<(String, String)> _buildHdrAttachOptions(MediaSourceInfo? source) {
+    final base = defaultHdrAttachOptions();
+    final wantHwdec = _resolveHwdecString(source);
+    final opts = <(String, String)>[];
+    bool replaced = false;
+    for (final entry in base) {
+      if (entry.$1 == 'hwdec') {
+        opts.add(('hwdec', wantHwdec));
+        replaced = true;
+      } else {
+        opts.add(entry);
+      }
+    }
+    if (!replaced && !kIsWeb && !Platform.isLinux) {
+      opts.add(('hwdec', wantHwdec));
+    }
+    opts.add(('tone-mapping', _activeToneMapping));
+    return opts;
+  }
+
+  Future<void> _applyFastMpvProperties({
+    required MediaSourceInfo? source,
+    required bool isAndroidGpuNext,
+  }) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    final maxBytes = _settings.bufferSizeMb * 1024 * 1024;
+    final backBytes =
+        (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
+    final hwdec = _resolveHwdecString(source);
+
+    final props = <String, String>{
+      'cache': 'yes',
+      'cache-on-disk': 'no',
+      'demuxer-max-bytes': '$maxBytes',
+      'demuxer-max-back-bytes': '$backBytes',
+      'demuxer-readahead-secs': '30',
+      'cache-pause-initial': 'no',
+      'cache-pause-wait': '1',
+      'hr-seek': 'no',
+      'hr-seek-framedrop': 'yes',
+      'network-timeout': '15',
+      'stream-buffer-size': '1048576',
+      'force-seekable': 'yes',
+      'vd-lavc-threads': '0',
+      'vd-lavc-fast': 'yes',
+      'stream-lavf-o':
+          'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,multiple_requests=1',
+      'demuxer-lavf-o':
+          'fflags=+fastseek,seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto,hls,applehttp,data]',
+      'hdr-compute-peak': 'auto',
+      'tone-mapping': _activeToneMapping,
+      'dither': 'fruit',
+      'hwdec': hwdec,
+      if (isAndroidGpuNext) ...{
+        'gpu-api': 'opengl',
+        'gpu-context': 'android',
+        'scale': 'bilinear',
+        'dscale': 'bilinear',
+      },
+    };
+    for (final e in props.entries) {
+      try {
+        await platform.setProperty(e.key, e.value);
+      } catch (_) {}
+    }
+    _usingSoftwareDecode = hwdec == 'no';
+    _androidDvP5AutoSw = !kIsWeb &&
+        Platform.isAndroid &&
+        _activeDvMode == 'auto' &&
+        _settings.hardwareDecode &&
+        (source?.isDolbyVisionProfile5 ?? false);
+    _hwdecRuntime = hwdec;
+    _emitVideoInfo();
+  }
+
+  void _emitVideoInfo() {
+    if (_videoInfoCtrl.isClosed) return;
+    final w = _videoParams.dw ?? _videoParams.w ?? 0;
+    final h = _videoParams.dh ?? _videoParams.h ?? 0;
+    final color = [
+      _videoParams.colormatrix ?? '',
+      _videoParams.gamma ?? '',
+    ].where((e) => e.isNotEmpty).join(' / ');
+    final dec = _usingSoftwareDecode
+        ? (_androidDvP5AutoSw ? '多线程软解 (杜比 P5 防偏色)' : '软解')
+        : '硬解 ($_hwdecRuntime)';
+    _videoInfoCtrl.add(
+      EngineVideoInfo(
+        width: w,
+        height: h,
+        colorInfo: color,
+        decoderLabel: dec,
+        pipelineLabel: 'MPV · $_voLabel',
+        isSoftwareDecode: _usingSoftwareDecode,
+        dvP5AutoSw: _androidDvP5AutoSw,
+      ),
+    );
+  }
+
+  @override
+  Future<void> initialize({
+    required PlayerSettings settings,
+    required MediaSourceInfo? initialSource,
+    required String title,
+  }) async {
+    _settings = settings;
+    _activeToneMapping = settings.toneMapping;
+    _activeDvMode = settings.dolbyVisionMode;
+    _lastSource = initialSource;
+
+    _player = Player(
+      configuration: PlayerConfiguration(
+        bufferSize: settings.bufferSizeMb * 1024 * 1024,
+        title: title,
+        libass: false,
+      ),
+    );
+
+    _subs.addAll([
+      _player.stream.playing.listen((v) {
+        if (!_disposed) _playingCtrl.add(v);
+      }),
+      _player.stream.buffering.listen((v) {
+        if (!_disposed) _bufferingCtrl.add(v);
+      }),
+      _player.stream.position.listen((d) {
+        if (!_disposed) {
+          _lastPos = d;
+          if (d > Duration.zero) _hasStartedVideo = true;
+          _positionCtrl.add(d);
+        }
+      }),
+      _player.stream.duration.listen((d) {
+        if (!_disposed) _durationCtrl.add(d);
+      }),
+      _player.stream.buffer.listen((d) {
+        if (!_disposed) _bufferedCtrl.add(d);
+      }),
+      _player.stream.completed.listen((done) {
+        if (!_disposed && done) _completedCtrl.add(null);
+      }),
+      _player.stream.tracks.listen((t) {
+        if (_disposed) return;
+        _audioTrackMap.clear();
+        final audios = <EngineTrack>[];
+        for (final a in t.audio) {
+          if (a.id == 'auto' || a.id == 'no') continue;
+          _audioTrackMap[a.id] = a;
+          audios.add(
+            EngineTrack(
+              id: a.id,
+              title: a.title ?? '',
+              language: a.language ?? '',
+              codec: a.codec ?? '',
+              channels: a.channelscount,
+            ),
+          );
+        }
+        _audioTracksCtrl.add(audios);
+
+        _subTrackMap.clear();
+        final subs = <EngineTrack>[];
+        for (final s in t.subtitle) {
+          if (s.id == 'auto' || s.id == 'no') continue;
+          _subTrackMap[s.id] = s;
+          final codec = s.codec ?? '';
+          subs.add(
+            EngineTrack(
+              id: s.id,
+              title: s.title ?? '',
+              language: s.language ?? '',
+              codec: codec,
+              isBitmap: _isBitmapSubtitleCodec(codec),
+            ),
+          );
+        }
+        _subtitleTracksCtrl.add(subs);
+      }),
+      _player.stream.track.listen((t) {
+        if (_disposed) return;
+        _activeAudioCtrl.add(t.audio.id);
+        _activeSubCtrl.add(t.subtitle.id);
+        unawaited(_syncSubtitleRendererMode(t.subtitle));
+      }),
+      _player.stream.subtitle.listen((lines) {
+        if (!_disposed) _subtitleLinesCtrl.add(lines);
+      }),
+      _player.stream.videoParams.listen((vp) {
+        if (_disposed) return;
+        if ((vp.dw ?? 0) > 0) _hasStartedVideo = true;
+        _videoParams = vp;
+        _emitVideoInfo();
+      }),
+      _player.stream.error.listen((err) {
+        if (_disposed || err.isEmpty || _suppressErrors) return;
+        final lower = err.toLowerCase();
+        // 忽略非致命探测日志
+        if (lower.contains('avoption') ||
+            lower.contains('subtitle') ||
+            lower.contains('property')) {
+          return;
+        }
+        // 非致命解码器/音频轨道告警（例如某条音轨缺失解码器，但画面仍可播放）降级为顶部轻提示，不再弹红框锁死界面！
+        final isNonFatalTrackErr =
+            lower.contains('failed to initialize a decoder for codec') ||
+                lower.contains('could not open/initialize audio') ||
+                lower.contains('audio device') ||
+                lower.contains('vo/gpu');
+        if (isNonFatalTrackErr || _hasStartedVideo) {
+          _warnCtrl.add(err);
+          return;
+        }
+        _fatalErrCtrl.add(err);
+      }),
+    ]);
+
+    if (!kIsWeb && Platform.isAndroid) {
+      final hwdec = _resolveHwdecString(initialSource);
+      _textureController = VideoController(
+        _player,
+        configuration: VideoControllerConfiguration(
+          vo: 'gpu-next',
+          hwdec: hwdec,
+          enableHardwareAcceleration: hwdec != 'no',
+        ),
+      );
+      _voLabel = 'gpu-next (GLES)';
+      _outputMode = _MpvOutputMode.texture;
+      _surfaceCtrl.add(null);
+      await _textureController!.platform.future;
+      await _applyFastMpvProperties(
+        source: initialSource,
+        isAndroidGpuNext: true,
+      );
+    } else {
+      final elig = await hdrSurfaceEligibility();
+      if (_disposed) return;
+      if (elig.eligible) {
+        final hdr = HdrVideoController(
+          _player,
+          attachOptions: _buildHdrAttachOptions(initialSource),
+        );
+        _hdrController = hdr;
+        _voLabel = Platform.isWindows
+            ? 'gpu-next (D3D11)'
+            : (Platform.isMacOS || Platform.isIOS)
+                ? 'gpu-next (Metal)'
+                : 'gpu-next (Wayland)';
+        _outputMode = _MpvOutputMode.hdrSurface;
+        _surfaceCtrl.add(null);
+
+        await _applyFastMpvProperties(
+          source: initialSource,
+          isAndroidGpuNext: false,
+        );
+        final res = await hdr.attach();
+        if (_disposed) return;
+        if (res == HdrAttachResult.attached) {
+          _hdrAttached = true;
+          _surfaceCtrl.add(null);
+          unawaited(
+            hdr.lost.then((_) {
+              if (!_disposed && _hdrController == hdr) {
+                unawaited(_fallbackFromHdrToTexture());
+              }
+            }),
+          );
+        } else {
+          await hdr.detach();
+          _hdrController = null;
+          await _initTextureFallback(initialSource);
+        }
+      } else {
+        await _initTextureFallback(initialSource);
+      }
+    }
+  }
+
+  Future<void> _initTextureFallback(MediaSourceInfo? source) async {
+    final hwdec = _resolveHwdecString(source);
+    _textureController = VideoController(
+      _player,
+      configuration: VideoControllerConfiguration(
+        hwdec: hwdec,
+        enableHardwareAcceleration: hwdec != 'no',
+      ),
+    );
+    _voLabel = 'libmpv';
+    _outputMode = _MpvOutputMode.texture;
+    _surfaceCtrl.add(null);
+    await _textureController!.platform.future;
+    await _applyFastMpvProperties(source: source, isAndroidGpuNext: false);
+  }
+
+  Future<void> _fallbackFromHdrToTexture() async {
+    if (_fellBackToTexture || _disposed) return;
+    _fellBackToTexture = true;
+    final resumePos = _lastPos;
+    final hdr = _hdrController;
+    _hdrController = null;
+    _hdrAttached = false;
+    _surfaceCtrl.add(null);
+    try {
+      await hdr?.detach();
+    } catch (_) {}
+    if (_disposed) return;
+
+    await _initTextureFallback(_lastSource);
+    final url = _lastUrl;
+    if (url != null && url.isNotEmpty && !_disposed) {
+      await _player.open(
+        Media(
+          url,
+          httpHeaders: _lastHeaders,
+          start: resumePos.inSeconds > 2 ? resumePos : null,
+        ),
+        play: true,
+      );
+    }
+  }
+
+  Future<void> _verifyHdrOutputAfterOpen(int gen) async {
+    final hdr = _hdrController;
+    if (hdr == null) return;
+    bool hasVideo(Tracks t) =>
+        t.video.any((v) => v.id != 'auto' && v.id != 'no');
+    if (!hasVideo(_player.state.tracks)) {
+      try {
+        await _player.stream.tracks
+            .firstWhere(hasVideo)
+            .timeout(const Duration(seconds: 12));
+      } on TimeoutException {
+        // pass to awaitVideoOutput
+      }
+    }
+    if (_disposed || gen != _openGen || _hdrController != hdr) return;
+    final start = await hdr.awaitVideoOutput();
+    if (_disposed || gen != _openGen || _hdrController != hdr) return;
+    if (start != HdrOutputStart.started) {
+      await _fallbackFromHdrToTexture();
+    }
+  }
+
+  Future<void> _syncSubtitleRendererMode(SubtitleTrack track) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    final isBitmap = _isBitmapSubtitleCodec(track.codec ?? '');
+    if (isBitmap != _mpvDrawsSubtitles) {
+      _mpvDrawsSubtitles = isBitmap;
+      try {
+        await platform.setProperty('sub-visibility', isBitmap ? 'yes' : 'no');
+      } catch (_) {}
+      _surfaceCtrl.add(null);
+    }
+  }
+
+  @override
+  Future<void> open({
+    required String url,
+    required Map<String, String> headers,
+    required MediaSourceInfo? source,
+    Duration? startAt,
+    bool play = true,
+  }) async {
+    if (_disposed) return;
+    final gen = ++_openGen;
+    _lastUrl = url;
+    _lastHeaders = headers;
+    _lastSource = source;
+    _hasStartedVideo = false;
+    await _applyFastMpvProperties(
+      source: source,
+      isAndroidGpuNext: !kIsWeb && Platform.isAndroid,
+    );
+    if (_disposed || gen != _openGen) return;
+    await _player.open(
+      Media(url, httpHeaders: headers, start: startAt),
+      play: play,
+    );
+    if (_hdrController != null) {
+      unawaited(_verifyHdrOutputAfterOpen(gen));
+    }
+  }
+
+  @override
+  Future<void> play() => _player.play();
+
+  @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> playOrPause() => _player.playOrPause();
+
+  @override
+  Future<void> seek(Duration position) => _player.seek(position);
+
+  @override
+  Future<void> setRate(double rate) => _player.setRate(rate);
+
+  @override
+  Future<void> setVolume(double volume0To100) =>
+      _player.setVolume(volume0To100.clamp(0.0, 100.0));
+
+  @override
+  Future<void> setFit(BoxFit fit) async {
+    _hdrController?.setFit(
+      fit == BoxFit.cover ? HdrVideoFit.cover : HdrVideoFit.contain,
+    );
+  }
+
+  @override
+  Future<void> selectAudio(EngineTrack track) async {
+    final t = _audioTrackMap[track.id];
+    if (t != null) await _player.setAudioTrack(t);
+  }
+
+  @override
+  Future<void> selectSubtitle(EngineTrack? track) async {
+    if (track == null) {
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+      return;
+    }
+    final t = _subTrackMap[track.id];
+    if (t != null) await _player.setSubtitleTrack(t);
+  }
+
+  @override
+  Future<void> loadExternalSubtitle({
+    required String uriOrPath,
+    required String title,
+    required String language,
+  }) async {
+    await _player.setSubtitleTrack(
+      SubtitleTrack.uri(uriOrPath, title: title, language: language),
+    );
+  }
+
+  @override
+  Future<void> setToneMapping(String mode) async {
+    _activeToneMapping = mode;
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty('tone-mapping', mode);
+      } catch (_) {}
+    }
+    if (_hdrController != null) {
+      unawaited(_hdrController!.setOption('tone-mapping', mode));
+    }
+  }
+
+  @override
+  Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
+    _activeDvMode = dvMode;
+    final hwdec = _resolveHwdecString(source);
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty('hwdec', hwdec);
+      } catch (_) {}
+    }
+    if (_hdrController != null) {
+      unawaited(_hdrController!.setOption('hwdec', hwdec));
+    }
+    _usingSoftwareDecode = hwdec == 'no';
+    _androidDvP5AutoSw = !kIsWeb &&
+        Platform.isAndroid &&
+        dvMode == 'auto' &&
+        _settings.hardwareDecode &&
+        (source?.isDolbyVisionProfile5 ?? false);
+    _hwdecRuntime = hwdec;
+    _emitVideoInfo();
+  }
+
+  @override
+  Future<void> onAppBackground({required bool inPip}) async {
+    _suppressErrors = true;
+    if (!inPip) {
+      await _player.pause();
+    }
+  }
+
+  @override
+  Future<void> onAppResume({
+    required Duration resumePosition,
+    required bool wasPlaying,
+  }) async {
+    // 后台切回前台时，Android OpenGL Surface 重建可能触发瞬态 mpv 报错；屏蔽 1.5s 并平滑恢复
+    Future<void>.delayed(const Duration(milliseconds: 1500), () {
+      _suppressErrors = false;
+    });
+    if (_disposed) return;
+    if (!kIsWeb && Platform.isAndroid && _lastUrl != null) {
+      // 若底层 mpv 状态因后台销毁而归零，静默重开到原进度，彻底消除“划到后台再返回报播放错误”
+      if (_player.state.duration == Duration.zero &&
+          resumePosition > Duration.zero) {
+        await open(
+          url: _lastUrl!,
+          headers: _lastHeaders,
+          source: _lastSource,
+          startAt: resumePosition,
+          play: wasPlaying,
+        );
+        return;
+      }
+    }
+    if (wasPlaying) {
+      await _player.play();
+    }
+  }
+
+  @override
+  Widget buildVideoView({
+    required BoxFit fit,
+    required bool routeTransitionDone,
+  }) {
+    switch (_outputMode) {
+      case _MpvOutputMode.hdrSurface when _hdrController != null:
+        return HdrVideo(
+          controller: _hdrController!,
+          fit: fit == BoxFit.cover ? HdrVideoFit.cover : HdrVideoFit.contain,
+        );
+      case _MpvOutputMode.texture when _textureController != null:
+        return Video(
+          controller: _textureController!,
+          fit: fit,
+          controls: NoVideoControls,
+          subtitleViewConfiguration: const SubtitleViewConfiguration(
+            visible: false,
+          ),
+        );
+      default:
+        return const ColoredBox(color: Colors.black);
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _openGen++;
+    for (final s in _subs) {
+      await s.cancel();
+    }
+    _subs.clear();
+    final hdr = _hdrController;
+    _hdrController = null;
+    _textureController = null;
+    try {
+      await hdr?.detach();
+    } catch (_) {}
+    try {
+      await _player.dispose();
+    } catch (_) {}
+    for (final c in <StreamController<dynamic>>[
+      _playingCtrl,
+      _bufferingCtrl,
+      _positionCtrl,
+      _durationCtrl,
+      _bufferedCtrl,
+      _audioTracksCtrl,
+      _subtitleTracksCtrl,
+      _activeAudioCtrl,
+      _activeSubCtrl,
+      _subtitleLinesCtrl,
+      _videoInfoCtrl,
+      _fatalErrCtrl,
+      _warnCtrl,
+      _completedCtrl,
+      _surfaceCtrl,
+    ]) {
+      if (!c.isClosed) await c.close();
+    }
+  }
+}

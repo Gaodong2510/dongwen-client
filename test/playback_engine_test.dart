@@ -2,8 +2,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dongwen/models/media_models.dart';
+import 'package:dongwen/services/danmaku_service.dart';
 import 'package:dongwen/services/storage_service.dart';
 import 'package:dongwen/services/stream_proxy.dart';
+import 'package:dongwen/services/subtitle_helper.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -115,8 +117,135 @@ void main() {
     });
   });
 
+  group('SubtitleHelper Simplified Chinese preference & AI track detection', () {
+    test('prefers Simplified Chinese over Traditional and English, never auto-picks AI track', () {
+      const candidates = [
+        SubtitleCandidate(
+          id: 'emb:0',
+          title: 'English',
+          language: 'eng',
+          codec: 'subrip',
+          isExternal: false,
+        ),
+        SubtitleCandidate(
+          id: 'emb:1',
+          title: '繁體中文',
+          language: 'zh-TW',
+          codec: 'ass',
+          isExternal: false,
+        ),
+        SubtitleCandidate(
+          id: 'emb:2',
+          title: '简体中英双语',
+          language: 'zh-CN',
+          codec: 'ass',
+          isExternal: false,
+        ),
+        SubtitleCandidate(
+          id: 'ext:9000',
+          title: 'AI 双语翻译 (简体)',
+          language: 'chi',
+          codec: 'vtt',
+          isExternal: true,
+          deliveryUrl: 'https://example.com/sub.vtt',
+          isAiTranslation: true,
+        ),
+      ];
+
+      final pickedChs = SubtitleHelper.pickPreferredSubtitle(candidates, pref: 'chs');
+      expect(pickedChs?.id, 'emb:2');
+
+      final pickedCht = SubtitleHelper.pickPreferredSubtitle(candidates, pref: 'cht');
+      expect(pickedCht?.id, 'emb:1');
+
+      final pickedOff = SubtitleHelper.pickPreferredSubtitle(candidates, pref: 'off');
+      expect(pickedOff, isNull);
+    });
+
+    test('never auto-selects AI translation track even when it is the only Chinese track', () {
+      const candidates = [
+        SubtitleCandidate(
+          id: 'emb:0',
+          title: 'English',
+          language: 'eng',
+          codec: 'subrip',
+          isExternal: false,
+        ),
+        SubtitleCandidate(
+          id: 'ext:9002',
+          title: 'AI 双语翻译 (点击生成)',
+          language: 'zh-CN',
+          codec: 'vtt',
+          isExternal: true,
+          deliveryUrl: 'https://example.com/ai.vtt',
+          isAiTranslation: true,
+        ),
+      ];
+      expect(SubtitleHelper.pickPreferredSubtitle(candidates, pref: 'chs'), isNull);
+    });
+
+    test('locates server AI translation track by Index >= 9000', () {
+      const src = MediaSourceInfo(
+        id: 'ms1',
+        name: 'Foreign.Movie.mkv',
+        container: 'mkv',
+        streamUrl: 'https://cdn.dongwen.cc/m.mkv',
+        subtitleTracks: [
+          MediaTrack(index: 2, type: 'subtitle', title: 'English', language: 'eng', codec: 'srt'),
+          MediaTrack(
+            index: 9002,
+            type: 'subtitle',
+            title: 'AI 双语翻译 (点击生成)',
+            language: 'chi',
+            codec: 'vtt',
+            isExternal: true,
+            deliveryUrl: 'https://cdn.dongwen.cc/emby/Videos/1/ms1/Subtitles/9002/0/Stream.vtt',
+          ),
+        ],
+      );
+      final ai = SubtitleHelper.findServerAiTrack(src);
+      expect(ai, isNotNull);
+      expect(ai!.index, 9002);
+    });
+  });
+
+  group('DanmakuService payload parsing', () {
+    test('parses Dongwen compact array format sorted by time', () {
+      final list = DanmakuService.parsePayload({
+        'comments': [
+          [12.5, 5, 0xFF0000, '顶部红字'],
+          [3.2, 1, 0xFFFFFF, '前方高能'],
+          [8.0, 4, 0x00FF00, '底部字幕'],
+        ],
+      });
+      expect(list.length, 3);
+      expect(list[0].timeSec, 3.2);
+      expect(list[0].mode, 1);
+      expect(list[0].text, '前方高能');
+      expect(list[1].timeSec, 8.0);
+      expect(list[1].mode, 4);
+      expect(list[2].timeSec, 12.5);
+      expect(list[2].mode, 5);
+    });
+
+    test('parses DanDanPlay v2 {p, m} object format', () {
+      final list = DanmakuService.parsePayload({
+        'comments': [
+          {'p': '45.8,1,16777215,123', 'm': '名场面打卡'},
+          {'p': '10.0,5,16711680,456', 'm': '开头核能'},
+        ],
+      });
+      expect(list.length, 2);
+      expect(list[0].timeSec, 10.0);
+      expect(list[0].mode, 5);
+      expect(list[0].text, '开头核能');
+      expect(list[1].timeSec, 45.8);
+      expect(list[1].text, '名场面打卡');
+    });
+  });
+
   group('PlayerSettings serialization', () {
-    test('loads legacy v1.2.0 settings with safe defaults', () {
+    test('loads legacy v1.2.0 settings with safe v2.0.0 defaults', () {
       final s = PlayerSettings.fromJson({
         'hardwareDecode': true,
         'bufferSizeMb': 128,
@@ -131,9 +260,13 @@ void main() {
       expect(s.toneMapping, 'auto');
       expect(s.fastStartProxy, isTrue);
       expect(s.showPlaybackStats, isFalse);
+      expect(s.playerEngine, 'auto');
+      expect(s.subtitlePref, 'chs');
+      expect(s.danmakuEnabled, isTrue);
+      expect(s.autoPipOnBackground, isTrue);
     });
 
-    test('round-trips new v1.3.0 fields', () {
+    test('round-trips all v2.0.0 fields', () {
       const s = PlayerSettings(
         hardwareDecode: true,
         bufferSizeMb: 64,
@@ -143,18 +276,35 @@ void main() {
         toneMapping: 'bt.2446a',
         fastStartProxy: false,
         showPlaybackStats: true,
+        playerEngine: 'exo',
+        subtitlePref: 'cht',
+        danmakuEnabled: false,
+        danmakuOpacity: 0.72,
+        danmakuFontSize: 22.0,
+        danmakuArea: 0.75,
+        danmakuSpeed: 1.2,
+        danmakuCustomApi: 'https://danmu.example.com',
+        autoPipOnBackground: false,
       );
       final back = PlayerSettings.fromJson(s.toJson());
       expect(back.dolbyVisionMode, 'software');
       expect(back.toneMapping, 'bt.2446a');
       expect(back.fastStartProxy, isFalse);
       expect(back.showPlaybackStats, isTrue);
+      expect(back.playerEngine, 'exo');
+      expect(back.subtitlePref, 'cht');
+      expect(back.danmakuEnabled, isFalse);
+      expect(back.danmakuOpacity, 0.72);
+      expect(back.danmakuFontSize, 22.0);
+      expect(back.danmakuArea, 0.75);
+      expect(back.danmakuSpeed, 1.2);
+      expect(back.danmakuCustomApi, 'https://danmu.example.com');
+      expect(back.autoPipOnBackground, isFalse);
     });
   });
 
   group('StreamProxy parallel prewarm & Range serving', () {
     test('serves Head, Tail (Cues), continuation, and mid-file Range accurately', () async {
-      // 7 MB deterministic synthetic media file
       const fileSize = 7 * 1024 * 1024;
       final content = Uint8List(fileSize);
       for (int i = 0; i < fileSize; i++) {
@@ -210,17 +360,14 @@ void main() {
           return b.toBytes();
         }
 
-        // 1. Head read
         final head = await getRange(0, 16383);
         expect(head, equals(Uint8List.sublistView(content, 0, 16384)));
 
-        // 2. Tail Cues read (last 64KB) -> should hit prewarmed Tail RAM cache
         const tailOff = fileSize - 65536;
         final tail1 = await getRange(tailOff, fileSize - 1);
         expect(tail1, equals(Uint8List.sublistView(content, tailOff, fileSize)));
         final hitsAfterTail1 = upstreamHits;
 
-        // 3. Second Tail read -> zero extra upstream hits
         final tail2 = await getRange(tailOff + 100, tailOff + 2099);
         expect(
           tail2,
@@ -228,7 +375,6 @@ void main() {
         );
         expect(upstreamHits, equals(hitsAfterTail1));
 
-        // 4. Read spanning past 3MB Head boundary into upstream continuation
         const spanStart = 3 * 1024 * 1024 - 4096;
         const spanEnd = 3 * 1024 * 1024 + 8191;
         final span = await getRange(spanStart, spanEnd);
@@ -237,13 +383,11 @@ void main() {
           equals(Uint8List.sublistView(content, spanStart, spanEnd + 1)),
         );
 
-        // 5. Mid-file seek passthrough
         const midStart = 4 * 1024 * 1024;
         const midEnd = midStart + 32767;
         final mid = await getRange(midStart, midEnd);
         expect(mid, equals(Uint8List.sublistView(content, midStart, midEnd + 1)));
 
-        // 6. Session close -> 410 Gone
         StreamProxy.instance.closeSession(handle.id);
         final goneReq = await client.getUrl(Uri.parse(handle.localUrl));
         final goneResp = await goneReq.close();

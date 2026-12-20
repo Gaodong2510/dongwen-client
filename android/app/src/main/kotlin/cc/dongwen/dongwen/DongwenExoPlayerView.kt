@@ -1,0 +1,479 @@
+package cc.dongwen.dongwen
+
+import android.content.Context
+import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
+
+class DongwenExoPlayerViewFactory(
+    private val messenger: BinaryMessenger
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        return DongwenExoPlayerView(context, messenger, viewId)
+    }
+}
+
+/**
+ * Android 原生 Media3 ExoPlayer 渲染视图：
+ * - SurfaceView 硬件直通：支持杜比视界（Profile 5/7/8.1）与 HDR10 原生高亮输出
+ * - 集成 org.jellyfin.media3:media3-ffmpeg-decoder：完整软解 DTS / DTS-HD / TrueHD / AC3 / EAC3 / FLAC
+ * - 文本字幕通过 onCues 回调至 Flutter 统一高清晰渲染，避免系统字体差异
+ */
+@OptIn(UnstableApi::class)
+class DongwenExoPlayerView(
+    private val context: Context,
+    messenger: BinaryMessenger,
+    viewId: Int
+) : PlatformView, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+
+    private val rootContainer: FrameLayout = FrameLayout(context).apply {
+        setBackgroundColor(Color.BLACK)
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+
+    private val aspectFrame: AspectRatioFrameLayout = AspectRatioFrameLayout(context).apply {
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
+        )
+    }
+
+    private val surfaceView: SurfaceView = SurfaceView(context).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+
+    private val methodChannel = MethodChannel(messenger, "dongwen/exo_player_$viewId")
+    private val eventChannel = EventChannel(messenger, "dongwen/exo_events_$viewId")
+    private var eventSink: EventChannel.EventSink? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var httpFactory: DefaultHttpDataSource.Factory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(20_000)
+        .setUserAgent("Dongwen/2.0.0 Media3")
+
+    private var lastUrl: String? = null
+    private var lastHeaders: Map<String, String> = emptyMap()
+    private val externalSubs = mutableListOf<MediaItem.SubtitleConfiguration>()
+    private var disposed = false
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (disposed) return
+            emitProgressSnapshot()
+            mainHandler.postDelayed(this, 400L)
+        }
+    }
+
+    init {
+        aspectFrame.addView(surfaceView)
+        rootContainer.addView(aspectFrame)
+        methodChannel.setMethodCallHandler(this)
+        eventChannel.setStreamHandler(this)
+        initExoPlayer()
+        mainHandler.postDelayed(pollRunnable, 400L)
+    }
+
+    private fun initExoPlayer() {
+        val renderersFactory = DefaultRenderersFactory(context)
+            // EXTENSION_RENDERER_MODE_ON: 优先硬件视频解码，音频遇到 DTS/TrueHD/AC3/EAC3 自动走 Jellyfin FFmpeg 软解
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                60_000, // maxBufferMs
+                1_000,  // bufferForPlaybackMs (极速起播)
+                2_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dataSourceFactory)
+
+        val exo = ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .build()
+
+        exo.setVideoSurfaceView(surfaceView)
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                emit(
+                    mapOf(
+                        "type" to "state",
+                        "buffering" to (playbackState == Player.STATE_BUFFERING),
+                        "ended" to (playbackState == Player.STATE_ENDED),
+                        "playing" to exo.isPlaying
+                    )
+                )
+                emitProgressSnapshot()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                emit(
+                    mapOf(
+                        "type" to "state",
+                        "playing" to isPlaying,
+                        "buffering" to (exo.playbackState == Player.STATE_BUFFERING)
+                    )
+                )
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width * videoSize.pixelWidthHeightRatio) /
+                        videoSize.height.toFloat()
+                    aspectFrame.setAspectRatio(ratio)
+                    emit(
+                        mapOf(
+                            "type" to "videoSize",
+                            "width" to videoSize.width,
+                            "height" to videoSize.height
+                        )
+                    )
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                emitTracks(tracks)
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                val lines = cueGroup.cues
+                    .mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                emit(
+                    mapOf(
+                        "type" to "subtitle",
+                        "lines" to lines
+                    )
+                )
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                emit(
+                    mapOf(
+                        "type" to "error",
+                        "code" to error.errorCodeName,
+                        "message" to (error.localizedMessage ?: error.message ?: "ExoPlayer 播放异常")
+                    )
+                )
+            }
+        })
+        player = exo
+    }
+
+    override fun getView(): View = rootContainer
+
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+        eventSink = events
+        player?.currentTracks?.let { emitTracks(it) }
+    }
+
+    override fun onCancel(arguments: Any?) {
+        eventSink = null
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        val exo = player
+        if (exo == null || disposed) {
+            result.error("DISPOSED", "ExoPlayer already disposed", null)
+            return
+        }
+        when (call.method) {
+            "open" -> {
+                val url = call.argument<String>("url") ?: ""
+                @Suppress("UNCHECKED_CAST")
+                val headers = (call.argument<Map<String, String>>("headers") ?: emptyMap())
+                val startMs = (call.argument<Number>("startMs")?.toLong() ?: 0L).coerceAtLeast(0L)
+                val play = call.argument<Boolean>("play") ?: true
+
+                lastUrl = url
+                lastHeaders = headers
+                externalSubs.clear()
+                httpFactory.setDefaultRequestProperties(headers)
+
+                val item = buildMediaItem(url)
+                exo.setMediaItem(item, startMs)
+                exo.prepare()
+                exo.playWhenReady = play
+                result.success(true)
+            }
+            "play" -> {
+                exo.play()
+                result.success(true)
+            }
+            "pause" -> {
+                exo.pause()
+                result.success(true)
+            }
+            "seek" -> {
+                val ms = (call.argument<Number>("ms")?.toLong() ?: 0L).coerceAtLeast(0L)
+                exo.seekTo(ms)
+                result.success(true)
+            }
+            "setRate" -> {
+                val rate = (call.argument<Number>("rate")?.toFloat() ?: 1.0f).coerceIn(0.25f, 4.0f)
+                exo.playbackParameters = PlaybackParameters(rate)
+                result.success(true)
+            }
+            "setVolume" -> {
+                val vol = (call.argument<Number>("volume")?.toFloat() ?: 1.0f).coerceIn(0f, 1f)
+                exo.volume = vol
+                result.success(true)
+            }
+            "setFit" -> {
+                val cover = call.argument<Boolean>("cover") ?: false
+                aspectFrame.resizeMode = if (cover) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                result.success(true)
+            }
+            "selectAudioTrack" -> {
+                val groupIdx = call.argument<Int>("groupIndex") ?: -1
+                val trackIdx = call.argument<Int>("trackIndex") ?: 0
+                selectTrack(exo, C.TRACK_TYPE_AUDIO, groupIdx, trackIdx)
+                result.success(true)
+            }
+            "selectSubtitleTrack" -> {
+                val groupIdx = call.argument<Int>("groupIndex") ?: -1
+                val trackIdx = call.argument<Int>("trackIndex") ?: 0
+                if (groupIdx < 0) {
+                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                    emit(mapOf("type" to "subtitle", "lines" to emptyList<String>()))
+                } else {
+                    selectTrack(exo, C.TRACK_TYPE_TEXT, groupIdx, trackIdx)
+                }
+                result.success(true)
+            }
+            "loadExternalSubtitle" -> {
+                val subUrl = call.argument<String>("url") ?: ""
+                val label = call.argument<String>("label") ?: "外挂字幕"
+                val lang = call.argument<String>("language") ?: "zh"
+                val curUrl = lastUrl
+                if (subUrl.isNotEmpty() && !curUrl.isNullOrEmpty()) {
+                    val mime = guessSubtitleMime(subUrl)
+                    val parsedUri = if (subUrl.startsWith("/")) {
+                        Uri.fromFile(java.io.File(subUrl))
+                    } else {
+                        Uri.parse(subUrl)
+                    }
+                    val cfg = MediaItem.SubtitleConfiguration.Builder(parsedUri)
+                        .setMimeType(mime)
+                        .setLanguage(lang.ifEmpty { "zh" })
+                        .setLabel(label)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                    externalSubs.clear()
+                    externalSubs.add(cfg)
+                    val pos = exo.currentPosition.coerceAtLeast(0L)
+                    val wasPlaying = exo.playWhenReady
+                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setPreferredTextLanguage(lang.ifEmpty { "zh" })
+                        .build()
+                    exo.setMediaItem(buildMediaItem(curUrl), pos)
+                    exo.prepare()
+                    exo.playWhenReady = wasPlaying
+                }
+                result.success(true)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun buildMediaItem(url: String): MediaItem {
+        val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        if (externalSubs.isNotEmpty()) {
+            builder.setSubtitleConfigurations(externalSubs.toList())
+        }
+        return builder.build()
+    }
+
+    private fun guessSubtitleMime(url: String): String {
+        val lower = url.lowercase().substringBefore('?')
+        return when {
+            lower.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            lower.endsWith(".ass") || lower.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
+
+    private fun selectTrack(exo: ExoPlayer, trackType: Int, groupIdx: Int, trackIdx: Int) {
+        val groups = exo.currentTracks.groups
+        if (groupIdx < 0 || groupIdx >= groups.size) return
+        val g = groups[groupIdx]
+        if (g.type != trackType) return
+        val params = exo.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(trackType, false)
+            .clearOverridesOfType(trackType)
+            .addOverride(TrackSelectionOverride(g.mediaTrackGroup, trackIdx))
+            .build()
+        exo.trackSelectionParameters = params
+    }
+
+    private fun emitTracks(tracks: Tracks) {
+        val audios = mutableListOf<Map<String, Any?>>()
+        val subs = mutableListOf<Map<String, Any?>>()
+        var videoMime = ""
+        var videoCodec = ""
+        var activeAudioId = ""
+        var activeSubId = "no"
+
+        for (gi in 0 until tracks.groups.size) {
+            val g = tracks.groups[gi]
+            for (ti in 0 until g.length) {
+                val fmt = g.getTrackFormat(ti)
+                val selected = g.isTrackSelected(ti)
+                when (g.type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        if (selected || videoMime.isEmpty()) {
+                            videoMime = fmt.sampleMimeType ?: ""
+                            videoCodec = fmt.codecs ?: ""
+                        }
+                    }
+                    C.TRACK_TYPE_AUDIO -> {
+                        val id = "$gi:$ti"
+                        if (selected) activeAudioId = id
+                        audios.add(
+                            mapOf(
+                                "id" to id,
+                                "groupIndex" to gi,
+                                "trackIndex" to ti,
+                                "title" to (fmt.label ?: ""),
+                                "language" to (fmt.language ?: ""),
+                                "codec" to (fmt.sampleMimeType?.substringAfter('/') ?: ""),
+                                "channels" to fmt.channelCount,
+                                "selected" to selected
+                            )
+                        )
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        val id = "$gi:$ti"
+                        if (selected) activeSubId = id
+                        subs.add(
+                            mapOf(
+                                "id" to id,
+                                "groupIndex" to gi,
+                                "trackIndex" to ti,
+                                "title" to (fmt.label ?: ""),
+                                "language" to (fmt.language ?: ""),
+                                "codec" to (fmt.sampleMimeType?.substringAfter('/') ?: ""),
+                                "selected" to selected
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        emit(
+            mapOf(
+                "type" to "tracks",
+                "audio" to audios,
+                "subtitle" to subs,
+                "activeAudioId" to activeAudioId,
+                "activeSubtitleId" to activeSubId,
+                "videoMime" to videoMime,
+                "videoCodec" to videoCodec
+            )
+        )
+    }
+
+    private fun emitProgressSnapshot() {
+        val exo = player ?: return
+        val dur = exo.duration
+        val pos = exo.currentPosition.coerceAtLeast(0L)
+        val buf = exo.bufferedPosition.coerceAtLeast(0L)
+        emit(
+            mapOf(
+                "type" to "progress",
+                "positionMs" to pos,
+                "durationMs" to if (dur == C.TIME_UNSET || dur < 0) 0L else dur,
+                "bufferedMs" to buf,
+                "playing" to exo.isPlaying,
+                "buffering" to (exo.playbackState == Player.STATE_BUFFERING)
+            )
+        )
+    }
+
+    private fun emit(payload: Map<String, Any?>) {
+        if (disposed) return
+        mainHandler.post {
+            try {
+                eventSink?.success(payload)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    override fun dispose() {
+        if (disposed) return
+        disposed = true
+        mainHandler.removeCallbacks(pollRunnable)
+        methodChannel.setMethodCallHandler(null)
+        eventChannel.setStreamHandler(null)
+        eventSink = null
+        try {
+            player?.clearVideoSurfaceView(surfaceView)
+            player?.release()
+        } catch (_: Throwable) {
+        }
+        player = null
+    }
+}

@@ -39,10 +39,10 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --release --split-per-abi
-      - name: Verify Android APK bundles libmpv 0.41 + libplacebo (gpu-next)
+      - name: Verify Android APK bundles MDK + EXO FFmpeg + full libmpv 0.41 (DTS/TrueHD/libplacebo)
         run: |
           python3 - <<'PY'
-          import zipfile, sys
+          import zipfile
           for apk, abi in [
               ("build/app/outputs/flutter-apk/app-arm64-v8a-release.apk", "arm64-v8a"),
               ("build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk", "armeabi-v7a"),
@@ -50,15 +50,29 @@ jobs:
           ]:
               with zipfile.ZipFile(apk) as z:
                   names = set(z.namelist())
-                  helper = f"lib/{abi}/libmediakitandroidhelper.so"
-                  mpv = f"lib/{abi}/libmpv.so"
-                  assert helper in names, f"Missing {helper} in {apk}"
-                  assert mpv in names, f"Missing {mpv} in {apk}"
-                  data = z.read(mpv)
-                  assert b"pl_renderer" in data, f"libplacebo missing in {apk}"
-                  assert b"gpu-next" in data, f"gpu-next missing in {apk}"
-                  assert b"mpv v0.41" in data, f"Expected mpv v0.41 in {apk}"
-                  print(f"OK {apk}: libmpv={len(data)/1024/1024:.2f}MB + libplacebo + gpu-next + helper")
+                  prefix = f"lib/{abi}/"
+                  libs = sorted(n[len(prefix):] for n in names if n.startswith(prefix))
+                  print(f"[{abi}] native libs: {libs}")
+                  for req in (
+                      "libmediakitandroidhelper.so",
+                      "libmpv.so",
+                      "libavcodec.so",
+                      "libmdk.so",
+                  ):
+                      assert (prefix + req) in names, f"Missing {req} in {apk}"
+                  mpv = z.read(prefix + "libmpv.so")
+                  assert b"pl_renderer" in mpv, f"libplacebo missing in {apk}"
+                  assert b"gpu-next" in mpv, f"gpu-next missing in {apk}"
+                  assert b"mpv v0.41" in mpv, f"Expected mpv v0.41 in {apk}"
+                  avc = z.read(prefix + "libavcodec.so")
+                  assert b"dca" in avc, f"DTS (dca) decoder missing in {apk} libavcodec.so"
+                  assert b"truehd" in avc, f"TrueHD decoder missing in {apk} libavcodec.so"
+                  mdk = z.read(prefix + "libmdk.so")
+                  print(
+                      f"OK {apk}: libmdk={len(mdk)/1024/1024:.2f}MB "
+                      f"libmpv={len(mpv)/1024/1024:.2f}MB "
+                      f"libavcodec={len(avc)/1024/1024:.2f}MB (+DTS/TrueHD/libplacebo)"
+                  )
           PY
       - run: |
           mkdir -p dist-android
@@ -83,15 +97,17 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
-      - name: Verify Windows libmpv-2.dll has libplacebo (gpu-next)
+      - name: Verify Windows bundles libmpv-2.dll (libplacebo/gpu-next) and mdk.dll
         shell: pwsh
         run: |
-          $bytes = [System.IO.File]::ReadAllBytes("build/windows/x64/runner/Release/libmpv-2.dll")
+          $releaseDir = "build/windows/x64/runner/Release"
+          $bytes = [System.IO.File]::ReadAllBytes("$releaseDir/libmpv-2.dll")
           $text = [System.Text.Encoding]::Latin1.GetString($bytes)
           if (-not $text.Contains("gpu-next")) { throw "gpu-next missing in Windows libmpv-2.dll" }
           if (-not $text.Contains("target-colorspace-hint")) { throw "target-colorspace-hint (libplacebo) missing in Windows libmpv-2.dll" }
           if (-not $text.Contains("libplacebo")) { throw "libplacebo missing in Windows libmpv-2.dll" }
-          Write-Host "OK Windows libmpv-2.dll ($([Math]::Round($bytes.Length/1MB,2)) MB) + libplacebo + gpu-next + target-colorspace-hint"
+          if (-not (Test-Path "$releaseDir/mdk.dll")) { throw "mdk.dll missing in Windows Release bundle" }
+          Write-Host "OK Windows bundle: libmpv-2.dll ($([Math]::Round($bytes.Length/1MB,2)) MB) + mdk.dll"
       - shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dongwen-windows-x64.zip
       - uses: actions/upload-artifact@v4
@@ -122,6 +138,7 @@ jobs:
           path: Dongwen-linux-x64.tar.gz
 
   build-macos:
+    if: github.event_name == 'workflow_dispatch'
     needs: analyze-and-test
     runs-on: macos-latest
     steps:
@@ -143,6 +160,7 @@ jobs:
           path: Dongwen-macos.zip
 
   build-ios-unsigned:
+    if: github.event_name == 'workflow_dispatch'
     needs: analyze-and-test
     runs-on: macos-latest
     steps:
@@ -169,8 +187,6 @@ jobs:
       - build-android
       - build-windows
       - build-linux
-      - build-macos
-      - build-ios-unsigned
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
