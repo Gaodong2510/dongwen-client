@@ -27,6 +27,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import io.flutter.plugin.common.BinaryMessenger
@@ -92,7 +93,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.0 Media3")
+        .setUserAgent("Dongwen Player/2.2.1 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
@@ -118,17 +119,19 @@ class DongwenExoPlayerView(
 
     private fun initExoPlayer() {
         val renderersFactory = DefaultRenderersFactory(context)
-            // EXTENSION_RENDERER_MODE_ON: 优先硬件视频解码，音频遇到 DTS/TrueHD/AC3/EAC3 自动走 Jellyfin FFmpeg 软解
+            // EXTENSION_RENDERER_MODE_ON: 优先硬件视频解码 + 异步 MediaCodec 队列保证 60/120Hz 顺滑帧率
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                60_000, // maxBufferMs
-                1_000,  // bufferForPlaybackMs (极速起播)
-                2_000   // bufferForPlaybackAfterRebufferMs
+                25_000, // minBufferMs（更充裕的稳态防抖缓冲）
+                90_000, // maxBufferMs
+                1_500,  // bufferForPlaybackMs（兼顾极速起播与首秒丝滑不掉帧）
+                2_500   // bufferForPlaybackAfterRebufferMs
             )
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -141,6 +144,8 @@ class DongwenExoPlayerView(
             .setLoadControl(loadControl)
             .build()
 
+        // 中间续播与拖拽直接吸附最近关键帧，避免解码大量中间帧导致黑屏久等
+        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         exo.setVideoSurfaceView(surfaceView)
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {

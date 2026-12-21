@@ -1,18 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
-/// 影院级多连接并发分片预取代理（127.0.0.1）：
+/// 影院级后台 Isolate 多连接并发分片预取代理（127.0.0.1）：
 ///
-/// 对标 Infuse / VidHub / 卡皮巴拉的高速拉流架构，解决跨国高 RTT 线路单连接限速瓶颈：
-/// 1. 尾部索引 0ms 预热：开播瞬间并发拉取 Tail（尾 512KB，覆盖 MKV Cues / MP4 moov）
-///    与头部首批 6 路并发 2MB 分片，消除跨国反复握手。
-/// 2. 6 路并发 Range 滑动窗口（每片 2MB，向前最多预取 32MB 内存缓冲）：
-///    同时拉满 6 条 TCP 拥塞窗口，跨国线路吞吐量提升 4x–10x（轻松跑满 10–40 MB/s+）；
-///    每片采用零等待渐进流式缓冲（首包即吐给播放器），读过 4MB 后自动淘汰释放内存，
-///    用户暂停时预满 32MB 即自动停拉，零流量浪费。
-/// 3. 拖拽秒切：进度条跳转时立即中止远端旧分片拉取，6 路并发瞬时切到目标位置。
+/// 1. 独立后台 Isolate 运行：将 6 路并发 HTTPS TLS 解密、分片内存拷贝与本地回环服务器
+///    完全隔离出 Flutter UI 主线程，彻底消除 120Hz 画面与三引擎的 GC 抖动卡顿。
+/// 2. 多连接安全保护窗口：记录每一个活跃读连接所在分片，绝不互相淘汰/取消正在读的分片，
+///    且仅由最新主播放连接驱动预取滑动窗口，根治「从中间续播时头探测连接与跳转连接互杀分片
+///    导致一直缓冲黑屏」的顽疾。
+/// 3. 智能续播预热：从中间续播时并发预热文件头（chunk 0）+ 尾索引（512KB Cues/moov）
+///    + 续播估算字节附近分片，实现秒开与秒切。
 class StreamProxy {
   StreamProxy._();
 
@@ -25,115 +25,256 @@ class StreamProxy {
   static const int _tailCacheBytes = 512 * 1024; // 512 KB 尾部索引
   static const int _minParallelFileBytes = 4 * 1024 * 1024; // 4 MB 以上启用分片加速
 
-  HttpServer? _server;
+  SendPort? _workerSendPort;
   Future<int>? _starting;
-  HttpClient? _client;
+  int? _port;
+  int _rpcSeq = 0;
+  final Map<int, Completer<dynamic>> _pendingRpcs = {};
 
-  final Map<String, _ProxySession> _sessions = {};
-  int _seq = 0;
-
-  /// 当前活跃拉流的平滑聚合下行网速（bytes/sec）
   double _currentBytesPerSec = 0;
-  int _windowBytes = 0;
-  DateTime _windowStart = DateTime.now();
+  DateTime _lastSpeedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   double get currentBytesPerSec {
-    final elapsedMs = DateTime.now().difference(_windowStart).inMilliseconds;
-    if (elapsedMs > 3500 && _windowBytes == 0) {
+    if (DateTime.now().difference(_lastSpeedAt).inMilliseconds > 3500) {
       return 0;
     }
     return _currentBytesPerSec;
   }
 
-  void _recordBytes(int count) {
-    if (count <= 0) return;
-    _windowBytes += count;
-    final now = DateTime.now();
-    final elapsedMs = now.difference(_windowStart).inMilliseconds;
-    if (elapsedMs >= 450) {
-      final instant = (_windowBytes * 1000.0) / elapsedMs;
-      _currentBytesPerSec = _currentBytesPerSec <= 0
-          ? instant
-          : (_currentBytesPerSec * 0.4 + instant * 0.6);
-      _windowBytes = 0;
-      _windowStart = now;
-    }
-  }
-
-  HttpClient _ensureClient() {
-    return _client ??= HttpClient()
-      ..idleTimeout = const Duration(seconds: 45)
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..maxConnectionsPerHost = 12
-      ..autoUncompress = false;
-  }
-
   Future<int> ensureStarted() {
-    if (_server != null) return Future.value(_server!.port);
-    return _starting ??= _startInternal();
+    if (_port != null && _workerSendPort != null) {
+      return Future.value(_port!);
+    }
+    return _starting ??= _startIsolate();
   }
 
-  Future<int> _startInternal() async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.autoCompress = false;
-    _server = server;
-    server.listen(
-      _handleRequest,
-      onError: (_) {},
-      cancelOnError: false,
+  Future<int> _startIsolate() async {
+    final ready = Completer<({int port, SendPort sendPort})>();
+    final rp = ReceivePort();
+
+    rp.listen((dynamic msg) {
+      if (msg is! Map) return;
+      final type = msg['type'];
+      if (type == 'ready') {
+        final sp = msg['sendPort'] as SendPort;
+        final port = msg['port'] as int;
+        _workerSendPort = sp;
+        _port = port;
+        if (!ready.isCompleted) {
+          ready.complete((port: port, sendPort: sp));
+        }
+      } else if (type == 'speed') {
+        _currentBytesPerSec = (msg['bps'] as num?)?.toDouble() ?? 0;
+        _lastSpeedAt = DateTime.now();
+      } else if (type == 'rpc_ok') {
+        final id = msg['rpcId'] as int;
+        _pendingRpcs.remove(id)?.complete(msg['data']);
+      } else if (type == 'rpc_err') {
+        final id = msg['rpcId'] as int;
+        _pendingRpcs.remove(id)?.completeError(msg['error'] ?? 'proxy error');
+      }
+    });
+
+    await Isolate.spawn<SendPort>(
+      _proxyIsolateMain,
+      rp.sendPort,
+      debugName: 'DongwenStreamProxy',
     );
-    return server.port;
+    final res = await ready.future;
+    return res.port;
   }
 
-  /// 注册播放会话并立即启动 Tail + 头部 6 路并发分片预热
+  Future<dynamic> _rpc(String cmd, Map<String, dynamic> args) async {
+    await ensureStarted();
+    final sp = _workerSendPort;
+    if (sp == null) throw StateError('StreamProxy worker unavailable');
+    final id = ++_rpcSeq;
+    final comp = Completer<dynamic>();
+    _pendingRpcs[id] = comp;
+    sp.send({'cmd': cmd, 'rpcId': id, ...args});
+    return comp.future;
+  }
+
+  /// 注册播放会话并立即启动 Tail + 头部（及续播估算位置）多路并发预热
   Future<ProxySessionHandle> openSession({
     required String upstreamUrl,
     required Map<String, String> headers,
     String container = 'mkv',
     int? knownSizeBytes,
+    int? estimatedStartByte,
   }) async {
-    final port = await ensureStarted();
     final uri = Uri.tryParse(upstreamUrl);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       return ProxySessionHandle(id: '', localUrl: upstreamUrl);
     }
 
-    while (_sessions.length >= 2) {
-      final oldestKey = _sessions.keys.first;
-      _sessions.remove(oldestKey)?.dispose();
-    }
-
-    final id = 's${++_seq}_${Random().nextInt(999999)}';
-    final safeExt = container
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]'), '')
-        .trim();
-    final ext = safeExt.isEmpty ? 'mkv' : safeExt;
-
-    final session = _ProxySession(
-      id: id,
-      upstreamUri: uri,
-      headers: Map<String, String>.from(headers),
-      knownSize: knownSizeBytes,
-      client: _ensureClient(),
-      onBytes: _recordBytes,
-    );
-    _sessions[id] = session;
-    session.startPrewarm();
-
-    _windowBytes = 0;
     _currentBytesPerSec = 0;
-    _windowStart = DateTime.now();
+    final raw = await _rpc('open', {
+      'upstreamUrl': upstreamUrl,
+      'headers': Map<String, String>.from(headers),
+      'container': container,
+      'knownSizeBytes': knownSizeBytes,
+      'estimatedStartByte': estimatedStartByte,
+    }) as Map;
 
     return ProxySessionHandle(
-      id: id,
-      localUrl: 'http://127.0.0.1:$port/s/$id/stream.$ext',
+      id: (raw['id'] ?? '').toString(),
+      localUrl: (raw['localUrl'] ?? upstreamUrl).toString(),
     );
   }
 
   void closeSession(String sessionId) {
     if (sessionId.isEmpty) return;
-    _sessions.remove(sessionId)?.dispose();
+    _workerSendPort?.send({'cmd': 'close', 'id': sessionId});
+  }
+}
+
+class ProxySessionHandle {
+  const ProxySessionHandle({
+    required this.id,
+    required this.localUrl,
+  });
+
+  final String id;
+  final String localUrl;
+}
+
+// =============================================================================
+// 独立后台 Isolate 实现（零 UI 线程占用）
+// =============================================================================
+
+Future<void> _proxyIsolateMain(SendPort mainSendPort) async {
+  final worker = _ProxyWorker(mainSendPort);
+  await worker.start();
+}
+
+class _ProxyWorker {
+  _ProxyWorker(this.mainSendPort);
+
+  final SendPort mainSendPort;
+  final ReceivePort _cmdPort = ReceivePort();
+  late final HttpServer _server;
+  late final HttpClient _client;
+  final Map<String, _ProxySession> _sessions = {};
+  int _seq = 0;
+
+  double _currentBps = 0;
+  int _windowBytes = 0;
+  DateTime _windowStart = DateTime.now();
+  Timer? _speedTimer;
+
+  Future<void> start() async {
+    _client = HttpClient()
+      ..idleTimeout = const Duration(seconds: 45)
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..maxConnectionsPerHost = 14
+      ..autoUncompress = false;
+
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server.autoCompress = false;
+    _server.listen(
+      _handleRequest,
+      onError: (_) {},
+      cancelOnError: false,
+    );
+
+    _speedTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      final now = DateTime.now();
+      final elapsedMs = now.difference(_windowStart).inMilliseconds;
+      if (elapsedMs >= 400) {
+        if (_windowBytes > 0) {
+          final instant = (_windowBytes * 1000.0) / elapsedMs;
+          _currentBps = _currentBps <= 0
+              ? instant
+              : (_currentBps * 0.4 + instant * 0.6);
+          _windowBytes = 0;
+          _windowStart = now;
+          mainSendPort.send({'type': 'speed', 'bps': _currentBps});
+        } else if (elapsedMs > 2500 && _currentBps > 0) {
+          _currentBps = 0;
+          mainSendPort.send({'type': 'speed', 'bps': 0.0});
+        }
+      }
+    });
+
+    _cmdPort.listen(_onCommand);
+    mainSendPort.send({
+      'type': 'ready',
+      'port': _server.port,
+      'sendPort': _cmdPort.sendPort,
+    });
+  }
+
+  void _recordBytes(int count) {
+    if (count > 0) _windowBytes += count;
+  }
+
+  void _onCommand(dynamic raw) {
+    if (raw is! Map) return;
+    final cmd = raw['cmd'];
+    final rpcId = raw['rpcId'] as int?;
+    try {
+      if (cmd == 'open') {
+        final upstreamUrl = (raw['upstreamUrl'] ?? '').toString();
+        final uri = Uri.parse(upstreamUrl);
+        final headers = Map<String, String>.from(
+          (raw['headers'] as Map?) ?? const {},
+        );
+        final container = (raw['container'] ?? 'mkv').toString();
+        final knownSize = raw['knownSizeBytes'] as int?;
+        final estimatedStartByte = raw['estimatedStartByte'] as int?;
+
+        while (_sessions.length >= 2) {
+          final oldestKey = _sessions.keys.first;
+          _sessions.remove(oldestKey)?.dispose();
+        }
+
+        final id = 's${++_seq}_${Random().nextInt(999999)}';
+        final safeExt = container
+            .toLowerCase()
+            .replaceAll(RegExp(r'[^a-z0-9]'), '')
+            .trim();
+        final ext = safeExt.isEmpty ? 'mkv' : safeExt;
+
+        final session = _ProxySession(
+          id: id,
+          upstreamUri: uri,
+          headers: headers,
+          knownSize: knownSize,
+          estimatedStartByte: estimatedStartByte,
+          client: _client,
+          onBytes: _recordBytes,
+        );
+        _sessions[id] = session;
+        session.startPrewarm();
+
+        _windowBytes = 0;
+        _currentBps = 0;
+        _windowStart = DateTime.now();
+
+        if (rpcId != null) {
+          mainSendPort.send({
+            'type': 'rpc_ok',
+            'rpcId': rpcId,
+            'data': {
+              'id': id,
+              'localUrl': 'http://127.0.0.1:${_server.port}/s/$id/stream.$ext',
+            },
+          });
+        }
+      } else if (cmd == 'close') {
+        final id = (raw['id'] ?? '').toString();
+        _sessions.remove(id)?.dispose();
+      }
+    } catch (e) {
+      if (rpcId != null) {
+        mainSendPort.send({
+          'type': 'rpc_err',
+          'rpcId': rpcId,
+          'error': e.toString(),
+        });
+      }
+    }
   }
 
   Future<void> _handleRequest(HttpRequest req) async {
@@ -157,16 +298,14 @@ class StreamProxy {
       } catch (_) {}
     }
   }
-}
 
-class ProxySessionHandle {
-  const ProxySessionHandle({
-    required this.id,
-    required this.localUrl,
-  });
-
-  final String id;
-  final String localUrl;
+  void dispose() {
+    _speedTimer?.cancel();
+    for (final s in _sessions.values) {
+      s.dispose();
+    }
+    _sessions.clear();
+  }
 }
 
 /// 单块 2MB 渐进缓冲：支持边下载边读，首个 TCP 包到达即零等待喂给播放器
@@ -194,7 +333,6 @@ class _ChunkSlot {
   bool get isDone => _done;
   bool get isCancelled => _cancelled;
   Object? get error => _error;
-  bool get isCompleteOk => _done && _error == null && _length >= expectedLength;
 
   void add(List<int> data) {
     if (_done || _cancelled || data.isEmpty) return;
@@ -271,6 +409,7 @@ class _ProxySession {
     required this.upstreamUri,
     required this.headers,
     required this.knownSize,
+    required this.estimatedStartByte,
     required this.client,
     required this.onBytes,
   });
@@ -279,6 +418,7 @@ class _ProxySession {
   final Uri upstreamUri;
   final Map<String, String> headers;
   final int? knownSize;
+  final int? estimatedStartByte;
   final HttpClient client;
   final void Function(int bytes) onBytes;
 
@@ -295,6 +435,11 @@ class _ProxySession {
   final Set<int> _inFlightChunks = {};
   int _activeCursorChunk = 0;
   final Set<HttpClientRequest> _activeRequests = {};
+
+  /// 多连接安全跟踪：绝不淘汰任何活跃读连接正在读取的分片！
+  int _readerSeq = 0;
+  int _latestMainReaderId = 0;
+  final Map<int, int> _readerChunks = {};
 
   int get _totalChunks {
     final sz = _fileSize;
@@ -313,9 +458,19 @@ class _ProxySession {
 
     // 1. 立即并发拉取尾部索引（MKV Cues / MP4 moov）
     unawaited(_fetchTail(_tailStart, size - 1));
-    // 2. 同时启动头部多路并发分片预取（默认拉起 6 路并发！）
-    _activeCursorChunk = 0;
-    _schedulePrefetch(0);
+
+    // 2. 始终预热 chunk 0（容器头），如果是中间续播则同时预热续播点附近分片！
+    _ensureChunk(0);
+    final est = estimatedStartByte;
+    if (est != null && est > StreamProxy.chunkSizeBytes * 2 && est < size) {
+      final resumeChunk =
+          (est ~/ StreamProxy.chunkSizeBytes).clamp(0, _totalChunks - 1);
+      _activeCursorChunk = resumeChunk;
+      _schedulePrefetch(resumeChunk);
+    } else {
+      _activeCursorChunk = 0;
+      _schedulePrefetch(0);
+    }
   }
 
   void _applyHeaders(HttpClientRequest req, {String? range}) {
@@ -331,10 +486,20 @@ class _ProxySession {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.0');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.1');
     if (range != null) {
       req.headers.set(HttpHeaders.rangeHeader, range);
     }
+  }
+
+  bool _isChunkProtectedByReaders(int chunkIdx) {
+    if (chunkIdx == 0) return true; // 始终保留文件头 chunk 0
+    for (final rc in _readerChunks.values) {
+      if (chunkIdx >= rc - 1 && chunkIdx <= rc + 2) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _evictOutOfWindow(int centerChunk) {
@@ -342,8 +507,7 @@ class _ProxySession {
     final maxKeep = centerChunk + StreamProxy.prefetchAheadChunks + 2;
     final toRemove = <int>[];
     for (final k in _chunks.keys) {
-      // 始终保留 chunk 0（MKV/MP4 文件头）避免反复重读
-      if (k == 0) continue;
+      if (_isChunkProtectedByReaders(k)) continue;
       if (k < minKeep || k > maxKeep) {
         toRemove.add(k);
       }
@@ -441,7 +605,7 @@ class _ProxySession {
             }
             onBytes(data.length);
             slot.add(data);
-            attempt = 0; // 有字节进展即重置重试计数
+            attempt = 0;
             if (slot.length >= slot.expectedLength) break;
           }
 
@@ -471,7 +635,6 @@ class _ProxySession {
     } finally {
       _inFlightChunks.remove(slot.index);
       if (!disposed) {
-        // 一片完成立即顺延拉起后续分片，始终保持 6 路满速并发直到填满 32MB 窗口！
         _schedulePrefetch(_activeCursorChunk);
       }
     }
@@ -582,7 +745,7 @@ class _ProxySession {
           }
         }
 
-        // 2. 全程 6 路并发分片滑动窗口直供（无论是起播还是任意位置拖拽！）
+        // 2. 全程 6 路并发分片滑动窗口直供（多连接互不干扰）
         await _serveFromParallelWindow(
           resp,
           start: start,
@@ -606,6 +769,13 @@ class _ProxySession {
     required bool hasRange,
   }) async {
     final totalLen = end - start + 1;
+    final readerId = ++_readerSeq;
+    // 只有大于 512KB 的连续流请求才提升为主播放读连接（短探测请求不抢占预取游标）
+    final isMainStream = totalLen >= 512 * 1024;
+    if (isMainStream) {
+      _latestMainReaderId = readerId;
+    }
+
     resp.statusCode = hasRange ? HttpStatus.partialContent : HttpStatus.ok;
     resp.headers.set(HttpHeaders.contentTypeHeader, _contentType);
     resp.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
@@ -627,50 +797,63 @@ class _ProxySession {
 
     int cursor = start;
     int sinceFlush = 0;
-    while (cursor <= end && !disposed && !clientClosed) {
-      final chunkIdx = cursor ~/ StreamProxy.chunkSizeBytes;
-      final localOff = cursor - chunkIdx * StreamProxy.chunkSizeBytes;
-      final chunkEnd = min(
-        end,
-        (chunkIdx + 1) * StreamProxy.chunkSizeBytes - 1,
-      );
-      final wantInChunk = chunkEnd - cursor + 1;
+    try {
+      while (cursor <= end && !disposed && !clientClosed) {
+        final chunkIdx = cursor ~/ StreamProxy.chunkSizeBytes;
+        _readerChunks[readerId] = chunkIdx;
+        final localOff = cursor - chunkIdx * StreamProxy.chunkSizeBytes;
+        final chunkEnd = min(
+          end,
+          (chunkIdx + 1) * StreamProxy.chunkSizeBytes - 1,
+        );
+        final wantInChunk = chunkEnd - cursor + 1;
 
-      // 推动并发滑动窗口向前（最多保持 6 路并发，向前预取 32 MB）
-      _schedulePrefetch(chunkIdx);
-      final slot = _ensureChunk(chunkIdx);
+        // 仅最新主读连接（或唯一读连接）推动滑动窗口与淘汰，老连接绝不误杀新 seek 分片！
+        if (readerId == _latestMainReaderId || _readerChunks.length <= 1) {
+          _schedulePrefetch(chunkIdx);
+        }
 
-      while (!disposed && !clientClosed) {
-        final avail = slot.readAvailable(localOff, wantInChunk);
-        if (avail.isNotEmpty) {
-          try {
-            resp.add(avail);
-            sinceFlush += avail.length;
-            if (sinceFlush >= 1024 * 1024) {
-              sinceFlush = 0;
-              await resp.flush();
+        int slotRetries = 0;
+        var slot = _ensureChunk(chunkIdx);
+
+        while (!disposed && !clientClosed) {
+          final avail = slot.readAvailable(localOff, wantInChunk);
+          if (avail.isNotEmpty) {
+            try {
+              resp.add(avail);
+              sinceFlush += avail.length;
+              if (sinceFlush >= 256 * 1024) {
+                sinceFlush = 0;
+                await resp.flush();
+              }
+            } catch (_) {
+              clientClosed = true;
+              break;
             }
-          } catch (_) {
-            clientClosed = true;
+            cursor += avail.length;
             break;
           }
-          cursor += avail.length;
-          break;
-        }
-        if (slot.isDone) {
-          if (slot.error != null || slot.length <= localOff) {
-            // 当前分片失败，中止本次响应让播放器安全重连
-            clientClosed = true;
+          if (slot.isDone) {
+            if (slot.isCancelled && slotRetries < 2 && !disposed && !clientClosed) {
+              // 分片若被意外取消，自动无缝重拉而不中断 HTTP 206 流
+              slotRetries++;
+              slot = _ensureChunk(chunkIdx);
+              continue;
+            }
+            if (slot.error != null || slot.length <= localOff) {
+              clientClosed = true;
+            }
+            break;
           }
-          break;
+          await slot.waitForMore();
         }
-        await slot.waitForMore();
       }
+    } finally {
+      _readerChunks.remove(readerId);
+      try {
+        await resp.close();
+      } catch (_) {}
     }
-
-    try {
-      await resp.close();
-    } catch (_) {}
   }
 
   Future<void> _passthrough(HttpRequest req, HttpResponse resp) async {
@@ -768,13 +951,15 @@ class _ProxySession {
       return (max(0, fileSize - suffix), fileSize - 1);
     }
     final start = int.tryParse(sStr) ?? 0;
-    final end = eStr.isEmpty ? fileSize - 1 : (int.tryParse(eStr) ?? fileSize - 1);
+    final end =
+        eStr.isEmpty ? fileSize - 1 : (int.tryParse(eStr) ?? fileSize - 1);
     if (start < 0 || start >= fileSize) return null;
     return (start, min(end, fileSize - 1));
   }
 
   void dispose() {
     disposed = true;
+    _readerChunks.clear();
     for (final slot in _chunks.values) {
       slot.cancel();
     }

@@ -108,12 +108,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   DateTime? _openStartedAt;
   bool _firstFrameRecorded = false;
 
-  // 后台生命周期、横屏全屏与原生画中画（PiP）
+  // 后台生命周期、横屏全屏、平滑退场与原生画中画（PiP）
   bool _isForeground = true;
   bool _wasPlayingBeforeBg = false;
   bool _pipSupported = false;
   bool _inPip = false;
   bool _isLandscape = true;
+  bool _exiting = false;
+  DateTime _lastPosUiAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastBufUiAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   // 弹幕系统
   final DanmakuService _danmakuService = DanmakuService();
@@ -212,7 +215,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _focusNode.dispose();
     _danmakuSearchCtrl.dispose();
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
-      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+      final shortestDp = view != null
+          ? (view.physicalSize.shortestSide / view.devicePixelRatio)
+          : 0.0;
+      SystemChrome.setPreferredOrientations(
+        (shortestDp > 0 && shortestDp < 600)
+            ? const [DeviceOrientation.portraitUp]
+            : DeviceOrientation.values,
+      );
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
@@ -235,8 +246,54 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     } else {
       SystemChrome.setPreferredOrientations(const [
         DeviceOrientation.portraitUp,
-        DeviceOrientation.portraitDown,
       ]);
+    }
+  }
+
+  /// 优雅退场：先拉起纯黑遮幕、暂停播放器并在手机端先旋回竖屏，待屏幕转正后再 pop，
+  /// 彻底消除退出时下层详情页横屏拉伸/重影鬼影撕裂！
+  Future<void> _exitPlayer() async {
+    if (_exiting) return;
+    setState(() {
+      _exiting = true;
+      _controlsVisible = false;
+      _drawer = _DrawerKind.none;
+    });
+    unawaited(_engine?.pause());
+    if (_activeProxySessionId != null) {
+      StreamProxy.instance.closeSession(_activeProxySessionId!);
+      _activeProxySessionId = null;
+    }
+
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      final size = MediaQuery.sizeOf(context);
+      final isPhone = size.shortestSide < 600;
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      if (isPhone) {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+        // 等待系统完成横转竖（通常 80–160ms，上限 240ms），确保 pop 瞬间详情页已是完美竖屏
+        if (size.width > size.height) {
+          final deadline = DateTime.now().add(const Duration(milliseconds: 240));
+          while (mounted && DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            if (!mounted) return;
+            final cur = MediaQuery.sizeOf(context);
+            if (cur.height > cur.width) {
+              // 再留一帧给系统合成器稳定
+              await Future<void>.delayed(const Duration(milliseconds: 24));
+              break;
+            }
+          }
+        }
+      } else {
+        await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      }
+    }
+
+    if (mounted) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -371,14 +428,32 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             _startupMs =
                 DateTime.now().difference(_openStartedAt!).inMilliseconds;
           }
-          setState(() => _position = d);
+          _position = d;
+          final now = DateTime.now();
+          // 隐藏 HUD 且未开弹幕时大幅降低重建频率，减少 Flutter 主线程开销、提升帧率顺滑度
+          final minIntervalMs =
+              (_controlsVisible || (_danmakuEnabled && _danmakuComments.isNotEmpty))
+                  ? 250
+                  : 800;
+          if (now.difference(_lastPosUiAt).inMilliseconds >= minIntervalMs) {
+            _lastPosUiAt = now;
+            setState(() {});
+          }
         }
       }),
       eng.durationStream.listen((d) {
         if (mounted && d > Duration.zero) setState(() => _duration = d);
       }),
       eng.bufferedStream.listen((d) {
-        if (mounted) setState(() => _buffered = d);
+        if (mounted) {
+          _buffered = d;
+          final now = DateTime.now();
+          if (_controlsVisible &&
+              now.difference(_lastBufUiAt).inMilliseconds >= 500) {
+            _lastBufUiAt = now;
+            setState(() {});
+          }
+        }
       }),
       eng.audioTracksStream.listen((list) {
         if (mounted) setState(() => _audioTracks = list);
@@ -558,11 +633,24 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
       if (!kIsWeb && widget.appState.settings.fastStartProxy) {
         try {
+          int? estStartByte;
+          final totalDurMs = _currentItem.runtime.inMilliseconds;
+          final sizeBytes = source.sizeBytes;
+          if (startAt != null &&
+              startAt.inSeconds > 10 &&
+              sizeBytes != null &&
+              sizeBytes > 4 * 1024 * 1024 &&
+              totalDurMs > 0) {
+            final ratio =
+                (startAt.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
+            estStartByte = (sizeBytes * ratio).round();
+          }
           final handle = await StreamProxy.instance.openSession(
             upstreamUrl: source.streamUrl,
             headers: source.headers,
             container: source.container,
-            knownSizeBytes: source.sizeBytes,
+            knownSizeBytes: sizeBytes,
+            estimatedStartByte: estStartByte,
           );
           if (!mounted || gen != _openGeneration) {
             StreamProxy.instance.closeSession(handle.id);
@@ -971,7 +1059,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (_drawer != _DrawerKind.none) {
         setState(() => _drawer = _DrawerKind.none);
       } else {
-        Navigator.of(context).pop();
+        unawaited(_exitPlayer());
       }
       return KeyEventResult.handled;
     }
@@ -1007,7 +1095,27 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       );
     }
 
-    return Focus(
+    if (_exiting) {
+      return const PopScope(
+        canPop: true,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: ColoredBox(color: Colors.black, child: SizedBox.expand()),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_drawer != _DrawerKind.none) {
+          setState(() => _drawer = _DrawerKind.none);
+          return;
+        }
+        unawaited(_exitPlayer());
+      },
+      child: Focus(
       focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: _handleKey,
@@ -1041,28 +1149,32 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. 视频渲染层（MDK / EXO / MPV 统一视图）
+                // 1. 视频渲染层（RepaintBoundary 独立合成层，隔绝 HUD/弹幕重绘干扰）
                 if (_engineReady && eng != null)
-                  eng.buildVideoView(
-                    fit: _videoFit,
-                    routeTransitionDone: _routeTransitionDone,
+                  RepaintBoundary(
+                    child: eng.buildVideoView(
+                      fit: _videoFit,
+                      routeTransitionDone: _routeTransitionDone,
+                    ),
                   )
                 else
                   const ColoredBox(color: Colors.black),
 
-                // 2. 120Hz 高帧率弹幕渲染层
+                // 2. 120Hz 高帧率弹幕渲染层（独立 RepaintBoundary）
                 if (_danmakuEnabled && _danmakuComments.isNotEmpty)
                   Positioned.fill(
-                    child: DanmakuOverlay(
-                      comments: _danmakuComments,
-                      positionSec: _position.inMilliseconds / 1000.0,
-                      playing: _playing && !_buffering,
-                      enabled: _danmakuEnabled,
-                      playbackRate: _longPressBoost ? 2.0 : _rate,
-                      opacity: _danmakuOpacity,
-                      fontSize: _danmakuFontSize,
-                      displayArea: _danmakuArea,
-                      speedMultiplier: _danmakuSpeed,
+                    child: RepaintBoundary(
+                      child: DanmakuOverlay(
+                        comments: _danmakuComments,
+                        positionSec: _position.inMilliseconds / 1000.0,
+                        playing: _playing && !_buffering,
+                        enabled: _danmakuEnabled,
+                        playbackRate: _longPressBoost ? 2.0 : _rate,
+                        opacity: _danmakuOpacity,
+                        fontSize: _danmakuFontSize,
+                        displayArea: _danmakuArea,
+                        speedMultiplier: _danmakuSpeed,
+                      ),
                     ),
                   ),
 
@@ -1192,6 +1304,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1380,7 +1493,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       color: Colors.white,
                       size: 20,
                     ),
-                    onPressed: () => Navigator.of(context).pop(),
+                    onPressed: () => unawaited(_exitPlayer()),
                   ),
                   const SizedBox(width: 4),
                   Expanded(

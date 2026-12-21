@@ -174,7 +174,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     Navigator.of(context).push(
-      CinemaPageRoute<void>(
+      PlayerPageRoute<void>(
         builder: (_) => PlayerScreen(
           appState: widget.appState,
           item: item,

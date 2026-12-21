@@ -159,7 +159,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   void _startPlay(MediaItem target, {String? mediaSourceId}) {
     Navigator.of(context).push(
-      CinemaPageRoute<void>(
+      PlayerPageRoute<void>(
         builder: (_) => PlayerScreen(
           appState: widget.appState,
           item: target,
@@ -1144,85 +1144,147 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
-  /// 极细无框文件规格与版本切换行（彻底取代突兀的大蓝框）
+  /// 重构后的高质感磨砂媒体规格卡（自适应网格无截断 + 图标化视觉层次 + 多版本切换条）
   Widget _buildMinimalFileStrip(
     List<MediaSourceInfo> sources,
     MediaSourceInfo src,
     DongwenPalette dw,
   ) {
-    final metrics = <(String, String)>[
-      if (src.sizeLabel.isNotEmpty) ('体积', src.sizeLabel),
-      if (src.bitrateLabel.isNotEmpty) ('码率', src.bitrateLabel),
-      if (src.videoCodecTag.isNotEmpty) ('编码', src.videoCodecTag),
-      if (src.container.isNotEmpty) ('封装', src.container.toUpperCase()),
-      if (src.audioTag.isNotEmpty) ('音频', src.audioTag),
+    final metrics = <(IconData, String, String, Color?)>[
+      if (src.sizeLabel.isNotEmpty)
+        (CupertinoIcons.archivebox, '体积', src.sizeLabel, null),
+      if (src.bitrateLabel.isNotEmpty)
+        (CupertinoIcons.speedometer, '码率', src.bitrateLabel, DongwenColors.accentSoft),
+      if (src.videoCodecTag.isNotEmpty)
+        (CupertinoIcons.film, '视频编码', src.videoCodecTag, null),
+      if (src.container.isNotEmpty)
+        (CupertinoIcons.doc_richtext, '封装格式', src.container.toUpperCase(), null),
+      if (src.audioTag.isNotEmpty)
+        (CupertinoIcons.waveform, '音频规格', src.audioTag, dw.gold),
+      if (src.subtitleTracks.isNotEmpty)
+        (CupertinoIcons.captions_bubble, '字幕轨道', '${src.subtitleTracks.length} 条', null),
     ];
     if (metrics.isEmpty && sources.length <= 1) return const SizedBox.shrink();
 
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 13),
-      decoration: BoxDecoration(
-        border: Border.symmetric(
-          horizontal: BorderSide(color: dw.separator, width: 0.5),
-        ),
-      ),
-      child: Row(
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(16),
+      blur: 20,
+      tint: Colors.white.withValues(alpha: 0.055),
+      borderColor: Colors.white.withValues(alpha: 0.12),
+      padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Row(
-                children: [
-                  for (int i = 0; i < metrics.length; i++) ...[
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          metrics[i].$1,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: dw.textFaint,
-                            letterSpacing: 0.3,
+          if (metrics.isNotEmpty)
+            LayoutBuilder(
+              builder: (_, constraints) {
+                final maxW = constraints.maxWidth;
+                final cols = maxW >= 540 ? 6 : (maxW >= 300 ? 3 : 2);
+                const gap = 10.0;
+                final tileW = (maxW - gap * (cols - 1)) / cols;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: 10,
+                  children: [
+                    for (final m in metrics)
+                      SizedBox(
+                        width: tileW,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.04),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.07),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    m.$1,
+                                    size: 11.5,
+                                    color: (m.$4 ?? dw.textFaint)
+                                        .withValues(alpha: 0.85),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      m.$2,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: dw.textFaint,
+                                        letterSpacing: 0.2,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                m.$3,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: m.$4 ?? dw.textPrimary,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          metrics[i].$2,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: dw.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (i < metrics.length - 1)
-                      Container(
-                        width: 0.5,
-                        height: 24,
-                        margin: const EdgeInsets.symmetric(horizontal: 16),
-                        color: dw.separator,
                       ),
                   ],
-                ],
-              ),
+                );
+              },
             ),
-          ),
           if (sources.length > 1) ...[
-            const SizedBox(width: 12),
-            GestureDetector(
+            if (metrics.isNotEmpty) ...[
+              const SizedBox(height: 11),
+              Divider(height: 0.5, thickness: 0.5, color: dw.separator),
+              const SizedBox(height: 10),
+            ],
+            CinemaPressScale(
+              pressedScale: 0.985,
               onTap: () => _showVersionPicker(sources),
               child: Row(
-                mainAxisSize: MainAxisSize.min,
                 children: [
+                  Icon(
+                    CupertinoIcons.layers_alt_fill,
+                    size: 14,
+                    color: dw.gold,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '多码率片源 · 当前 ${src.resolutionTag.isNotEmpty ? src.resolutionTag : src.sizeLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: dw.textSecondary,
+                      ),
+                    ),
+                  ),
                   Text(
-                    '切换版本 (${sources.length})',
+                    '切换 (${sources.length})',
                     style: TextStyle(
                       fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                       color: dw.accent,
                     ),
                   ),

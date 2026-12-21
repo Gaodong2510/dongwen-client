@@ -302,15 +302,16 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avio.reconnect_streamed', '1');
     p.setProperty('avio.reconnect_delay_max', '3');
     p.setProperty('avio.multiple_requests', '1');
-    p.setProperty('avio.buffer_size', '1048576');
+    p.setProperty('avio.buffer_size', '2097152');
+    p.setProperty('demux.buffer.ranges', '8');
     p.setProperty(
       'avio.protocol_whitelist',
       'file,ftp,rtmp,http,https,tls,rtp,tcp,udp,crypto,httpproxy,data,concatf,concat,subfile',
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    // 500ms 极速起播 + 90s 大容量预读，配合本地 6 路并发分片代理跑满带宽
-    p.setBufferRange(min: 500, max: 90000);
+    // 1000ms 稳健起播防首秒掉帧 + 60s 大容量预读，配合后台 Isolate 6 路并发代理跑满带宽
+    p.setBufferRange(min: 1000, max: 60000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -530,12 +531,17 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       p.setProperty('avio.headers', '');
     }
 
+    // 关键修复：先绑定 SurfaceTexture，再 prepare + 移除 SeekFlag.inCache！
+    // 彻底解决从中间续播时首帧解码无 Surface 导致黑屏停在暂停态或死缓冲的问题
+    await p.updateTexture();
+    if (_disposed) return;
+
     p.media = url;
     final startMs = (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30);
     final prepRes = await p.prepare(
       position: startMs,
       flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.inCache,
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
       ),
     );
     if (_disposed) return;
@@ -554,6 +560,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _playingCtrl.add(play);
     _bufferingCtrl.add(false);
     _surfaceCtrl.add(null);
+
+    if (play) {
+      // 部分高延迟中间续播场景下 MDK 状态机会在 prepare 后短暂回落 paused，180ms 后自检补拉起
+      Future<void>.delayed(const Duration(milliseconds: 180), () {
+        if (!_disposed && _player == p && p.state != mdk.PlaybackState.playing) {
+          p.state = mdk.PlaybackState.playing;
+        }
+      });
+    }
   }
 
   @override
@@ -588,7 +603,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     await p.seek(
       position: position.inMilliseconds.clamp(0, 1 << 30),
       flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.inCache,
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
       ),
     );
   }
@@ -1309,7 +1324,8 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   String _resolveHwdecString(MediaSourceInfo? source) {
     if (_shouldUseSoftwareDecodeFor(source)) return 'no';
     if (kIsWeb) return 'auto-safe';
-    if (Platform.isAndroid) return 'mediacodec-copy';
+    // Android 优先零拷贝 mediacodec 直出 Surface，失败自动回退 mediacodec-copy，显著降低帧拷贝卡顿
+    if (Platform.isAndroid) return 'mediacodec,mediacodec-copy';
     if (Platform.isWindows) return 'd3d11va';
     if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox';
     return 'auto-safe';
@@ -1351,13 +1367,15 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
       'cache-on-disk': 'no',
       'demuxer-max-bytes': '$maxBytes',
       'demuxer-max-back-bytes': '$backBytes',
-      'demuxer-readahead-secs': '30',
+      'demuxer-readahead-secs': '60',
       'cache-pause-initial': 'no',
-      'cache-pause-wait': '1',
+      'cache-pause-wait': '2',
+      'video-sync': 'audio',
+      'framedrop': 'vo',
       'hr-seek': 'no',
       'hr-seek-framedrop': 'yes',
       'network-timeout': '15',
-      'stream-buffer-size': '1048576',
+      'stream-buffer-size': '2097152',
       'force-seekable': 'yes',
       'vd-lavc-threads': '0',
       'vd-lavc-fast': 'yes',

@@ -596,14 +596,14 @@ class RequestHubScreenState extends State<RequestHubScreen> {
     double hPad,
   ) {
     final contentW = isWide ? width - 225 : width;
-    // 与客户端小海报比例完全统一（手机端 4 列精致排布）
+    // 求片中心采用舒展 3 列大海报排布（手机端海报清晰大气，角标与评分不拥挤）
     final cols =
-        ((contentW - hPad * 2) / (isWide ? 142 : 90)).floor().clamp(isWide ? 4 : 4, 9);
-    const crossSpacing = 10.0;
+        ((contentW - hPad * 2) / (isWide ? 164 : 114)).floor().clamp(3, 8);
+    const crossSpacing = 12.0;
     final cellW =
         ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
-            .clamp(74.0, 220.0);
-    final cellExtent = cellW * 1.5 + 30;
+            .clamp(92.0, 240.0);
+    final cellExtent = cellW * 1.5 + 32;
 
     return Column(
       key: const ValueKey('qp_discover_tab'),
@@ -936,7 +936,7 @@ class RequestHubScreenState extends State<RequestHubScreen> {
                                       SliverGridDelegateWithFixedCrossAxisCount(
                                     crossAxisCount: cols,
                                     crossAxisSpacing: crossSpacing,
-                                    mainAxisSpacing: 14,
+                                    mainAxisSpacing: 16,
                                     mainAxisExtent: cellExtent,
                                   ),
                                   delegate: SliverChildBuilderDelegate(
@@ -1098,16 +1098,16 @@ class RequestHubScreenState extends State<RequestHubScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 7),
             Text(
               item.title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.8,
                 fontWeight: FontWeight.w600,
                 color: dw.textPrimary,
-                height: 1.2,
+                height: 1.22,
               ),
             ),
           ],

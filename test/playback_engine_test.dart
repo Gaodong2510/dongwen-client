@@ -409,13 +409,23 @@ void main() {
           equals(Uint8List.sublistView(content, spanStart, spanEnd + 1)),
         );
 
-        // Mid-file seek served directly from parallel chunk window
-        const midStart = 5 * 1024 * 1024;
-        const midEnd = midStart + 32767;
-        final mid = await getRange(midStart, midEnd);
-        expect(mid, equals(Uint8List.sublistView(content, midStart, midEnd + 1)));
+        // Concurrent Head + Mid-file resume readers must never evict each other
+        const resumeStart = 5 * 1024 * 1024;
+        final both = await Future.wait([
+          getRange(0, 2 * 1024 * 1024 + 4095),
+          getRange(resumeStart, resumeStart + 1024 * 1024 - 1),
+        ]);
+        expect(
+          both[0],
+          equals(Uint8List.sublistView(content, 0, 2 * 1024 * 1024 + 4096)),
+        );
+        expect(
+          both[1],
+          equals(Uint8List.sublistView(content, resumeStart, resumeStart + 1024 * 1024)),
+        );
 
         StreamProxy.instance.closeSession(handle.id);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
         final goneReq = await client.getUrl(Uri.parse(handle.localUrl));
         final goneResp = await goneReq.close();
         expect(goneResp.statusCode, HttpStatus.gone);
