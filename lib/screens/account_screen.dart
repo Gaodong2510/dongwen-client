@@ -352,8 +352,8 @@ class AccountScreen extends StatelessWidget {
                         dw: dw,
                         icon: CupertinoIcons.rocket_fill,
                         iconColor: const Color(0xFF30D158),
-                        title: '极速起播加速代理',
-                        subtitle: '8MB×8 路 Keep-Alive 满速并发 + 256–512MB 自动磁盘流缓存',
+                        title: '极速流缓存加速代理',
+                        subtitle: 'Infuse 同款连续长流 + 256–512MB 自动磁盘缓存 + 弱网自适应并发',
                         value: settings.fastStartProxy,
                         onChanged: (v) => appState.updateSettings(
                           settings.copyWith(fastStartProxy: v),
@@ -676,7 +676,7 @@ class AccountScreen extends StatelessWidget {
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player 2.2.5 · MDK / EXO / MPV Tri-Engine',
+                      'Dongwen Player 2.2.6 · MDK / EXO / MPV Tri-Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,

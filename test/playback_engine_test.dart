@@ -688,8 +688,10 @@ void main() {
         expect(part1[0], equals(5));
         expect(part2[0], equals(((16 * 1024 * 1024) * 11 + 5) & 0xFF));
         expect(leakedAuth, isFalse);
-        expect(storageHits, greaterThanOrEqualTo(3));
-        // 302 resolved once and cached across subsequent 8MB chunks
+        // Continuous open-ended stream serves the whole 24MB with minimal storage hits (1–2)
+        expect(storageHits, greaterThanOrEqualTo(1));
+        expect(storageHits, lessThanOrEqualTo(3));
+        // 302 resolved once and cached across subsequent requests
         expect(originHits, equals(1));
 
         StreamProxy.instance.closeSession(handle.id);
@@ -701,7 +703,7 @@ void main() {
     });
 
     test('prepareForSeek prewarms target region and serves bytes accurately', () async {
-      const fileSize = 20 * 1024 * 1024;
+      const fileSize = 128 * 1024 * 1024; // 128 MB > 64 MB RAM prewarm window
       final requestedStarts = <int>[];
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       upstream.listen((req) async {
@@ -719,10 +721,6 @@ void main() {
         }
         requestedStarts.add(start);
         final len = end - start + 1;
-        final buf = Uint8List(len);
-        for (int i = 0; i < len; i++) {
-          buf[i] = ((start + i) * 5 + 1) & 0xFF;
-        }
         req.response.statusCode = HttpStatus.partialContent;
         req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
         req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
@@ -731,8 +729,22 @@ void main() {
           'bytes $start-$end/$fileSize',
         );
         req.response.headers.contentLength = len;
-        req.response.add(buf);
-        await req.response.close();
+        try {
+          int pos = start;
+          while (pos <= end) {
+            final take = (end - pos + 1) < (256 * 1024) ? (end - pos + 1) : (256 * 1024);
+            final buf = Uint8List(take);
+            for (int i = 0; i < take; i += 4096) {
+              buf[i] = (((pos + i) ~/ 4096) * 5 + 1) & 0xFF;
+            }
+            req.response.add(buf);
+            await req.response.flush();
+            pos += take;
+            // Pace slightly so open-ended stream behaves like real network during seek abort
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+          }
+          await req.response.close();
+        } catch (_) {}
       });
 
       final client = HttpClient();
@@ -745,12 +757,14 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 60));
 
-        const targetByte = 16 * 1024 * 1024;
+        const targetByte = 96 * 1024 * 1024;
         StreamProxy.instance.prepareForSeek(
           handle.id,
           estimatedTargetByte: targetByte,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        for (int i = 0; i < 20 && !requestedStarts.contains(targetByte); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
         expect(requestedStarts, contains(targetByte));
 
         final req = await client.getUrl(Uri.parse(handle.localUrl));
@@ -766,7 +780,7 @@ void main() {
         }
         final data = b.toBytes();
         expect(data.length, 65536);
-        expect(data[0], equals((targetByte * 5 + 1) & 0xFF));
+        expect(data[0], equals((((targetByte ~/ 4096) * 5) + 1) & 0xFF));
 
         StreamProxy.instance.closeSession(handle.id);
       } finally {
@@ -775,9 +789,10 @@ void main() {
       }
     });
 
-    test('reuses Keep-Alive TCP sockets across 8MB chunks and streams cross-chunk spans cleanly', () async {
-      const fileSize = 32 * 1024 * 1024; // 4 chunks × 8MB
+    test('streams 32MB via a single continuous open-ended Range without chunk chopping', () async {
+      const fileSize = 32 * 1024 * 1024;
       final distinctClientPorts = <int>{};
+      final observedRanges = <String>[];
       int totalRequests = 0;
 
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -786,6 +801,7 @@ void main() {
         final rp = req.connectionInfo?.remotePort;
         if (rp != null) distinctClientPorts.add(rp);
         final rng = req.headers.value(HttpHeaders.rangeHeader);
+        if (rng != null) observedRanges.add(rng);
         int start = 0;
         int end = fileSize - 1;
         if (rng != null) {
@@ -823,7 +839,6 @@ void main() {
           knownSizeBytes: fileSize,
         );
 
-        // Read across 8MB chunk boundary (chunk 0 -> chunk 1 -> chunk 2 -> chunk 3)
         Future<Uint8List> getRange(int s, int e) async {
           final req = await client.getUrl(Uri.parse(handle.localUrl));
           req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
@@ -836,6 +851,9 @@ void main() {
           return b.toBytes();
         }
 
+        // Wait briefly for the single continuous stream to pour the 32MB loopback stream
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
         const spanStart = 8 * 1024 * 1024 - 4096;
         const spanEnd = 16 * 1024 * 1024 + 4095;
         final span = await getRange(spanStart, spanEnd);
@@ -846,14 +864,75 @@ void main() {
         final tailRead = await getRange(24 * 1024 * 1024, 24 * 1024 * 1024 + 4095);
         expect(tailRead[0], equals(((24 * 1024 * 1024) ~/ 4096) & 0xFF));
 
-        // Wait briefly for remaining chunks; totalRequests >= 4 chunks + tail
-        expect(totalRequests, greaterThanOrEqualTo(4));
-        // Keep-Alive sockets are pooled and reused across chunks rather than opening a fresh socket every time
+        // Prove primary stream sent open-ended `bytes=0-` and served all 32MB without 4-8MB chunk chopping!
+        expect(observedRanges, contains('bytes=0-'));
+        expect(totalRequests, lessThanOrEqualTo(2)); // 1 continuous stream (+ optional 1MB tail probe)
         expect(distinctClientPorts.length, lessThanOrEqualTo(totalRequests));
 
         StreamProxy.instance.closeSession(handle.id);
       } finally {
         client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+
+    test('reports accurate active-window speed without idle-time dilution', () async {
+      const fileSize = 24 * 1024 * 1024;
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        // Simulate 450ms backend TTFB before sending 24MB burst over 350ms
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) end = int.parse(m.group(2)!);
+          }
+        }
+        final len = end - start + 1;
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        // Send in 4 chunks spaced by 90ms (~360ms active window => ~65 MB/s real wire rate)
+        final sliceLen = (len / 4).ceil();
+        int sent = 0;
+        while (sent < len) {
+          final take = (len - sent) < sliceLen ? (len - sent) : sliceLen;
+          req.response.add(Uint8List(take));
+          await req.response.flush();
+          sent += take;
+          if (sent < len) {
+            await Future<void>.delayed(const Duration(milliseconds: 90));
+          }
+        }
+        await req.response.close();
+      });
+
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/speed_meter.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+        );
+        double peakBps = 0;
+        for (int i = 0; i < 16; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          final cur = StreamProxy.instance.currentBytesPerSec;
+          if (cur > peakBps) peakBps = cur;
+        }
+        // Real wire rate during burst is ~65 MB/s; must easily exceed 15 MB/s (not diluted by TTFB!)
+        expect(peakBps, greaterThan(15 * 1024 * 1024));
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
         await upstream.close(force: true);
       }
     });

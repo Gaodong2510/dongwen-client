@@ -9,6 +9,7 @@ import '../services/emby_jellyfin_adapter.dart';
 import '../services/media_adapter.dart';
 import '../services/plex_adapter.dart';
 import '../services/storage_service.dart';
+import '../services/stream_proxy.dart';
 
 /// 全局应用状态：多服管理、冬温官方账号 & 线路测速切换、播放器偏好
 class AppState extends ChangeNotifier {
@@ -67,6 +68,10 @@ class AppState extends ChangeNotifier {
     _activeProfileId = await _storage.loadActiveProfileId();
     _rebuildAdapter();
     unawaited(DownloadService.instance.init());
+    if (!kIsWeb) {
+      // 提前拉起后台流代理 Isolate，消除首次点击播放时的 Isolate 冷启动延迟
+      unawaited(StreamProxy.instance.ensureStarted().catchError((_) => 0));
+    }
     _initialized = true;
     notifyListeners();
 
