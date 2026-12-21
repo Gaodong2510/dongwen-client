@@ -21,6 +21,24 @@ import '../widgets/line_switcher_sheet.dart';
 
 enum _DrawerKind { none, audio, subtitle, episodes, speed, video, danmaku }
 
+class _PreparedPlayable {
+  const _PreparedPlayable({
+    required this.source,
+    required this.playUrl,
+    required this.playHeaders,
+    required this.isLocal,
+    this.info,
+    this.proxySessionId,
+  });
+
+  final MediaSourceInfo source;
+  final String playUrl;
+  final Map<String, String> playHeaders;
+  final bool isLocal;
+  final PlaybackInfoResult? info;
+  final String? proxySessionId;
+}
+
 /// 冬温影院级三引擎全屏播放器（MDK / EXO / MPV）：
 /// - Android 默认 MDK（AMediaCodec 硬件杜比视界 P5/P7 不偏色零掉帧 + DTS/TrueHD），支持热切 EXO / MPV
 /// - Windows / Linux 默认 MPV（libmpv 0.41 + libplacebo gpu-next 真 HDR），支持热切 MDK
@@ -77,6 +95,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Timer? _statsTimer;
   bool _draggingSlider = false;
   double _dragValueMs = 0;
+  Duration? _pendingSeekTarget;
+  DateTime? _seekLockUntil;
+  bool _seekInFlight = false;
+  Duration? _queuedSeekTarget;
 
   _DrawerKind _drawer = _DrawerKind.none;
   final List<StreamSubscription<dynamic>> _engineSubs = [];
@@ -419,6 +441,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       }),
       eng.positionStream.listen((d) {
         if (mounted && !_draggingSlider) {
+          if (_pendingSeekTarget != null && _seekLockUntil != null) {
+            if (DateTime.now().isBefore(_seekLockUntil!) &&
+                (d - _pendingSeekTarget!).inMilliseconds.abs() > 2500) {
+              // 忽略引擎在 seek 生效前吐出的旧时间戳，彻底根治进度条回弹
+              return;
+            }
+            _pendingSeekTarget = null;
+            _seekLockUntil = null;
+          }
           if (!_firstFrameRecorded &&
               d > Duration.zero &&
               _openStartedAt != null) {
@@ -427,15 +458,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 DateTime.now().difference(_openStartedAt!).inMilliseconds;
           }
           _position = d;
-          final now = DateTime.now();
-          // 隐藏 HUD 且未开弹幕时大幅降低重建频率，减少 Flutter 主线程开销、提升帧率顺滑度
-          final minIntervalMs =
-              (_controlsVisible || (_danmakuEnabled && _danmakuComments.isNotEmpty))
-                  ? 250
-                  : 800;
-          if (now.difference(_lastPosUiAt).inMilliseconds >= minIntervalMs) {
-            _lastPosUiAt = now;
-            setState(() {});
+          // 隐藏 HUD、参数浮窗且无活跃弹幕时零 setState 重建，彻底释放 120Hz 主线程
+          final needUi = _controlsVisible ||
+              _showStats ||
+              (_danmakuEnabled && _danmakuComments.isNotEmpty);
+          if (needUi) {
+            final now = DateTime.now();
+            if (now.difference(_lastPosUiAt).inMilliseconds >= 250) {
+              _lastPosUiAt = now;
+              setState(() {});
+            }
           }
         }
       }),
@@ -506,20 +538,233 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     setState(() => _engineReady = true);
   }
 
+  bool _isLocalFileUrl(String url) {
+    final s = url.trim();
+    return s.startsWith('/') ||
+        s.startsWith('file://') ||
+        RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(s);
+  }
+
+  bool get _isOfflinePlayback =>
+      _activeSource != null && _isLocalFileUrl(_activeSource!.streamUrl);
+
+  int? _estimateByteForPosition(Duration? pos, {MediaSourceInfo? source}) {
+    if (pos == null || pos.inSeconds <= 10) return null;
+    final src = source ?? _activeSource;
+    final sizeBytes = src?.sizeBytes;
+    if (sizeBytes == null || sizeBytes <= 4 * 1024 * 1024) return null;
+    final totalDurMs = _duration.inMilliseconds > 0
+        ? _duration.inMilliseconds
+        : (_currentItem.runtime.inMilliseconds > 0
+            ? _currentItem.runtime.inMilliseconds
+            : ((src?.runtimeTicks ?? 0) ~/ 10000));
+    if (totalDurMs <= 0) return null;
+    final ratio = (pos.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
+    return (sizeBytes * ratio).round();
+  }
+
+  Future<_PreparedPlayable?> _prepareSourceAndProxy({
+    required int gen,
+    String? mediaSourceId,
+    Duration? startAt,
+    required bool allowCachedSource,
+  }) async {
+    MediaSourceInfo? source;
+    PlaybackInfoResult? info;
+
+    if (allowCachedSource) {
+      final cached = _findSourceInList(
+        _currentItem.mediaSources,
+        mediaSourceId,
+      );
+      if (cached != null && cached.streamUrl.isNotEmpty) {
+        source = cached;
+      }
+    }
+
+    if (source == null) {
+      final adapter = widget.appState.adapter;
+      if (adapter == null) {
+        throw Exception('未连接到媒体服务器');
+      }
+      info = await adapter.getPlaybackInfo(
+        _currentItem.id,
+        mediaSourceId: mediaSourceId,
+      );
+      if (!mounted || gen != _openGeneration) return null;
+      source = _findSourceInList(info.sources, mediaSourceId);
+    }
+
+    if (source == null || source.streamUrl.isEmpty) {
+      throw Exception('未获取到可播放的媒体流地址');
+    }
+
+    final isLocal = _isLocalFileUrl(source.streamUrl);
+    String playUrl = source.streamUrl;
+    Map<String, String> playHeaders = isLocal ? const {} : source.headers;
+    String? proxySessionId;
+
+    if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
+      try {
+        final estStartByte = _estimateByteForPosition(startAt, source: source);
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: source.streamUrl,
+          headers: source.headers,
+          container: source.container,
+          knownSizeBytes: source.sizeBytes,
+          estimatedStartByte: estStartByte,
+        );
+        if (!mounted || gen != _openGeneration) {
+          StreamProxy.instance.closeSession(handle.id);
+          return null;
+        }
+        proxySessionId = handle.id;
+        playUrl = handle.localUrl;
+        playHeaders = const {};
+      } catch (_) {}
+    }
+
+    return _PreparedPlayable(
+      source: source,
+      playUrl: playUrl,
+      playHeaders: playHeaders,
+      isLocal: isLocal,
+      info: info,
+      proxySessionId: proxySessionId,
+    );
+  }
+
+  Future<void> _finishOpenPrepared(
+    _PreparedPlayable prepared, {
+    required int gen,
+    Duration? startAt,
+  }) async {
+    final eng = _engine;
+    if (eng == null || !mounted || gen != _openGeneration) {
+      if (prepared.proxySessionId != null) {
+        StreamProxy.instance.closeSession(prepared.proxySessionId!);
+      }
+      return;
+    }
+
+    if (_activeProxySessionId != null &&
+        _activeProxySessionId != prepared.proxySessionId) {
+      StreamProxy.instance.closeSession(_activeProxySessionId!);
+    }
+    _activeProxySessionId = prepared.proxySessionId;
+
+    setState(() {
+      if (prepared.info != null) _playbackInfo = prepared.info;
+      _activeSource = prepared.source;
+      _loading = false;
+    });
+
+    await eng.open(
+      url: prepared.playUrl,
+      headers: prepared.playHeaders,
+      source: prepared.source,
+      startAt: startAt,
+      play: true,
+    );
+    if (!mounted || gen != _openGeneration) return;
+
+    if (prepared.isLocal) {
+      _showToast('离线缓存播放中');
+    } else if (startAt != null && startAt.inSeconds > 10) {
+      _showToast('已为您续播至 ${_fmt(startAt)}');
+    }
+
+    if (prepared.isLocal) return;
+    final adapter = widget.appState.adapter;
+    if (adapter == null) return;
+
+    final openedSource = prepared.source;
+    unawaited(() async {
+      try {
+        final resolvedInfo = prepared.info ??
+            await adapter.getPlaybackInfo(
+              _currentItem.id,
+              mediaSourceId: openedSource.id,
+            );
+        if (!mounted || gen != _openGeneration) return;
+        final matched =
+            _findSourceInList(resolvedInfo.sources, openedSource.id) ??
+                openedSource;
+        setState(() {
+          _playbackInfo = resolvedInfo;
+          if (matched.subtitleTracks.length >=
+              openedSource.subtitleTracks.length) {
+            _activeSource = matched;
+          }
+        });
+        unawaited(_tryAutoSelectSubtitle(gen));
+        await adapter.reportPlaybackStart(
+          itemId: _currentItem.id,
+          mediaSourceId: matched.id,
+          playSessionId: resolvedInfo.playSessionId,
+          position: startAt ?? Duration.zero,
+        );
+      } catch (_) {}
+    }());
+  }
+
+  /// 首屏起播并行化：引擎初始化 与 PlaybackInfo/StreamProxy 预热并发执行，消除串行等待
   Future<void> _bootstrapAndOpen() async {
     final initialSource = _findSourceInList(
       _currentItem.mediaSources,
       widget.initialMediaSourceId,
     );
-    await _mountEngine(_engineKind, initialSource: initialSource);
-    if (!mounted) return;
-    await _openCurrentItem(
-      mediaSourceId: widget.initialMediaSourceId,
-      startAt: _currentItem.playbackPosition.inSeconds > 10
-          ? _currentItem.playbackPosition
-          : null,
-      allowCachedSource: true,
-    );
+    final startAt = _currentItem.playbackPosition.inSeconds > 10
+        ? _currentItem.playbackPosition
+        : null;
+    final gen = ++_openGeneration;
+
+    _aiSubCancel?.cancel();
+    setState(() {
+      _loading = true;
+      _error = null;
+      _startupMs = null;
+      _firstFrameRecorded = false;
+      _openStartedAt = DateTime.now();
+      _userPickedSubtitle = false;
+      _autoSubAppliedGen = -1;
+      _aiSubTranslating = false;
+      _cachedAiSubPath = null;
+      _subtitleLines = const [];
+      _pendingSeekTarget = null;
+      _seekLockUntil = null;
+      _queuedSeekTarget = null;
+    });
+
+    unawaited(_loadDanmakuForCurrentItem(gen));
+
+    try {
+      final mountFut = _mountEngine(_engineKind, initialSource: initialSource);
+      final prepFut = _prepareSourceAndProxy(
+        gen: gen,
+        mediaSourceId: widget.initialMediaSourceId,
+        startAt: startAt,
+        allowCachedSource: true,
+      );
+      final results = await Future.wait<dynamic>([mountFut, prepFut]);
+      if (!mounted || gen != _openGeneration) {
+        final p = results[1] as _PreparedPlayable?;
+        if (p?.proxySessionId != null) {
+          StreamProxy.instance.closeSession(p!.proxySessionId!);
+        }
+        return;
+      }
+      final prepared = results[1] as _PreparedPlayable?;
+      if (prepared == null) return;
+      await _finishOpenPrepared(prepared, gen: gen, startAt: startAt);
+    } catch (e) {
+      if (mounted && gen == _openGeneration) {
+        setState(() {
+          _error = e.toString().replaceFirst('Exception: ', '');
+          _loading = false;
+        });
+      }
+    }
   }
 
   Future<void> _switchEngine(EngineKind target) async {
@@ -533,6 +778,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _error = null;
       _userPickedSubtitle = false;
       _autoSubAppliedGen = -1;
+      _pendingSeekTarget = null;
+      _seekLockUntil = null;
+      _queuedSeekTarget = null;
     });
 
     unawaited(
@@ -544,34 +792,24 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     await _mountEngine(target, initialSource: src);
     if (!mounted) return;
 
-    // 切内核时为新引擎开启独立全新的 StreamProxy 会话（预热片头 + 续播位置），绝不复用旧内核的残留连接
+    // 切内核时为新引擎开启独立全新的 StreamProxy 会话（本地离线文件直读不走代理）
     if (src != null && src.streamUrl.isNotEmpty) {
+      final isLocal = _isLocalFileUrl(src.streamUrl);
       String playUrl = src.streamUrl;
-      Map<String, String> playHeaders = src.headers;
+      Map<String, String> playHeaders = isLocal ? const {} : src.headers;
       if (_activeProxySessionId != null) {
         StreamProxy.instance.closeSession(_activeProxySessionId!);
         _activeProxySessionId = null;
       }
-      if (!kIsWeb && widget.appState.settings.fastStartProxy) {
+      if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
         try {
-          int? estStartByte;
-          final totalDurMs = _duration.inMilliseconds > 0
-              ? _duration.inMilliseconds
-              : _currentItem.runtime.inMilliseconds;
-          final sizeBytes = src.sizeBytes;
-          if (resumePos.inSeconds > 10 &&
-              sizeBytes != null &&
-              sizeBytes > 4 * 1024 * 1024 &&
-              totalDurMs > 0) {
-            final ratio =
-                (resumePos.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
-            estStartByte = (sizeBytes * ratio).round();
-          }
+          final estStartByte =
+              _estimateByteForPosition(resumePos, source: src);
           final handle = await StreamProxy.instance.openSession(
             upstreamUrl: src.streamUrl,
             headers: src.headers,
             container: src.container,
-            knownSizeBytes: sizeBytes,
+            knownSizeBytes: src.sizeBytes,
             estimatedStartByte: estStartByte,
           );
           if (!mounted) {
@@ -611,9 +849,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     Duration? startAt,
     bool allowCachedSource = false,
   }) async {
-    final adapter = widget.appState.adapter;
     final eng = _engine;
-    if (adapter == null || eng == null) return;
+    if (eng == null) return;
     final gen = ++_openGeneration;
 
     _aiSubCancel?.cancel();
@@ -628,124 +865,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _aiSubTranslating = false;
       _cachedAiSubPath = null;
       _subtitleLines = const [];
+      _pendingSeekTarget = null;
+      _seekLockUntil = null;
+      _queuedSeekTarget = null;
     });
 
     // 并行拉取弹幕，完全不阻塞起播
     unawaited(_loadDanmakuForCurrentItem(gen));
 
     try {
-      MediaSourceInfo? source;
-      PlaybackInfoResult? info;
-
-      if (allowCachedSource) {
-        final cached = _findSourceInList(
-          _currentItem.mediaSources,
-          mediaSourceId,
-        );
-        if (cached != null && cached.streamUrl.isNotEmpty) {
-          source = cached;
-        }
-      }
-
-      if (source == null) {
-        info = await adapter.getPlaybackInfo(
-          _currentItem.id,
-          mediaSourceId: mediaSourceId,
-        );
-        if (!mounted || gen != _openGeneration) return;
-        source = _findSourceInList(info.sources, mediaSourceId);
-      }
-
-      if (source == null || source.streamUrl.isEmpty) {
-        throw Exception('未获取到可播放的媒体流地址');
-      }
-
-      String playUrl = source.streamUrl;
-      Map<String, String> playHeaders = source.headers;
-      if (_activeProxySessionId != null) {
-        StreamProxy.instance.closeSession(_activeProxySessionId!);
-        _activeProxySessionId = null;
-      }
-
-      if (!kIsWeb && widget.appState.settings.fastStartProxy) {
-        try {
-          int? estStartByte;
-          final totalDurMs = _currentItem.runtime.inMilliseconds;
-          final sizeBytes = source.sizeBytes;
-          if (startAt != null &&
-              startAt.inSeconds > 10 &&
-              sizeBytes != null &&
-              sizeBytes > 4 * 1024 * 1024 &&
-              totalDurMs > 0) {
-            final ratio =
-                (startAt.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
-            estStartByte = (sizeBytes * ratio).round();
-          }
-          final handle = await StreamProxy.instance.openSession(
-            upstreamUrl: source.streamUrl,
-            headers: source.headers,
-            container: source.container,
-            knownSizeBytes: sizeBytes,
-            estimatedStartByte: estStartByte,
-          );
-          if (!mounted || gen != _openGeneration) {
-            StreamProxy.instance.closeSession(handle.id);
-            return;
-          }
-          _activeProxySessionId = handle.id;
-          playUrl = handle.localUrl;
-          playHeaders = const {};
-        } catch (_) {}
-      }
-
-      if (!mounted || gen != _openGeneration) return;
-      setState(() {
-        if (info != null) _playbackInfo = info;
-        _activeSource = source;
-        _loading = false;
-      });
-
-      await eng.open(
-        url: playUrl,
-        headers: playHeaders,
-        source: source,
+      final prepared = await _prepareSourceAndProxy(
+        gen: gen,
+        mediaSourceId: mediaSourceId,
         startAt: startAt,
-        play: true,
+        allowCachedSource: allowCachedSource,
       );
-      if (!mounted || gen != _openGeneration) return;
-
-      if (startAt != null && startAt.inSeconds > 10 && mounted) {
-        _showToast('已为您续播至 ${_fmt(startAt)}');
-      }
-
-      final openedSource = source;
-      unawaited(() async {
-        try {
-          final resolvedInfo = info ??
-              await adapter.getPlaybackInfo(
-                _currentItem.id,
-                mediaSourceId: openedSource.id,
-              );
-          if (!mounted || gen != _openGeneration) return;
-          final matched =
-              _findSourceInList(resolvedInfo.sources, openedSource.id) ??
-                  openedSource;
-          setState(() {
-            _playbackInfo = resolvedInfo;
-            if (matched.subtitleTracks.length >=
-                openedSource.subtitleTracks.length) {
-              _activeSource = matched;
-            }
-          });
-          unawaited(_tryAutoSelectSubtitle(gen));
-          await adapter.reportPlaybackStart(
-            itemId: _currentItem.id,
-            mediaSourceId: matched.id,
-            playSessionId: resolvedInfo.playSessionId,
-            position: startAt ?? Duration.zero,
-          );
-        } catch (_) {}
-      }());
+      if (prepared == null) return;
+      await _finishOpenPrepared(prepared, gen: gen, startAt: startAt);
     } catch (e) {
       if (mounted && gen == _openGeneration) {
         setState(() {
@@ -1022,6 +1158,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _startProgressReporter() {
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_isOfflinePlayback) return;
       final adapter = widget.appState.adapter;
       final info = _playbackInfo;
       final src = _activeSource;
@@ -1041,14 +1178,21 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void _startStatsTimer() {
     _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      final speed = StreamProxy.instance.currentBytesPerSec;
-      if ((speed - _downloadBytesPerSec).abs() > 1024 || _showStats) {
+      final speed =
+          _isOfflinePlayback ? 0.0 : StreamProxy.instance.currentBytesPerSec;
+      final visible =
+          _controlsVisible || _showStats || _loading || _buffering;
+      if (visible &&
+          ((speed - _downloadBytesPerSec).abs() > 1024 || _showStats)) {
         setState(() => _downloadBytesPerSec = speed);
+      } else {
+        _downloadBytesPerSec = speed;
       }
     });
   }
 
   void _reportStoppedSync() {
+    if (_isOfflinePlayback) return;
     final adapter = widget.appState.adapter;
     final info = _playbackInfo;
     final src = _activeSource;
@@ -1080,12 +1224,50 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _scheduleAutoHide();
   }
 
-  Future<void> _seekBy(Duration delta) async {
-    final targetMs = (_position + delta).inMilliseconds.clamp(
-          0,
-          _duration.inMilliseconds > 0 ? _duration.inMilliseconds : 1 << 30,
-        );
-    await _engine?.seek(Duration(milliseconds: targetMs));
+  /// 零回弹乐观跳转 + 单飞最新覆盖队列 + 代理主动切流预热：
+  /// 连续点按 ±10s 自动叠加（如连点 3 次精准进 30s），拖拽松手后滑块绝不倒退跳回旧位置
+  void _requestSeek(Duration target) {
+    final maxMs =
+        _duration.inMilliseconds > 0 ? _duration.inMilliseconds : (1 << 30);
+    final clamped = Duration(
+      milliseconds: target.inMilliseconds.clamp(0, maxMs),
+    );
+    setState(() {
+      _draggingSlider = false;
+      _position = clamped;
+      _pendingSeekTarget = clamped;
+      _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 2200));
+    });
+    final sid = _activeProxySessionId;
+    if (sid != null && sid.isNotEmpty) {
+      StreamProxy.instance.prepareForSeek(
+        sid,
+        estimatedTargetByte: _estimateByteForPosition(clamped),
+      );
+    }
+    _queuedSeekTarget = clamped;
+    unawaited(_pumpSeekQueue());
+  }
+
+  Future<void> _pumpSeekQueue() async {
+    if (_seekInFlight) return;
+    _seekInFlight = true;
+    try {
+      while (mounted && _queuedSeekTarget != null) {
+        final next = _queuedSeekTarget!;
+        _queuedSeekTarget = null;
+        try {
+          await _engine?.seek(next);
+        } catch (_) {}
+      }
+    } finally {
+      _seekInFlight = false;
+    }
+  }
+
+  void _seekBy(Duration delta) {
+    final base = _queuedSeekTarget ?? _pendingSeekTarget ?? _position;
+    _requestSeek(base + delta);
     _revealControls();
   }
 
@@ -1598,6 +1780,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         const SizedBox(height: 2),
                         Text(
                           [
+                            if (_isOfflinePlayback) '离线缓存',
                             engineTag,
                             if (_activeSource?.resolutionTag.isNotEmpty == true)
                               _activeSource!.resolutionTag,
@@ -1605,7 +1788,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                               _activeSource!.videoRangeTag,
                             if (_activeSource?.sizeLabel.isNotEmpty == true)
                               _activeSource!.sizeLabel,
-                            if (_downloadBytesPerSec > 0)
+                            if (!_isOfflinePlayback && _downloadBytesPerSec > 0)
                               _formatSpeed(_downloadBytesPerSec),
                           ].join(' · '),
                           maxLines: 1,
@@ -1649,7 +1832,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         );
                       },
                     ),
-                  if (isDongwen)
+                  if (isDongwen && !_isOfflinePlayback)
                     TextButton.icon(
                       onPressed: () async {
                         final resumePos = _position;
@@ -1754,11 +1937,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                               });
                             },
                             onChanged: (v) => setState(() => _dragValueMs = v),
-                            onChangeEnd: (v) async {
-                              setState(() => _draggingSlider = false);
-                              await _engine?.seek(
-                                Duration(milliseconds: v.round()),
-                              );
+                            onChangeEnd: (v) {
+                              _requestSeek(Duration(milliseconds: v.round()));
                               _scheduleAutoHide();
                             },
                           ),
@@ -2738,6 +2918,7 @@ class _CinemaSeekBar extends StatelessWidget {
           onHorizontalDragUpdate: (d) =>
               onChanged(_posFromLocal(d.localPosition.dx, w)),
           onHorizontalDragEnd: (_) => onChangeEnd(currentMs),
+          onHorizontalDragCancel: () => onChangeEnd(currentMs),
           child: SizedBox(
             height: 30,
             child: Stack(

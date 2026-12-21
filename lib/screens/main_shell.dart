@@ -8,11 +8,13 @@ import '../models/media_models.dart';
 import '../models/qp_models.dart';
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
+import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/editorial_wordmark.dart';
 import '../widgets/line_switcher_sheet.dart';
 import 'account_screen.dart';
+import 'downloads_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'request_hub_screen.dart';
@@ -300,6 +302,31 @@ class _MainShellState extends State<MainShell> {
                     active: _index == 1 && _jumpFavoritesOnly,
                     onTap: () => _openLibrary(null, favoritesOnly: true),
                   ),
+                  if (!kIsWeb)
+                    AnimatedBuilder(
+                      animation: DownloadService.instance,
+                      builder: (_, __) {
+                        final svc = DownloadService.instance;
+                        final count = svc.activeCount > 0
+                            ? svc.activeCount
+                            : svc.completedCount;
+                        return _sidebarItem(
+                          dw: dw,
+                          icon: CupertinoIcons.arrow_down_circle_fill,
+                          iconColor: svc.activeCount > 0 ? dw.accent : null,
+                          label: count > 0 ? '离线下载 ($count)' : '离线下载',
+                          active: false,
+                          onTap: () {
+                            Navigator.of(context).push(
+                              CinemaPageRoute<void>(
+                                builder: (_) =>
+                                    DownloadsScreen(appState: widget.appState),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    ),
                   if (_hasDongwenPortal)
                     _sidebarItem(
                       dw: dw,

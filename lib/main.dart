@@ -35,7 +35,7 @@ void main() {
         'platforms': ['android', 'windows', 'linux'],
         'global': {
           'subtitle.fonts.dir': fontsDir,
-          'subtitle.seek_on_switch': 1,
+          'subtitle.seek_on_switch': 0,
         },
       },
     );

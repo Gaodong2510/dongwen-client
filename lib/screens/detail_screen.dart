@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -7,11 +8,13 @@ import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
+import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/cinema_rail.dart';
 import '../widgets/cinema_spec_badges.dart';
 import '../widgets/poster_card.dart';
+import 'downloads_screen.dart';
 import 'player_screen.dart';
 
 /// 杂志级极简重构 Apple TV+ / Infuse 8 电影详情页：
@@ -73,6 +76,9 @@ class _DetailScreenState extends State<DetailScreen> {
   Future<void> _loadDetail() async {
     final adapter = widget.appState.adapter;
     if (adapter == null) return;
+    final initialIsSeries = _item.type == MediaItemType.series;
+    // 剧集页并行拉取详情与分季/选集列表，缩短半秒以上加载等待
+    final seasonsFut = initialIsSeries ? _loadSeasons(_item.id) : null;
     try {
       final full = await adapter.getItemDetail(_item.id);
       if (!mounted) return;
@@ -83,7 +89,11 @@ class _DetailScreenState extends State<DetailScreen> {
       });
       _loadSimilar(full);
       if (full.type == MediaItemType.series) {
-        await _loadSeasons(full.id);
+        if (seasonsFut != null) {
+          await seasonsFut;
+        } else {
+          await _loadSeasons(full.id);
+        }
       }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
@@ -167,6 +177,228 @@ class _DetailScreenState extends State<DetailScreen> {
           playlist: _item.type == MediaItemType.series ? _episodes : null,
         ),
       ),
+    );
+  }
+
+  void _openDownloads() {
+    Navigator.of(context).push(
+      CinemaPageRoute<void>(
+        builder: (_) => DownloadsScreen(appState: widget.appState),
+      ),
+    );
+  }
+
+  Future<void> _handleDownloadItem(
+    MediaItem target, {
+    MediaSourceInfo? preferredSource,
+  }) async {
+    final profile = widget.appState.activeProfile;
+    if (profile == null) return;
+    if (!DownloadService.canDownloadForProfile(profile)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(DownloadService.basicTierBlockedMessage),
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
+    final svc = DownloadService.instance;
+    final existing = svc.findByItemId(
+      target.id,
+      mediaSourceId: preferredSource?.id,
+    );
+    if (existing != null) {
+      if (existing.status == DownloadStatus.completed) {
+        final offlineItem = svc.toOfflineMediaItem(existing);
+        if (!mounted) return;
+        Navigator.of(context).push(
+          PlayerPageRoute<void>(
+            builder: (_) => PlayerScreen(
+              appState: widget.appState,
+              item: offlineItem,
+            ),
+          ),
+        );
+        return;
+      }
+      if (existing.isActive) {
+        _openDownloads();
+        return;
+      }
+      svc.resume(existing.id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已继续下载「${target.displayTitle}」'),
+            action: SnackBarAction(label: '查看', onPressed: _openDownloads),
+          ),
+        );
+      }
+      return;
+    }
+
+    MediaSourceInfo? source = preferredSource ??
+        (target.mediaSources.isNotEmpty ? target.mediaSources.first : null);
+    if (source == null || source.streamUrl.isEmpty) {
+      final adapter = widget.appState.adapter;
+      if (adapter == null) return;
+      try {
+        final info = await adapter.getPlaybackInfo(target.id);
+        source = info.primarySource;
+      } catch (_) {}
+    }
+    if (source == null || source.streamUrl.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未获取到可下载的媒体源，请稍后重试')),
+        );
+      }
+      return;
+    }
+
+    try {
+      await svc.enqueue(profile: profile, item: target, source: source);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已加入离线下载：${target.displayTitle}'),
+          action: SnackBarAction(label: '管理下载', onPressed: _openDownloads),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Widget _buildDownloadActionButton({
+    required MediaItem target,
+    MediaSourceInfo? source,
+    required bool isWide,
+    bool compact = false,
+  }) {
+    final canDownload =
+        DownloadService.canDownloadForProfile(widget.appState.activeProfile);
+    return AnimatedBuilder(
+      animation: DownloadService.instance,
+      builder: (context, _) {
+        final task = DownloadService.instance.findByItemId(
+          target.id,
+          mediaSourceId: source?.id,
+        );
+        final status = task?.status;
+
+        Widget iconWidget;
+        String label = '下载';
+        Color borderColor = Colors.white.withValues(alpha: 0.18);
+        if (status == DownloadStatus.completed) {
+          iconWidget = const Icon(
+            CupertinoIcons.checkmark_alt_circle_fill,
+            size: 19,
+            color: DongwenColors.success,
+          );
+          label = '已缓存';
+          borderColor = DongwenColors.success.withValues(alpha: 0.45);
+        } else if (status == DownloadStatus.downloading ||
+            status == DownloadStatus.queued) {
+          final prog = (task != null && task.totalBytes > 0) ? task.progress : null;
+          iconWidget = SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              value: prog,
+              strokeWidth: 2.2,
+              color: DongwenColors.accent,
+              backgroundColor: Colors.white24,
+            ),
+          );
+          label = prog != null ? '${(prog * 100).round()}%' : '队列中';
+          borderColor = DongwenColors.accent.withValues(alpha: 0.45);
+        } else if (status == DownloadStatus.paused ||
+            status == DownloadStatus.failed) {
+          iconWidget = Icon(
+            CupertinoIcons.arrow_clockwise,
+            size: 18,
+            color: status == DownloadStatus.failed
+                ? DongwenColors.danger
+                : DongwenColors.warning,
+          );
+          label = status == DownloadStatus.failed ? '重试' : '继续';
+        } else {
+          iconWidget = Icon(
+            CupertinoIcons.arrow_down_to_line,
+            size: compact ? 18 : 19,
+            color: canDownload
+                ? (compact ? context.dw.textSecondary : Colors.white)
+                : (compact ? context.dw.textFaint : Colors.white54),
+          );
+        }
+
+        if (compact) {
+          return IconButton(
+            tooltip: status == DownloadStatus.completed ? '离线播放' : '离线下载',
+            onPressed: () => unawaited(
+              _handleDownloadItem(target, preferredSource: source),
+            ),
+            icon: iconWidget,
+          );
+        }
+
+        if (!isWide) {
+          return CinemaPressScale(
+            onTap: () => unawaited(
+              _handleDownloadItem(target, preferredSource: source),
+            ),
+            child: Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: borderColor, width: 0.6),
+              ),
+              alignment: Alignment.center,
+              child: iconWidget,
+            ),
+          );
+        }
+
+        return CinemaPressScale(
+          onTap: () => unawaited(
+            _handleDownloadItem(target, preferredSource: source),
+          ),
+          child: Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: borderColor, width: 0.6),
+            ),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                iconWidget,
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -954,6 +1186,14 @@ class _DetailScreenState extends State<DetailScreen> {
             ),
           ),
           versionBtn,
+          if (!isSeries && !kIsWeb) ...[
+            const SizedBox(width: 10),
+            _buildDownloadActionButton(
+              target: _item,
+              source: currentSource,
+              isWide: false,
+            ),
+          ],
           const SizedBox(width: 10),
           CinemaPressScale(
             onTap: _toggleFav,
@@ -1027,6 +1267,14 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
         ),
         versionBtn,
+        if (!isSeries && !kIsWeb) ...[
+          const SizedBox(width: 10),
+          _buildDownloadActionButton(
+            target: _item,
+            source: currentSource,
+            isWide: true,
+          ),
+        ],
         const SizedBox(width: 10),
         CinemaPressScale(
           onTap: _toggleFav,
@@ -1645,6 +1893,12 @@ class _DetailScreenState extends State<DetailScreen> {
                           ],
                         ),
                       ),
+                      if (!kIsWeb)
+                        _buildDownloadActionButton(
+                          target: ep,
+                          isWide: isWide,
+                          compact: true,
+                        ),
                     ],
                   ),
                 ),

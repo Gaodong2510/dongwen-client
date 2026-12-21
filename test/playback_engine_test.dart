@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dongwen/models/media_models.dart';
+import 'package:dongwen/models/server_profile.dart';
 import 'package:dongwen/services/danmaku_service.dart';
+import 'package:dongwen/services/download_service.dart';
 import 'package:dongwen/services/storage_service.dart';
 import 'package:dongwen/services/stream_proxy.dart';
 import 'package:dongwen/services/subtitle_helper.dart';
@@ -513,6 +515,475 @@ void main() {
       } finally {
         client.close(force: true);
         await upstream.close(force: true);
+      }
+    });
+
+    test('protects startup chunks from MP4 large tail moov probe eviction', () async {
+      const fileSize = 80 * 1024 * 1024; // 80 MB virtual 4K MP4
+      int chunk0Hits = 0;
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        if (start == 0) chunk0Hits++;
+        final len = (end - start + 1).clamp(0, 2 * 1024 * 1024);
+        final buf = Uint8List(len);
+        for (int i = 0; i < len; i++) {
+          buf[i] = ((start + i) * 7 + 3) & 0xFF;
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-${start + len - 1}/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(buf);
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/xueba_4k.mp4',
+          headers: const {},
+          container: 'mp4',
+          knownSizeBytes: fileSize,
+        );
+
+        Future<Uint8List> getRange(int s, int e) async {
+          final req = await client.getUrl(Uri.parse(handle.localUrl));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
+          final resp = await req.close();
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp) {
+            b.add(c);
+          }
+          return b.toBytes();
+        }
+
+        // 1. Read startup header & chunk 0
+        final h1 = await getRange(0, 65535);
+        expect(h1.length, 65536);
+        final hitsAfterHead = chunk0Hits;
+        expect(hitsAfterHead, 1);
+
+        // 2. Simulate FFmpeg reading large tail MP4 moov at EOF - 10 MB
+        const moovStart = fileSize - 10 * 1024 * 1024;
+        final moov = await getRange(moovStart, moovStart + 2 * 1024 * 1024 - 1);
+        expect(moov.length, 2 * 1024 * 1024);
+        expect(moov[0], equals((moovStart * 7 + 3) & 0xFF));
+
+        // 3. Read chunk 0 & chunk 1 again — MUST hit pinned memory cache (zero re-fetch)
+        final h2 = await getRange(0, 128 * 1024 - 1);
+        expect(h2.length, 128 * 1024);
+        expect(chunk0Hits, equals(hitsAfterHead));
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+
+    test('caches 302 direct-link redirect across chunks and strips cross-origin auth headers', () async {
+      const fileSize = 6 * 1024 * 1024;
+      int originHits = 0;
+      int storageHits = 0;
+      bool leakedAuth = false;
+
+      final storage = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      storage.listen((req) async {
+        storageHits++;
+        if (req.headers.value('authorization') != null ||
+            req.headers.value('x-emby-token') != null ||
+            req.headers.value('x-emby-authorization') != null ||
+            req.headers.value('cookie') != null) {
+          leakedAuth = true;
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        final len = end - start + 1;
+        final buf = Uint8List(len);
+        for (int i = 0; i < len; i++) {
+          buf[i] = ((start + i) * 11 + 5) & 0xFF;
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(buf);
+        await req.response.close();
+      });
+
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      origin.listen((req) async {
+        originHits++;
+        req.response.statusCode = HttpStatus.found;
+        req.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${storage.port}/cloud/direct.mkv?sign=ok',
+        );
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${origin.port}/emby/Videos/kid302/stream.mkv',
+          headers: const {
+            'Authorization': 'MediaBrowser Token="secret"',
+            'X-Emby-Token': 'secret',
+            'X-Emby-Authorization': 'MediaBrowser Token="secret"',
+            'Cookie': 'sid=abc',
+          },
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+        );
+
+        Future<Uint8List> getRange(int s, int e) async {
+          final req = await client.getUrl(Uri.parse(handle.localUrl));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
+          final resp = await req.close();
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp) {
+            b.add(c);
+          }
+          return b.toBytes();
+        }
+
+        final part1 = await getRange(0, 2 * 1024 * 1024 - 1);
+        final part2 = await getRange(3 * 1024 * 1024, 4 * 1024 * 1024 - 1);
+        expect(part1[0], equals(5));
+        expect(part2[0], equals(((3 * 1024 * 1024) * 11 + 5) & 0xFF));
+        expect(leakedAuth, isFalse);
+        expect(storageHits, greaterThanOrEqualTo(3));
+        // 302 resolved once and cached across subsequent chunks
+        expect(originHits, equals(1));
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await origin.close(force: true);
+        await storage.close(force: true);
+      }
+    });
+
+    test('prepareForSeek prewarms target region and serves bytes accurately', () async {
+      const fileSize = 20 * 1024 * 1024;
+      final requestedStarts = <int>[];
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        requestedStarts.add(start);
+        final len = end - start + 1;
+        final buf = Uint8List(len);
+        for (int i = 0; i < len; i++) {
+          buf[i] = ((start + i) * 5 + 1) & 0xFF;
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(buf);
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/seek_demo.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        const targetByte = 15 * 1024 * 1024;
+        StreamProxy.instance.prepareForSeek(
+          handle.id,
+          estimatedTargetByte: targetByte,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(requestedStarts, contains(targetByte));
+
+        final req = await client.getUrl(Uri.parse(handle.localUrl));
+        req.headers.set(
+          HttpHeaders.rangeHeader,
+          'bytes=$targetByte-${targetByte + 65535}',
+        );
+        final resp = await req.close();
+        expect(resp.statusCode, HttpStatus.partialContent);
+        final b = BytesBuilder(copy: false);
+        await for (final c in resp) {
+          b.add(c);
+        }
+        final data = b.toBytes();
+        expect(data.length, 65536);
+        expect(data[0], equals((targetByte * 5 + 1) & 0xFF));
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+  });
+
+  group('DownloadService tier policy & resumable Range downloader', () {
+    ServerProfile makeProfile({
+      required ServerType type,
+      String? planTier,
+      bool isAdmin = false,
+      String url = 'http://127.0.0.1:8096',
+    }) {
+      return ServerProfile(
+        id: 'p_${type.name}_${planTier ?? 'none'}',
+        name: 'Test',
+        type: type,
+        serverUrl: url,
+        accessToken: 'tok123',
+        userId: 'u1',
+        username: 'tester',
+        dongwen: type == ServerType.dongwen
+            ? DongwenAccountMeta(
+                portalToken: 'ptok',
+                username: 'tester',
+                planTier: planTier,
+                isAdmin: isAdmin,
+              )
+            : null,
+      );
+    }
+
+    test('enforces Basic (phoenix) tier download block while allowing Lite/Premium/Admin/third-party', () {
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.dongwen, planTier: 'phoenix'),
+        ),
+        isFalse,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.dongwen, planTier: 'basic'),
+        ),
+        isFalse,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.dongwen, planTier: 'phoenix', isAdmin: true),
+        ),
+        isTrue,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.dongwen, planTier: 'lite'),
+        ),
+        isTrue,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.dongwen, planTier: 'premium'),
+        ),
+        isTrue,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.emby),
+        ),
+        isTrue,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.jellyfin),
+        ),
+        isTrue,
+      );
+      expect(
+        DownloadService.canDownloadForProfile(
+          makeProfile(type: ServerType.plex),
+        ),
+        isTrue,
+      );
+    });
+
+    test('supports resumable HTTP Range download with 302 auth strip and honors server 403 block', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('dw_dl_test_');
+      const totalSize = 512 * 1024;
+      final payload = Uint8List(totalSize);
+      for (int i = 0; i < totalSize; i++) {
+        payload[i] = (i * 19 + 9) & 0xFF;
+      }
+
+      bool authLeaked = false;
+      final rangesSeen = <String>[];
+      final storage = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      storage.listen((req) async {
+        if (req.headers.value('authorization') != null ||
+            req.headers.value('x-emby-token') != null) {
+          authLeaked = true;
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        if (rng != null) rangesSeen.add(rng);
+        int start = 0;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-').firstMatch(rng);
+          if (m != null) start = int.parse(m.group(1)!);
+        }
+        req.response.statusCode =
+            start > 0 ? HttpStatus.partialContent : HttpStatus.ok;
+        if (start > 0) {
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-${totalSize - 1}/$totalSize',
+          );
+        }
+        req.response.headers.contentLength = totalSize - start;
+        req.response.add(Uint8List.sublistView(payload, start, totalSize));
+        await req.response.close();
+      });
+
+      final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      origin.listen((req) async {
+        if (req.uri.path.contains('blocked_item')) {
+          req.response.statusCode = HttpStatus.forbidden;
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = HttpStatus.found;
+        req.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${storage.port}/file.mkv',
+        );
+        await req.response.close();
+      });
+
+      try {
+        final svc = DownloadService.forTest(baseDir: tmpDir);
+        await svc.init();
+
+        final profile = makeProfile(
+          type: ServerType.dongwen,
+          planTier: 'premium',
+          url: 'http://127.0.0.1:${origin.port}',
+        );
+
+        // Pre-seed first 200 KB into .part to verify Range resume!
+        final partFile = File('${tmpDir.path}${Platform.pathSeparator}item1_ms1.mkv.part');
+        await partFile.writeAsBytes(Uint8List.sublistView(payload, 0, 200 * 1024));
+
+        const item = MediaItem(
+          id: 'item1',
+          name: 'Test Movie',
+          type: MediaItemType.movie,
+        );
+        final source = MediaSourceInfo(
+          id: 'ms1',
+          name: 'Test.Movie.4K.mkv',
+          container: 'mkv',
+          streamUrl: 'http://127.0.0.1:${origin.port}/stream.mkv',
+          sizeBytes: totalSize,
+          headers: const {
+            'Authorization': 'MediaBrowser Token="secret"',
+            'X-Emby-Token': 'secret',
+          },
+        );
+
+        final task = await svc.enqueue(
+          profile: profile,
+          item: item,
+          source: source,
+        );
+
+        // Wait up to 3 seconds for completion
+        for (int i = 0; i < 60 && task.status != DownloadStatus.completed; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+
+        expect(task.status, DownloadStatus.completed);
+        expect(authLeaked, isFalse);
+        expect(rangesSeen, contains('bytes=${200 * 1024}-'));
+        final saved = await File(task.localPath).readAsBytes();
+        expect(saved, equals(payload));
+
+        final offlineItem = svc.toOfflineMediaItem(task);
+        expect(offlineItem.mediaSources.first.streamUrl, equals(task.localPath));
+
+        // Server 403 block must fail cleanly without falling back to streamUrl
+        const blockedItem = MediaItem(
+          id: 'blocked_item',
+          name: 'Blocked Movie',
+          type: MediaItemType.movie,
+        );
+        final blockedTask = await svc.enqueue(
+          profile: profile,
+          item: blockedItem,
+          source: MediaSourceInfo(
+            id: 'ms2',
+            name: 'Blocked.mkv',
+            container: 'mkv',
+            streamUrl: 'http://127.0.0.1:${storage.port}/file.mkv',
+          ),
+        );
+        for (int i = 0; i < 60 && blockedTask.status != DownloadStatus.failed; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(blockedTask.status, DownloadStatus.failed);
+        expect(blockedTask.errorMessage, contains('Basic'));
+      } finally {
+        await origin.close(force: true);
+        await storage.close(force: true);
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
       }
     });
   });

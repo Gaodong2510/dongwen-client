@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/server_profile.dart';
 import '../services/dongwen_api.dart';
+import '../services/download_service.dart';
 import '../services/emby_jellyfin_adapter.dart';
 import '../services/media_adapter.dart';
 import '../services/plex_adapter.dart';
@@ -65,6 +66,7 @@ class AppState extends ChangeNotifier {
     _profiles = await _storage.loadProfiles();
     _activeProfileId = await _storage.loadActiveProfileId();
     _rebuildAdapter();
+    unawaited(DownloadService.instance.init());
     _initialized = true;
     notifyListeners();
 

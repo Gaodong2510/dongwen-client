@@ -93,7 +93,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.3 Media3")
+        .setUserAgent("Dongwen Player/2.2.4 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
@@ -126,10 +126,10 @@ class DongwenExoPlayerView(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000, // minBufferMs（更充裕的稳态防抖缓冲）
-                90_000, // maxBufferMs
-                1_500,  // bufferForPlaybackMs（兼顾极速起播与首秒丝滑不掉帧）
-                2_500   // bufferForPlaybackAfterRebufferMs
+                20_000, // minBufferMs
+                75_000, // maxBufferMs
+                600,    // bufferForPlaybackMs（极速起播，首帧延迟立减 0.9s）
+                1_200   // bufferForPlaybackAfterRebufferMs（拖拽后秒恢复播放）
             )
             .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -144,8 +144,8 @@ class DongwenExoPlayerView(
             .setLoadControl(loadControl)
             .build()
 
-        // 中间续播与拖拽直接吸附最近关键帧，避免解码大量中间帧导致黑屏久等
-        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        // 中间续播与拖拽直接吸附前序最近关键帧，零等待后续关键帧
+        exo.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
         exo.setVideoSurfaceView(surfaceView)
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -354,7 +354,12 @@ class DongwenExoPlayerView(
     }
 
     private fun buildMediaItem(url: String): MediaItem {
-        val builder = MediaItem.Builder().setUri(Uri.parse(url))
+        val parsedUri = if (url.startsWith("/")) {
+            Uri.fromFile(java.io.File(url))
+        } else {
+            Uri.parse(url)
+        }
+        val builder = MediaItem.Builder().setUri(parsedUri)
         if (externalSubs.isNotEmpty()) {
             builder.setSubtitleConfigurations(externalSubs.toList())
         }

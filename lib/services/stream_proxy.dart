@@ -4,25 +4,29 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
-/// 影院级后台 Isolate 多连接并发分片预取代理（127.0.0.1）：
+/// 影院级后台 Isolate 智能分片预取代理（127.0.0.1）：
 ///
-/// 1. 独立后台 Isolate 运行：将 6 路并发 HTTPS TLS 解密、分片内存拷贝与本地回环服务器
-///    完全隔离出 Flutter UI 主线程，彻底消除 120Hz 画面与三引擎的 GC 抖动卡顿。
-/// 2. 多连接安全保护窗口：记录每一个活跃读连接所在分片，绝不互相淘汰/取消正在读的分片，
-///    且仅由最新主播放连接驱动预取滑动窗口，根治「从中间续播时头探测连接与跳转连接互杀分片
-///    导致一直缓冲黑屏」的顽疾。
-/// 3. 智能续播预热：从中间续播时并发预热文件头（chunk 0）+ 尾索引（512KB Cues/moov）
-///    + 续播估算字节附近分片，实现秒开与秒切。
+/// v2.2.4 核心优化：
+/// 1. 独立后台 Isolate 运行：将并发 HTTPS TLS 解密、分片内存拷贝与本地回环服务器
+///    完全隔离出 Flutter UI 主线程，消除 120Hz 画面与三引擎的 GC 抖动卡顿。
+/// 2. 1MB 精细分片 + 两段式首帧优先并发爬坡（1 -> 2 -> 4 路）：
+///    起播/拖拽瞬间由单路全力冲刺阻塞解码的当前分片（杜绝 6 路抢带宽导致 #1 饿死 9 秒），
+///    首 256KB 到达即开第 2 路，768KB 到达后拉满 4 路并发预读 24MB 滑动窗口。
+/// 3. MP4 大尾 moov / MKV 尾索引保护罩 + 前 2MB 固定钉扎 + 350ms 延迟尾预热：
+///    超过 64MB 的视频读取末尾 24MB 索引时，绝不抢占主播放游标、绝不淘汰起播分片。
+/// 4. 302 网盘直链跨分片 8 分钟缓存 + 跨域剥离敏感鉴权头（Authorization / X-Emby-Token），
+///    彻底避免每个分片重复走 302 解析以及网盘预签名 URL 400/403 拒接。
+/// 5. 主动 `prepareForSeek` 提示：拖拽松手瞬间即刻取消旧预取并预热目标位置分片。
 class StreamProxy {
   StreamProxy._();
 
   static final StreamProxy instance = StreamProxy._();
 
-  static const int chunkSizeBytes = 2 * 1024 * 1024; // 2 MB / 片
-  static const int maxConcurrentWorkers = 6; // 6 路并发拉流
-  static const int prefetchAheadChunks = 16; // 向前最多预取 32 MB
-  static const int keepBehindChunks = 2; // 向后保留 4 MB 方便微调回退
-  static const int _tailCacheBytes = 512 * 1024; // 512 KB 尾部索引
+  static const int chunkSizeBytes = 1024 * 1024; // 1 MB / 片（更低首包与拖拽延迟）
+  static const int maxConcurrentWorkers = 4; // 稳态 4 路并发（避免晚高峰单线抢带宽）
+  static const int prefetchAheadChunks = 24; // 向前最多预取 24 MB
+  static const int keepBehindChunks = 4; // 向后保留 4 MB 方便微调回退
+  static const int _tailCacheBytes = 1024 * 1024; // 1 MB 尾部索引缓存
   static const int _minParallelFileBytes = 4 * 1024 * 1024; // 4 MB 以上启用分片加速
 
   SendPort? _workerSendPort;
@@ -95,7 +99,7 @@ class StreamProxy {
     return comp.future;
   }
 
-  /// 注册播放会话并立即启动 Tail + 头部（及续播估算位置）多路并发预热
+  /// 注册播放会话并立即启动首帧优先分片预热
   Future<ProxySessionHandle> openSession({
     required String upstreamUrl,
     required Map<String, String> headers,
@@ -121,6 +125,16 @@ class StreamProxy {
       id: (raw['id'] ?? '').toString(),
       localUrl: (raw['localUrl'] ?? upstreamUrl).toString(),
     );
+  }
+
+  /// 用户拖拽进度条或触发跳转前主动通知代理：立即释放旧预取并抢占目标位置分片
+  void prepareForSeek(String sessionId, {int? estimatedTargetByte}) {
+    if (sessionId.isEmpty) return;
+    _workerSendPort?.send({
+      'cmd': 'seek_hint',
+      'id': sessionId,
+      'estimatedTargetByte': estimatedTargetByte,
+    });
   }
 
   void closeSession(String sessionId) {
@@ -167,7 +181,7 @@ class _ProxyWorker {
     _client = HttpClient()
       ..idleTimeout = const Duration(seconds: 45)
       ..connectionTimeout = const Duration(seconds: 15)
-      ..maxConnectionsPerHost = 14
+      ..maxConnectionsPerHost = 10
       ..autoUncompress = false;
 
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -262,6 +276,10 @@ class _ProxyWorker {
             },
           });
         }
+      } else if (cmd == 'seek_hint') {
+        final id = (raw['id'] ?? '').toString();
+        final targetByte = raw['estimatedTargetByte'] as int?;
+        _sessions[id]?.onSeekHint(estimatedTargetByte: targetByte);
       } else if (cmd == 'close') {
         final id = (raw['id'] ?? '').toString();
         _sessions.remove(id)?.dispose();
@@ -308,7 +326,7 @@ class _ProxyWorker {
   }
 }
 
-/// 单块 2MB 渐进缓冲：支持边下载边读，首个 TCP 包到达即零等待喂给播放器
+/// 单块 1MB 渐进缓冲：支持边下载边读，首个 TCP 包到达即零等待喂给播放器
 class _ChunkSlot {
   _ChunkSlot({
     required this.index,
@@ -414,6 +432,9 @@ class _ProxySession {
     required this.onBytes,
   });
 
+  static const Duration _directUriTtl = Duration(minutes: 8);
+  static const int _maxRedirects = 5;
+
   final String id;
   final Uri upstreamUri;
   final Map<String, String> headers;
@@ -426,9 +447,17 @@ class _ProxySession {
   int? _fileSize;
   String _contentType = 'video/x-matroska';
 
+  // 302 网盘直链缓存（8 分钟内所有分片直连云存储，跳过重复 302 解析）
+  Uri? _resolvedDirectUri;
+  DateTime? _resolvedDirectAt;
+
+  // 尾部索引（MKV Cues / MP4 小 moov）延迟预热，避免 t=0 抢占首帧带宽
   int _tailStart = -1;
   Completer<Uint8List?>? _tailCompleter;
   Uint8List? _tailBytes;
+  bool _tailStarted = false;
+  Timer? _tailTimer;
+  Timer? _headTimer;
 
   /// 并发分片缓存表（chunkIndex -> _ChunkSlot）
   final Map<int, _ChunkSlot> _chunks = {};
@@ -456,24 +485,88 @@ class _ProxySession {
     _tailStart = max(0, size - StreamProxy._tailCacheBytes);
     _tailCompleter = Completer<Uint8List?>();
 
-    // 1. 立即并发拉取尾部索引（MKV Cues / MP4 moov）
-    unawaited(_fetchTail(_tailStart, size - 1));
+    // 1. 延迟 350ms 拉取尾部索引，优先让首帧/续播分片独享 100% 下行带宽；
+    //    若播放器提前请求尾部，serve() 会立刻触发 _ensureTailStarted()
+    _tailTimer = Timer(const Duration(milliseconds: 350), _ensureTailStarted);
 
-    // 2. 始终预热 chunk 0（容器头），如果是中间续播则同时预热续播点附近分片！
-    _ensureChunk(0);
+    // 2. 中间续播时优先冲刺续播点，80ms 后再并行预热 chunk 0（片头容器头）；
+    //    从头起播时仅先发 chunk 0（由两段式爬坡逐步拉升至 4 路）
     final est = estimatedStartByte;
     if (est != null && est > StreamProxy.chunkSizeBytes * 2 && est < size) {
       final resumeChunk =
           (est ~/ StreamProxy.chunkSizeBytes).clamp(0, _totalChunks - 1);
       _activeCursorChunk = resumeChunk;
       _schedulePrefetch(resumeChunk);
+      _headTimer = Timer(const Duration(milliseconds: 80), () {
+        if (!disposed) _ensureChunk(0);
+      });
     } else {
       _activeCursorChunk = 0;
       _schedulePrefetch(0);
     }
   }
 
-  void _applyHeaders(HttpClientRequest req, {String? range}) {
+  void _ensureTailStarted() {
+    if (_tailStarted || disposed || _tailStart < 0 || _fileSize == null) {
+      return;
+    }
+    _tailStarted = true;
+    _tailTimer?.cancel();
+    _tailTimer = null;
+    _tailCompleter ??= Completer<Uint8List?>();
+    unawaited(_fetchTail(_tailStart, _fileSize! - 1));
+  }
+
+  /// 拖拽或跳播提示：立刻终止旧的冗余预取，释放带宽给新目标分片
+  void onSeekHint({int? estimatedTargetByte}) {
+    if (disposed) return;
+    _latestMainReaderId = 0;
+
+    final sz = _fileSize;
+    int? targetChunk;
+    if (estimatedTargetByte != null &&
+        sz != null &&
+        sz >= StreamProxy._minParallelFileBytes &&
+        estimatedTargetByte >= 0 &&
+        estimatedTargetByte < sz) {
+      targetChunk = (estimatedTargetByte ~/ StreamProxy.chunkSizeBytes)
+          .clamp(0, max(0, _totalChunks - 1));
+    }
+
+    final toCancel = <int>[];
+    for (final idx in _inFlightChunks) {
+      if (idx == 0 || idx == 1) continue; // 始终保留前 2MB 文件头
+      if (targetChunk != null &&
+          idx >= targetChunk - 1 &&
+          idx <= targetChunk + 2) {
+        continue;
+      }
+      toCancel.add(idx);
+    }
+    for (final idx in toCancel) {
+      final slot = _chunks.remove(idx);
+      slot?.cancel();
+      _inFlightChunks.remove(idx);
+    }
+
+    if (targetChunk != null) {
+      _activeCursorChunk = targetChunk;
+      _schedulePrefetch(targetChunk);
+    }
+  }
+
+  bool _isSameOrigin(Uri a, Uri b) {
+    return a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        a.port == b.port;
+  }
+
+  void _applyHeaders(
+    HttpClientRequest req, {
+    required Uri targetUri,
+    String? range,
+  }) {
+    final sameOrigin = _isSameOrigin(upstreamUri, targetUri);
     headers.forEach((k, v) {
       final lk = k.toLowerCase();
       if (lk == 'host' ||
@@ -483,17 +576,107 @@ class _ProxySession {
           lk == 'content-length') {
         return;
       }
+      // 跨域 302 跳转网盘/对象存储时剥离源站鉴权头，防止预签名 URL 报 400/401/403
+      if (!sameOrigin &&
+          (lk == 'authorization' ||
+              lk == 'x-emby-authorization' ||
+              lk == 'x-emby-token' ||
+              lk == 'x-plex-token' ||
+              lk == 'cookie')) {
+        return;
+      }
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.3');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.4');
     if (range != null) {
       req.headers.set(HttpHeaders.rangeHeader, range);
     }
   }
 
+  /// 统一上游请求入口：支持 302 直链 8 分钟跨分片缓存 + 跨域鉴权头自动剥离 + 失效自动回源重签
+  Future<({HttpClientRequest req, HttpClientResponse resp, Uri finalUri})>
+      _openUpstreamRequest({
+    required String method,
+    String? range,
+    void Function(HttpClientRequest req)? onReq,
+  }) async {
+    final now = DateTime.now();
+    final hasValidCache = _resolvedDirectUri != null &&
+        _resolvedDirectAt != null &&
+        now.difference(_resolvedDirectAt!) < _directUriTtl;
+    Uri currentUri = hasValidCache ? _resolvedDirectUri! : upstreamUri;
+    bool usedCachedDirect = hasValidCache;
+
+    int hops = 0;
+    while (true) {
+      final req = method == 'HEAD'
+          ? await client.headUrl(currentUri)
+          : await client.getUrl(currentUri);
+      req.followRedirects = false;
+      onReq?.call(req);
+      _activeRequests.add(req);
+      _applyHeaders(req, targetUri: currentUri, range: range);
+
+      final HttpClientResponse resp;
+      try {
+        resp = await req.close();
+      } catch (_) {
+        _activeRequests.remove(req);
+        rethrow;
+      }
+
+      final code = resp.statusCode;
+      if ((code == HttpStatus.movedPermanently ||
+              code == HttpStatus.found ||
+              code == HttpStatus.seeOther ||
+              code == HttpStatus.temporaryRedirect ||
+              code == HttpStatus.permanentRedirect) &&
+          hops < _maxRedirects) {
+        final loc = resp.headers.value(HttpHeaders.locationHeader);
+        unawaited(resp.drain<void>().catchError((_) {}));
+        _activeRequests.remove(req);
+        if (loc != null && loc.isNotEmpty) {
+          currentUri = currentUri.resolve(loc);
+          _resolvedDirectUri = currentUri;
+          _resolvedDirectAt = DateTime.now();
+          hops++;
+          continue;
+        }
+      }
+
+      // 缓存的网盘直链如果过期（401/403/404/410），立即清缓存回源重新拿新直链
+      if (usedCachedDirect &&
+          (code == HttpStatus.unauthorized ||
+              code == HttpStatus.forbidden ||
+              code == HttpStatus.notFound ||
+              code == HttpStatus.gone)) {
+        unawaited(resp.drain<void>().catchError((_) {}));
+        _activeRequests.remove(req);
+        _resolvedDirectUri = null;
+        _resolvedDirectAt = null;
+        usedCachedDirect = false;
+        currentUri = upstreamUri;
+        hops = 0;
+        continue;
+      }
+
+      return (req: req, resp: resp, finalUri: currentUri);
+    }
+  }
+
+  /// 大文件末尾 24MB 索引探针识别（如 18GB 4K MP4 的尾置 moov / MKV Cues）：
+  /// 只要当前主播放点远离 EOF（> 48MB），末尾探测绝不篡夺预取游标、绝不淘汰起播分片！
+  bool _isTailIndexProbe(int byteStart) {
+    final sz = _fileSize;
+    if (sz == null || sz <= 64 * 1024 * 1024) return false;
+    if (byteStart < sz - 24 * 1024 * 1024) return false;
+    final activeByte = _activeCursorChunk * StreamProxy.chunkSizeBytes;
+    return activeByte < sz - 48 * 1024 * 1024;
+  }
+
   bool _isChunkProtectedByReaders(int chunkIdx) {
-    if (chunkIdx == 0) return true; // 始终保留文件头 chunk 0
+    if (chunkIdx == 0 || chunkIdx == 1) return true; // 始终钉扎前 2MB 容器头
     for (final rc in _readerChunks.values) {
       if (chunkIdx >= rc - 1 && chunkIdx <= rc + 2) {
         return true;
@@ -521,6 +704,10 @@ class _ProxySession {
     }
   }
 
+  /// 两段式首帧优先并发爬坡：
+  /// - 阻塞解码的 fromChunk 尚未收到 256KB：仅发 fromChunk（1 路独占全部下行带宽）
+  /// - 收到 256KB ~ 768KB：升至 2 路并发（预热 fromChunk + 1）
+  /// - 达到 768KB 或完成：全面展开至 4 路并发预读 24MB 滑动窗口
   void _schedulePrefetch(int fromChunk) {
     if (disposed) return;
     final total = _totalChunks;
@@ -529,13 +716,27 @@ class _ProxySession {
     _activeCursorChunk = fromChunk;
     _evictOutOfWindow(fromChunk);
 
-    final windowEnd = min(
-      total - 1,
-      fromChunk + StreamProxy.prefetchAheadChunks - 1,
-    );
+    var curSlot = _chunks[fromChunk];
+    if (curSlot == null || curSlot.isCancelled || curSlot.error != null) {
+      // 紧急阻塞分片立即发起，不受预取并发上限拖延
+      curSlot = _startChunkFetch(fromChunk);
+    }
 
-    for (int idx = fromChunk; idx <= windowEnd; idx++) {
-      if (_inFlightChunks.length >= StreamProxy.maxConcurrentWorkers) break;
+    final int allowedWorkers;
+    final int scanEnd;
+    if (!curSlot.isDone && curSlot.length < 256 * 1024) {
+      allowedWorkers = 1;
+      scanEnd = fromChunk;
+    } else if (!curSlot.isDone && curSlot.length < 768 * 1024) {
+      allowedWorkers = 2;
+      scanEnd = min(total - 1, fromChunk + 1);
+    } else {
+      allowedWorkers = StreamProxy.maxConcurrentWorkers;
+      scanEnd = min(total - 1, fromChunk + StreamProxy.prefetchAheadChunks - 1);
+    }
+
+    for (int idx = fromChunk + 1; idx <= scanEnd; idx++) {
+      if (_inFlightChunks.length >= allowedWorkers) break;
       final existing = _chunks[idx];
       if (existing != null && !existing.isCancelled && existing.error == null) {
         continue;
@@ -569,6 +770,8 @@ class _ProxySession {
 
   Future<void> _downloadChunk(_ChunkSlot slot, int start, int end) async {
     int attempt = 0;
+    bool ramp256Notified = false;
+    bool ramp768Notified = false;
     try {
       while (!disposed && !slot.isCancelled && attempt < 3) {
         attempt++;
@@ -577,20 +780,26 @@ class _ProxySession {
           slot.complete();
           return;
         }
-        HttpClientRequest? req;
+        HttpClientRequest? activeReq;
         try {
-          req = await client.getUrl(upstreamUri);
+          final opened = await _openUpstreamRequest(
+            method: 'GET',
+            range: 'bytes=$curStart-$end',
+            onReq: (r) {
+              activeReq = r;
+              slot.activeReq = r;
+            },
+          );
+          activeReq = opened.req;
           if (disposed || slot.isCancelled) {
-            req.abort();
+            activeReq?.abort();
             return;
           }
-          slot.activeReq = req;
-          _activeRequests.add(req);
-          _applyHeaders(req, range: 'bytes=$curStart-$end');
-          final resp = await req.close();
+          final resp = opened.resp;
           _extractMetaFromResponse(resp);
 
           if (resp.statusCode != 206 && resp.statusCode != 200) {
+            unawaited(resp.drain<void>().catchError((_) {}));
             if (attempt >= 3) {
               slot.fail('HTTP ${resp.statusCode}');
               return;
@@ -606,6 +815,19 @@ class _ProxySession {
             onBytes(data.length);
             slot.add(data);
             attempt = 0;
+
+            // 当前阻塞分片跨过 256KB / 768KB 阈值时，平滑拉升后续并发路数
+            if (slot.index == _activeCursorChunk) {
+              if (!ramp256Notified && slot.length >= 256 * 1024) {
+                ramp256Notified = true;
+                _schedulePrefetch(_activeCursorChunk);
+              }
+              if (!ramp768Notified && slot.length >= 768 * 1024) {
+                ramp768Notified = true;
+                _schedulePrefetch(_activeCursorChunk);
+              }
+            }
+
             if (slot.length >= slot.expectedLength) break;
           }
 
@@ -621,8 +843,8 @@ class _ProxySession {
           }
           await Future<void>.delayed(Duration(milliseconds: 250 * attempt));
         } finally {
-          if (req != null) _activeRequests.remove(req);
-          if (slot.activeReq == req) slot.activeReq = null;
+          if (activeReq != null) _activeRequests.remove(activeReq);
+          if (slot.activeReq == activeReq) slot.activeReq = null;
         }
       }
       if (!slot.isDone) {
@@ -643,14 +865,18 @@ class _ProxySession {
   Future<void> _fetchTail(int start, int end) async {
     final comp = _tailCompleter;
     if (comp == null || disposed) return;
-    HttpClientRequest? req;
+    HttpClientRequest? activeReq;
     try {
-      req = await client.getUrl(upstreamUri);
-      _activeRequests.add(req);
-      _applyHeaders(req, range: 'bytes=$start-$end');
-      final resp = await req.close();
+      final opened = await _openUpstreamRequest(
+        method: 'GET',
+        range: 'bytes=$start-$end',
+        onReq: (r) => activeReq = r,
+      );
+      activeReq = opened.req;
+      final resp = opened.resp;
       _extractMetaFromResponse(resp);
       if (resp.statusCode != 206) {
+        unawaited(resp.drain<void>().catchError((_) {}));
         if (!comp.isCompleted) comp.complete(null);
         return;
       }
@@ -669,7 +895,7 @@ class _ProxySession {
     } catch (_) {
       if (!comp.isCompleted) comp.complete(null);
     } finally {
-      if (req != null) _activeRequests.remove(req);
+      if (activeReq != null) _activeRequests.remove(activeReq);
     }
   }
 
@@ -715,10 +941,11 @@ class _ProxySession {
         final start = parsed.$1;
         final end = parsed.$2;
 
-        // 1. 命中尾部索引缓存（MKV Cues / MP4 moov）：0ms 直接内存返回
+        // 1. 命中尾部 1MB 索引缓存（MKV Cues / MP4 小 moov）：0ms 直接内存返回
         if (_tailStart >= 0 &&
             start >= _tailStart &&
             _tailCompleter != null) {
+          _ensureTailStarted();
           final tail = _tailBytes ??
               await _tailCompleter!.future
                   .timeout(const Duration(seconds: 15), onTimeout: () => null);
@@ -745,7 +972,7 @@ class _ProxySession {
           }
         }
 
-        // 2. 全程 6 路并发分片滑动窗口直供（多连接互不干扰）
+        // 2. 分片滑动窗口直供（带尾 moov 保护罩与持续读取提升机制）
         await _serveFromParallelWindow(
           resp,
           start: start,
@@ -770,9 +997,16 @@ class _ProxySession {
   }) async {
     final totalLen = end - start + 1;
     final readerId = ++_readerSeq;
-    // 只有大于 512KB 的连续流请求才提升为主播放读连接（短探测请求不抢占预取游标）
-    final isMainStream = totalLen >= 512 * 1024;
-    if (isMainStream) {
+    final bool isTailProbe = _isTailIndexProbe(start);
+    final bool canBeMain = !isTailProbe && totalLen >= 512 * 1024;
+    final bool isHeadProbeDuringMidResume =
+        _activeCursorChunk > 2 && start < 2 * 1024 * 1024;
+    bool promotedToMain = false;
+
+    if (canBeMain &&
+        _latestMainReaderId == 0 &&
+        !isHeadProbeDuringMidResume) {
+      promotedToMain = true;
       _latestMainReaderId = readerId;
     }
 
@@ -796,7 +1030,9 @@ class _ProxySession {
     );
 
     int cursor = start;
+    int bytesServed = 0;
     int sinceFlush = 0;
+    bool firstFlushed = false;
     try {
       while (cursor <= end && !disposed && !clientClosed) {
         final chunkIdx = cursor ~/ StreamProxy.chunkSizeBytes;
@@ -808,8 +1044,8 @@ class _ProxySession {
         );
         final wantInChunk = chunkEnd - cursor + 1;
 
-        // 仅最新主读连接（或唯一读连接）推动滑动窗口与淘汰，老连接绝不误杀新 seek 分片！
-        if (readerId == _latestMainReaderId || _readerChunks.length <= 1) {
+        // 尾索引探针（如 18GB MP4 尾置 moov）只按需拉当前分片，绝不移动预取游标、绝不淘汰起播分片！
+        if (!isTailProbe && promotedToMain && readerId == _latestMainReaderId) {
           _schedulePrefetch(chunkIdx);
         }
 
@@ -822,7 +1058,10 @@ class _ProxySession {
             try {
               resp.add(avail);
               sinceFlush += avail.length;
-              if (sinceFlush >= 256 * 1024) {
+              // 首 64KB 立即刷出喂给解复用器，稳态每 256KB 刷一次降低系统调用开销
+              if ((!firstFlushed && sinceFlush >= 64 * 1024) ||
+                  sinceFlush >= 256 * 1024) {
+                firstFlushed = true;
                 sinceFlush = 0;
                 await resp.flush();
               }
@@ -831,11 +1070,26 @@ class _ProxySession {
               break;
             }
             cursor += avail.length;
+            bytesServed += avail.length;
+
+            // 持续读取提升机制：短头探测（64KB）绝不抢占中段续播游标；
+            // 持续读取过阈值后立即升为主连接接管滑动窗口
+            if (!promotedToMain && canBeMain) {
+              final threshold =
+                  isHeadProbeDuringMidResume ? 384 * 1024 : 128 * 1024;
+              if (bytesServed >= threshold) {
+                promotedToMain = true;
+                _latestMainReaderId = readerId;
+                _schedulePrefetch(cursor ~/ StreamProxy.chunkSizeBytes);
+              }
+            }
             break;
           }
           if (slot.isDone) {
-            if (slot.isCancelled && slotRetries < 2 && !disposed && !clientClosed) {
-              // 分片若被意外取消，自动无缝重拉而不中断 HTTP 206 流
+            if (slot.isCancelled &&
+                slotRetries < 2 &&
+                !disposed &&
+                !clientClosed) {
               slotRetries++;
               slot = _ensureChunk(chunkIdx);
               continue;
@@ -867,15 +1121,13 @@ class _ProxySession {
       ),
     );
     try {
-      upReq = req.method == 'HEAD'
-          ? await client.headUrl(upstreamUri)
-          : await client.getUrl(upstreamUri);
-      _activeRequests.add(upReq);
-      _applyHeaders(
-        upReq,
+      final opened = await _openUpstreamRequest(
+        method: req.method == 'HEAD' ? 'HEAD' : 'GET',
         range: req.headers.value(HttpHeaders.rangeHeader),
+        onReq: (r) => upReq = r,
       );
-      final upResp = await upReq.close();
+      upReq = opened.req;
+      final upResp = opened.resp;
       _extractMetaFromResponse(upResp);
 
       resp.statusCode = upResp.statusCode;
@@ -959,6 +1211,10 @@ class _ProxySession {
 
   void dispose() {
     disposed = true;
+    _tailTimer?.cancel();
+    _tailTimer = null;
+    _headTimer?.cancel();
+    _headTimer = null;
     _readerChunks.clear();
     for (final slot in _chunks.values) {
       slot.cancel();

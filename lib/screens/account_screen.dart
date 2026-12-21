@@ -3,12 +3,16 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
+import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/line_switcher_sheet.dart';
+import 'downloads_screen.dart';
 import 'login_screen.dart';
 
 /// iOS / Infuse 8 风格原生设置与多服管理页（完整适配深色 OLED 与浅色 Apple 外观）
@@ -63,6 +67,111 @@ class AccountScreen extends StatelessWidget {
 
                   if (profile != null && profile.type == ServerType.dongwen) ...[
                     _buildDongwenPassCard(context, profile, dw),
+                    const SizedBox(height: 24),
+                  ],
+
+                  if (!kIsWeb) ...[
+                    _sectionHeader('离线缓存', dw),
+                    const SizedBox(height: 8),
+                    AnimatedBuilder(
+                      animation: DownloadService.instance,
+                      builder: (context, _) {
+                        final svc = DownloadService.instance;
+                        final canDl =
+                            DownloadService.canDownloadForProfile(profile);
+                        final sub = svc.activeCount > 0
+                            ? '正在下载 ${svc.activeCount} 项 · 已缓存 ${svc.completedCount} 部 (${DownloadTask.formatBytes(svc.totalCompletedBytes)})'
+                            : (svc.completedCount > 0
+                                ? '已缓存 ${svc.completedCount} 部影片 · 占用 ${DownloadTask.formatBytes(svc.totalCompletedBytes)}'
+                                : (canDl
+                                    ? '支持离线缓存、断点续传与断网本地播放'
+                                    : 'Basic 档仅限在线观看，Lite / Premium 开放下载'));
+                        return _groupedCard(
+                          dw,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () {
+                                Navigator.of(context).push(
+                                  CinemaPageRoute<void>(
+                                    builder: (_) =>
+                                        DownloadsScreen(appState: appState),
+                                  ),
+                                );
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 13,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      CupertinoIcons.arrow_down_circle_fill,
+                                      color: dw.accent,
+                                      size: 22,
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '离线下载管理',
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w500,
+                                              color: dw.textPrimary,
+                                            ),
+                                          ),
+                                          Text(
+                                            sub,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: dw.textMuted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (svc.activeCount > 0)
+                                      Container(
+                                        margin: const EdgeInsets.only(right: 8),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color:
+                                              dw.accent.withValues(alpha: 0.18),
+                                          borderRadius:
+                                              BorderRadius.circular(99),
+                                        ),
+                                        child: Text(
+                                          '${svc.activeCount}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: dw.accent,
+                                          ),
+                                        ),
+                                      ),
+                                    Icon(
+                                      CupertinoIcons.chevron_right,
+                                      size: 16,
+                                      color: dw.textMuted,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                     const SizedBox(height: 26),
                   ],
 
@@ -444,10 +553,130 @@ class AccountScreen extends StatelessWidget {
                     ],
                   ),
 
+                  const SizedBox(height: 26),
+                  _sectionHeader('官方社区与支持', dw),
+                  const SizedBox(height: 8),
+                  _groupedCard(
+                    dw,
+                    children: [
+                      InkWell(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(16),
+                        ),
+                        onTap: () => _openExternalLink(
+                          context,
+                          url: 'https://t.me/dongwenMediaHub',
+                          label: '冬温 Telegram 群组',
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                CupertinoIcons.paperplane_fill,
+                                color: Color(0xFF2AABEE),
+                                size: 21,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '加入冬温 Telegram 群组',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                        color: dw.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      't.me/dongwenMediaHub · 交流片源、线路与更新动态',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: dw.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                CupertinoIcons.arrow_up_right,
+                                size: 16,
+                                color: dw.textMuted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      _sep(dw),
+                      InkWell(
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(16),
+                        ),
+                        onTap: () => _openExternalLink(
+                          context,
+                          url: 'https://www.dongwen.cc',
+                          label: '冬温官方门户',
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                CupertinoIcons.globe,
+                                color: dw.gold,
+                                size: 21,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '冬温官方门户',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                        color: dw.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      'www.dongwen.cc · 套餐续费、公告与帮助中心',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: dw.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                CupertinoIcons.arrow_up_right,
+                                size: 16,
+                                color: dw.textMuted,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player 2.2.3 · MDK / EXO / MPV Tri-Engine',
+                      'Dongwen Player 2.2.4 · MDK / EXO / MPV Tri-Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,
@@ -461,6 +690,28 @@ class AccountScreen extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _openExternalLink(
+    BuildContext context, {
+    required String url,
+    required String label,
+  }) async {
+    final uri = Uri.parse(url);
+    bool launched = false;
+    try {
+      launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+    if (!launched) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('未能直接打开 $label，已复制链接：$url')),
+        );
+      }
+    }
   }
 
   Future<void> _editCustomDanmakuApi(BuildContext context, String initial) async {

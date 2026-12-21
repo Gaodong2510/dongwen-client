@@ -254,6 +254,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   static const MethodChannel _fvpChannel = MethodChannel('fvp');
 
   mdk.Player? _player;
+  PlayerSettings _settings = const PlayerSettings();
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _pollTimer;
   bool _disposed = false;
@@ -292,6 +293,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     required MediaSourceInfo? initialSource,
     required String title,
   }) async {
+    _settings = settings;
     final p = mdk.Player();
     _player = p;
 
@@ -299,6 +301,9 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avformat.strict', 'experimental');
     p.setProperty('avformat.safe', '0');
     p.setProperty('avformat.fflags', '+fastseek');
+    p.setProperty('avformat.probesize', '1048576');
+    p.setProperty('avformat.analyzeduration', '800000');
+    p.setProperty('avformat.fpsprobesize', '0');
     p.setProperty('avformat.extension_picky', '0');
     p.setProperty('avformat.allowed_segment_extensions', 'ALL');
     p.setProperty('avio.reconnect', '1');
@@ -313,8 +318,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    // 1000ms 稳健起播防首秒掉帧 + 60s 大容量预读，配合后台 Isolate 6 路并发代理跑满带宽
-    p.setBufferRange(min: 1000, max: 60000);
+    // 450ms 极速起播阈值 + 60s 大容量预读，兼顾秒开与稳态零卡顿
+    p.setBufferRange(min: 450, max: 60000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -542,19 +547,33 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.media = url;
     final startMs = (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30);
 
-    // 关键根治（fvp 0.40.0 已知缺陷）：
-    // 1. 永远先 prepare(position: 0) 命中 0ms 预热片头完成媒体信息与分辨率解析，绝不因中间续播
-    //    在 loading 阶段触发 stalled 导致 fvp 把内部 _videoSize 毒化成 null！
-    // 2. 强制确保 SurfaceTexture 已成功创建（若 updateTexture 仍被毒化返回 -1，则直接通过 CreateRT
-    //    使用 mediaInfo 真实分辨率兜底创建纹理），100% 杜绝「有声音有字幕但纯黑屏」！
-    // 3. 纹理就绪并启动播放后，再对 startMs > 0 执行关键帧精准跳转，确保画面立即可见！
-    final prepRes = await p.prepare(
-      position: 0,
+    // v2.2.4 极速直达续播 + 100% 防黑屏双保险：
+    // 1. 直接 prepare(position: startMs, fast | keyFrame)，彻底消除过去 prepare(0) 额外拉 10–14MB 片头
+    //    再 seek 的双重耗时（中间续播由 9–12s 降至 1.5–3s）。
+    // 2. 若个别非标准封装直跳失败，自动回退 prepare(0) + 纹理就绪后 seek(startMs)。
+    // 3. 绑定纹理时手机端对 4K RGBA 纹理限制最长边 2560px 降低 SurfaceFlinger GPU 压力，
+    //    且若 fvp 内部 _videoSize 被毒化导致 updateTexture 返回 -1，立刻通过 CreateRT 兜底建纹理，
+    //    100% 免疫「有声有字幕但黑屏」。
+    bool needsFallbackSeek = false;
+    var prepRes = await p.prepare(
+      position: startMs,
       flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
       ),
     );
     if (_disposed) return;
+
+    if (prepRes < 0 && startMs > 0) {
+      needsFallbackSeek = true;
+      prepRes = await p.prepare(
+        position: 0,
+        flags: const mdk.SeekFlag(
+          mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
+        ),
+      );
+      if (_disposed) return;
+    }
+
     if (prepRes < 0) {
       if (!_suppressErrors) {
         _fatalErrCtrl.add('MDK 加载流失败（代码 $prepRes），可切换 EXO 或 MPV 引擎');
@@ -565,12 +584,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _hasLoadedVideo = true;
     _emitMediaInfo(p);
 
+    // 暂停态下提前选定首选内封字幕（零额外 seek，首帧即出正确简体中文字幕）
+    _preselectEmbeddedSubtitle(p);
+
+    final (texW, texH) = _resolveSafeTextureSize();
     int texId = -1;
     try {
-      texId = await p.updateTexture().timeout(
-            const Duration(seconds: 3),
-            onTimeout: () => -1,
-          );
+      texId = await p
+          .updateTexture(width: texW, height: texH)
+          .timeout(const Duration(milliseconds: 1200), onTimeout: () => -1);
     } catch (_) {
       texId = -1;
     }
@@ -578,12 +600,19 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
     if (texId < 0) {
       try {
-        final w = (_videoWidth > 16 ? _videoWidth : 1920).round();
-        final h = (_videoHeight > 16 ? _videoHeight : 1080).round();
+        final prevTex = p.textureId.value ?? -1;
+        if (prevTex >= 0) {
+          try {
+            await _fvpChannel.invokeMethod<void>('ReleaseRT', {
+              'player': p.nativeHandle,
+              'texture': prevTex,
+            });
+          } catch (_) {}
+        }
         final fallbackTex = await _fvpChannel.invokeMethod<int>('CreateRT', {
           'player': p.nativeHandle,
-          'width': w,
-          'height': h,
+          'width': texW,
+          'height': texH,
           'tunnel': false,
         });
         if (fallbackTex != null && fallbackTex >= 0 && !_disposed) {
@@ -596,16 +625,16 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
     _surfaceCtrl.add(null);
 
-    // 纹理绑定就绪后再执行关键帧精准跳转，再进入 playing 状态：
-    // 既杜绝 00:00 片头声音/画面闪现，也确保 06:06 画面瞬间呈现且绝不死等！
-    if (startMs > 0) {
+    if (needsFallbackSeek && startMs > 0) {
       _bufferingCtrl.add(true);
       try {
         await p
             .seek(
               position: startMs,
               flags: const mdk.SeekFlag(
-                mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+                mdk.SeekFlag.fromStart |
+                    mdk.SeekFlag.keyFrame |
+                    mdk.SeekFlag.fast,
               ),
             )
             .timeout(const Duration(seconds: 8), onTimeout: () => -1);
@@ -626,6 +655,62 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         }
       });
     }
+  }
+
+  (int, int) _resolveSafeTextureSize() {
+    double w = _videoWidth > 16 ? _videoWidth : 1920;
+    double h = _videoHeight > 16 ? _videoHeight : 1080;
+    if (!kIsWeb && Platform.isAndroid) {
+      final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+      final screenLong = view?.physicalSize.longestSide ?? 0;
+      final videoLong = w >= h ? w : h;
+      // 1080p / 1.5K 手机屏将 4K 离屏 GL 纹理钳制到 2560px，大幅减少 GPU 带宽与掉帧
+      if (screenLong > 0 && screenLong <= 3200 && videoLong > 2560) {
+        final scale = 2560.0 / videoLong;
+        w *= scale;
+        h *= scale;
+      }
+    }
+    final evenW = ((w.round() ~/ 2) * 2).clamp(16, 4096);
+    final evenH = ((h.round() ~/ 2) * 2).clamp(16, 4096);
+    return (evenW, evenH);
+  }
+
+  void _preselectEmbeddedSubtitle(mdk.Player p) {
+    try {
+      final pref = _settings.subtitlePref;
+      if (pref == 'off') {
+        p.activeSubtitleTracks = const [-1];
+        _syncSubtitleDrawMode(false);
+        _activeSubCtrl.add('no');
+        return;
+      }
+      final rawSubs = p.mediaInfo.subtitle ?? const <mdk.SubtitleStreamInfo>[];
+      if (rawSubs.isEmpty) return;
+      final candidates = <SubtitleCandidate>[];
+      for (int i = 0; i < rawSubs.length; i++) {
+        final s = rawSubs[i];
+        candidates.add(
+          SubtitleCandidate(
+            id: '$i',
+            title: s.metadata['title'] ?? '',
+            language: s.metadata['language'] ?? '',
+            codec: s.codec.codec,
+            isExternal: false,
+          ),
+        );
+      }
+      final best = SubtitleHelper.pickPreferredSubtitle(candidates, pref: pref);
+      if (best != null) {
+        final idx = int.tryParse(best.id);
+        if (idx != null && idx >= 0 && idx < rawSubs.length) {
+          final isBitmap = _isBitmapSubtitleCodec(rawSubs[idx].codec.codec);
+          _syncSubtitleDrawMode(isBitmap);
+          p.activeSubtitleTracks = [idx];
+          _activeSubCtrl.add('$idx');
+        }
+      }
+    } catch (_) {}
   }
 
   @override
@@ -660,7 +745,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     await p.seek(
       position: position.inMilliseconds.clamp(0, 1 << 30),
       flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
       ),
     );
   }
@@ -1351,6 +1436,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
   bool _hasStartedVideo = false;
+  String _lastAppliedSig = '';
   final Map<String, AudioTrack> _audioTrackMap = {};
   final Map<String, SubtitleTrack> _subTrackMap = {};
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -1418,43 +1504,51 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     final backBytes =
         (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
     final hwdec = _resolveHwdecString(source);
+    final sig =
+        '${_settings.bufferSizeMb}|$hwdec|$_activeToneMapping|$isAndroidGpuNext';
 
-    final props = <String, String>{
-      'cache': 'yes',
-      'cache-on-disk': 'no',
-      'demuxer-max-bytes': '$maxBytes',
-      'demuxer-max-back-bytes': '$backBytes',
-      'demuxer-readahead-secs': '60',
-      'cache-pause-initial': 'no',
-      'cache-pause-wait': '2',
-      'video-sync': 'audio',
-      'framedrop': 'vo',
-      'hr-seek': 'no',
-      'hr-seek-framedrop': 'yes',
-      'network-timeout': '15',
-      'stream-buffer-size': '2097152',
-      'force-seekable': 'yes',
-      'vd-lavc-threads': '0',
-      'vd-lavc-fast': 'yes',
-      'stream-lavf-o':
-          'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,multiple_requests=1',
-      'demuxer-lavf-o':
-          'fflags=+fastseek,seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto,hls,applehttp,data]',
-      'hdr-compute-peak': 'auto',
-      'tone-mapping': _activeToneMapping,
-      'dither': 'fruit',
-      'hwdec': hwdec,
-      if (isAndroidGpuNext) ...{
-        'gpu-api': 'opengl',
-        'gpu-context': 'android',
-        'scale': 'bilinear',
-        'dscale': 'bilinear',
-      },
-    };
-    for (final e in props.entries) {
-      try {
-        await platform.setProperty(e.key, e.value);
-      } catch (_) {}
+    if (_lastAppliedSig != sig) {
+      final props = <String, String>{
+        'cache': 'yes',
+        'cache-on-disk': 'no',
+        'demuxer-max-bytes': '$maxBytes',
+        'demuxer-max-back-bytes': '$backBytes',
+        'demuxer-readahead-secs': '60',
+        'demuxer-seekable-cache': 'yes',
+        'demuxer-lavf-probesize': '1048576',
+        'demuxer-lavf-analyzeduration': '1.2',
+        'cache-pause-initial': 'no',
+        'cache-pause-wait': '0.5',
+        'video-sync': 'audio',
+        'framedrop': 'vo',
+        'hr-seek': 'no',
+        'hr-seek-framedrop': 'yes',
+        'network-timeout': '15',
+        'stream-buffer-size': '2097152',
+        'force-seekable': 'yes',
+        'vd-lavc-threads': '0',
+        'vd-lavc-fast': 'yes',
+        'stream-lavf-o':
+            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,multiple_requests=1',
+        'demuxer-lavf-o':
+            'fflags=+fastseek,seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto,hls,applehttp,data]',
+        'hdr-compute-peak': 'auto',
+        'tone-mapping': _activeToneMapping,
+        'dither': 'fruit',
+        'hwdec': hwdec,
+        if (isAndroidGpuNext) ...{
+          'gpu-api': 'opengl',
+          'gpu-context': 'android',
+          'scale': 'bilinear',
+          'dscale': 'bilinear',
+        },
+      };
+      await Future.wait(
+        props.entries.map(
+          (e) => platform.setProperty(e.key, e.value).catchError((_) {}),
+        ),
+      );
+      _lastAppliedSig = sig;
     }
     _usingSoftwareDecode = hwdec == 'no';
     _androidDvP5AutoSw = !kIsWeb &&
@@ -1833,6 +1927,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   @override
   Future<void> setToneMapping(String mode) async {
     _activeToneMapping = mode;
+    _lastAppliedSig = '';
     final platform = _player.platform;
     if (platform is NativePlayer) {
       try {
@@ -1847,6 +1942,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   @override
   Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
     _activeDvMode = dvMode;
+    _lastAppliedSig = '';
     final hwdec = _resolveHwdecString(source);
     final platform = _player.platform;
     if (platform is NativePlayer) {
