@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 
 import '../models/qp_models.dart';
 import 'dongwen_api.dart';
@@ -14,30 +18,170 @@ class QpApiException implements Exception {
 }
 
 /// 冬温官方求片 & 管理员搜片下载 API 服务层（完整复用门户 Bearer Token）
+///
+/// v2.2.5 高可用增强：
+/// 1. 德国直连门户自动容错重试：遇空闲 Keep-Alive 死连接（Connection closed / reset / handshake）
+///    或瞬态超时 / 502-504 时，立即重置底层 HttpClient 套接字池并指数退避重试（最多 3 次）。
+/// 2. 401 无感重签 Token：门户 JWT 过期时自动回调 `onRefreshToken` 静默续签并透明重放请求。
+/// 3. 仅在 POST/PUT 带 JSON body 时附带 Content-Type，消除非标准 GET 头。
 class DongwenQpApi {
   DongwenQpApi({
-    required this.portalToken,
+    required String portalToken,
     String baseUrl = DongwenPortalApi.defaultPortalUrl,
+    this.onRefreshToken,
     Dio? dio,
-  })  : baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), ''),
-        _dio = dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: baseUrl.replaceAll(RegExp(r'/+$'), ''),
-                connectTimeout: const Duration(seconds: 12),
-                receiveTimeout: const Duration(seconds: 60),
-                headers: {
-                  'Accept': 'application/json',
-                  'Content-Type': 'application/json',
-                  'Authorization': 'Bearer $portalToken',
-                  'User-Agent': 'DongwenPlayer/2.2.4',
-                },
-              ),
-            );
+  })  : _portalToken = portalToken,
+        baseUrl = baseUrl.replaceAll(RegExp(r'/+$'), ''),
+        _customDio = dio != null,
+        _dio = dio ?? _buildDio(baseUrl.replaceAll(RegExp(r'/+$'), ''));
+
+  static Dio _buildDio(String cleanBaseUrl) {
+    final d = Dio(
+      BaseOptions(
+        baseUrl: cleanBaseUrl,
+        connectTimeout: const Duration(seconds: 20),
+        sendTimeout: const Duration(seconds: 20),
+        receiveTimeout: const Duration(seconds: 65),
+        headers: const {
+          'Accept': 'application/json',
+          'User-Agent': 'DongwenPlayer/2.2.5',
+        },
+      ),
+    );
+    _attachFreshAdapter(d);
+    return d;
+  }
+
+  static void _attachFreshAdapter(Dio d) {
+    d.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () => HttpClient()
+        ..connectionTimeout = const Duration(seconds: 20)
+        ..idleTimeout = const Duration(seconds: 10)
+        ..maxConnectionsPerHost = 6,
+    );
+  }
 
   final String baseUrl;
-  final String portalToken;
+  final Future<String?> Function()? onRefreshToken;
+  final bool _customDio;
   final Dio _dio;
+  String _portalToken;
+  Future<String?>? _refreshInFlight;
+
+  String get portalToken => _portalToken;
+
+  void updateToken(String nextToken) {
+    if (nextToken.isNotEmpty) {
+      _portalToken = nextToken;
+    }
+  }
+
+  void _resetStalePool() {
+    if (_customDio) return;
+    try {
+      _dio.httpClientAdapter.close(force: true);
+    } catch (_) {}
+    _attachFreshAdapter(_dio);
+  }
+
+  bool _isTransientSocketError(DioException e) {
+    if (e.type == DioExceptionType.connectionError ||
+        e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout) {
+      return true;
+    }
+    if (e.type == DioExceptionType.unknown && e.response == null) {
+      final err = e.error;
+      if (err is SocketException ||
+          err is HttpException ||
+          err is HandshakeException ||
+          err is TlsException) {
+        return true;
+      }
+      final msg = '${e.message ?? ''} ${err ?? ''}'.toLowerCase();
+      return msg.contains('connection closed') ||
+          msg.contains('connection reset') ||
+          msg.contains('broken pipe') ||
+          msg.contains('handshake') ||
+          msg.contains('failed host lookup');
+    }
+    return false;
+  }
+
+  Future<Response<dynamic>> _exec(
+    String method,
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    Object? data,
+    bool idempotent = true,
+  }) async {
+    const maxAttempts = 3;
+    bool refreshedAuth = false;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        final headers = <String, dynamic>{
+          if (_portalToken.isNotEmpty) 'Authorization': 'Bearer $_portalToken',
+          if (data != null) 'Content-Type': 'application/json',
+        };
+        return await _dio.request<dynamic>(
+          path,
+          data: data,
+          queryParameters: queryParameters,
+          options: Options(method: method, headers: headers),
+        );
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+
+        // 401：静默重签门户 JWT 并透明重试一次
+        if (code == 401 && !refreshedAuth && onRefreshToken != null) {
+          refreshedAuth = true;
+          final nextToken = await (_refreshInFlight ??=
+              onRefreshToken!().whenComplete(() => _refreshInFlight = null));
+          if (nextToken != null && nextToken.isNotEmpty) {
+            _portalToken = nextToken;
+            continue;
+          }
+        }
+
+        // 空闲死连接 / 瞬态超时 / 502-504：重置底层 HttpClient 套接字池并指数退避重试
+        final canRetrySocket = _isTransientSocketError(e);
+        final canRetryTimeoutOr5xx = idempotent &&
+            (e.type == DioExceptionType.receiveTimeout ||
+                code == 502 ||
+                code == 503 ||
+                code == 504);
+
+        if (attempt < maxAttempts && (canRetrySocket || canRetryTimeoutOr5xx)) {
+          if (canRetrySocket) {
+            _resetStalePool();
+          }
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 1 ? 350 : 950),
+          );
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw StateError('Unreachable');
+  }
+
+  Future<Response<dynamic>> _get(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) =>
+      _exec('GET', path, queryParameters: queryParameters, idempotent: true);
+
+  Future<Response<dynamic>> _post(
+    String path, {
+    Object? data,
+    bool idempotent = false,
+  }) =>
+      _exec('POST', path, data: data, idempotent: idempotent);
+
+  Future<Response<dynamic>> _delete(String path) =>
+      _exec('DELETE', path, idempotent: true);
 
   Never _rethrow(DioException e, {String fallback = '请求失败，请稍后重试'}) {
     final code = e.response?.statusCode;
@@ -59,11 +203,14 @@ class DongwenQpApi {
         msg = '登录凭证已过期，请重新登录冬温账号';
       } else if (code == 403) {
         msg = '当前账号无权执行该操作';
-      } else if (code == 503) {
-        msg = '影视资料库或下载服务暂时连不上，请稍后再试';
+      } else if (code == 502 || code == 503 || code == 504) {
+        msg = '影视资料库或求片服务暂时繁忙（HTTP $code），请稍后重试';
       } else if (e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.receiveTimeout) {
-        msg = '网络连接超时，请稍后再试';
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
+        msg = '连接冬温门户超时，请检查网络后点击重试';
+      } else if (_isTransientSocketError(e)) {
+        msg = '连接冬温门户中断（网络波动），请点击重试';
       } else {
         msg = fallback;
       }
@@ -81,7 +228,7 @@ class DongwenQpApi {
 
   Future<QpMeInfo> getMe() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/me');
+      final r = await _get('/api/qp/me');
       return QpMeInfo.fromJson(_asMap(r.data));
     } on DioException catch (e) {
       _rethrow(e, fallback: '获取求片权限失败');
@@ -90,7 +237,7 @@ class DongwenQpApi {
 
   Future<QpStats> getStats() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/stats');
+      final r = await _get('/api/qp/stats');
       return QpStats.fromJson(_asMap(r.data));
     } on DioException catch (e) {
       _rethrow(e, fallback: '获取求片统计失败');
@@ -102,7 +249,7 @@ class DongwenQpApi {
     int page = 1,
   }) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/discover',
         queryParameters: {'tab': tab, 'page': page},
       );
@@ -114,7 +261,7 @@ class DongwenQpApi {
 
   Future<QpPagedCards> getMaoyan(String board) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/maoyan',
         queryParameters: {'board': board},
       );
@@ -129,7 +276,7 @@ class DongwenQpApi {
     int page = 1,
   }) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/updates',
         queryParameters: {'board': board, 'page': page},
       );
@@ -152,7 +299,7 @@ class DongwenQpApi {
         'page': page,
       };
       if (source != null && source.isNotEmpty) params['source'] = source;
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/search',
         queryParameters: params,
       );
@@ -196,7 +343,7 @@ class DongwenQpApi {
         params['original_title'] = card.originalTitle;
       }
       if (card.bangumiId != null) params['bangumi_id'] = card.bangumiId;
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/resolve',
         queryParameters: params,
       );
@@ -221,7 +368,7 @@ class DongwenQpApi {
     required int tmdbId,
   }) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/media/${Uri.encodeComponent(mediaType)}/$tmdbId',
       );
       return QpMediaDetail.fromJson(_asMap(r.data), baseUrl);
@@ -235,7 +382,7 @@ class DongwenQpApi {
     String? mediaType,
   }) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/douban/${Uri.encodeComponent(doubanId)}',
         queryParameters:
             (mediaType != null && mediaType.isNotEmpty) ? {'type': mediaType} : null,
@@ -261,7 +408,7 @@ class DongwenQpApi {
         'season': mediaType == 'tv' ? season : null,
         'note': (note != null && note.trim().isNotEmpty) ? note.trim() : null,
       };
-      final r = await _dio.post<dynamic>('/api/qp/requests', data: payload);
+      final r = await _post('/api/qp/requests', data: payload);
       final data = _asMap(r.data);
       return data['merged'] == true;
     } on DioException catch (e) {
@@ -275,7 +422,7 @@ class DongwenQpApi {
     int page = 1,
   }) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/requests',
         queryParameters: {'scope': scope, 'sort': sort, 'page': page},
       );
@@ -297,7 +444,7 @@ class DongwenQpApi {
 
   Future<void> withdrawVote(int requestId) async {
     try {
-      await _dio.delete<dynamic>('/api/qp/requests/$requestId/vote');
+      await _delete('/api/qp/requests/$requestId/vote');
     } on DioException catch (e) {
       _rethrow(e, fallback: '撤回求片失败');
     }
@@ -305,7 +452,7 @@ class DongwenQpApi {
 
   Future<List<QpFollowItem>> listFollow() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/follow/list');
+      final r = await _get('/api/qp/follow/list');
       final data = _asMap(r.data);
       final raw = data['items'] is List ? data['items'] as List : const [];
       return raw
@@ -322,7 +469,7 @@ class DongwenQpApi {
 
   Future<bool> adminGetPushLive() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/admin/settings');
+      final r = await _get('/api/qp/admin/settings');
       return _asMap(r.data)['qp_push_live'] == true;
     } on DioException {
       return false;
@@ -339,7 +486,7 @@ class DongwenQpApi {
       final params = <String, dynamic>{'sort': sort, 'page': page};
       if (status != null && status.isNotEmpty) params['status'] = status;
       if (q != null && q.trim().isNotEmpty) params['q'] = q.trim();
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/admin/requests',
         queryParameters: params,
       );
@@ -367,7 +514,7 @@ class DongwenQpApi {
     try {
       final payload =
           follow ? {'follow': true, 'quality': quality} : {'follow': false};
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/approve',
         data: payload,
       );
@@ -380,7 +527,7 @@ class DongwenQpApi {
 
   Future<QpRequestItem?> adminRejectRequest(int requestId, String reason) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/reject',
         data: {'reason': reason.trim()},
       );
@@ -393,7 +540,7 @@ class DongwenQpApi {
 
   Future<QpRequestItem?> adminReopenRequest(int requestId) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/reopen',
         data: const {},
       );
@@ -406,7 +553,7 @@ class DongwenQpApi {
 
   Future<QpRequestItem?> adminMarkDoneRequest(int requestId) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/mark-done',
         data: const {},
       );
@@ -419,7 +566,7 @@ class DongwenQpApi {
 
   Future<QpRequestItem?> adminNoteRequest(int requestId, String text) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/note',
         data: {'text': text.trim()},
       );
@@ -435,7 +582,7 @@ class DongwenQpApi {
     String text,
   ) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/user-message',
         data: {'text': text.trim()},
       );
@@ -448,7 +595,7 @@ class DongwenQpApi {
 
   Future<List<QpEventItem>> adminGetEvents(int requestId) async {
     try {
-      final r = await _dio.get<dynamic>(
+      final r = await _get(
         '/api/qp/admin/requests/$requestId/events',
       );
       final data = _asMap(r.data);
@@ -471,9 +618,10 @@ class DongwenQpApi {
       if (keyword != null && keyword.trim().isNotEmpty) {
         payload['keyword'] = keyword.trim();
       }
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/resources',
         data: payload,
+        idempotent: true,
       );
       return _parseTorrentSearch(_asMap(r.data));
     } on DioException catch (e) {
@@ -486,7 +634,7 @@ class DongwenQpApi {
     required String rid,
   }) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/requests/$requestId/push',
         data: {'rid': rid},
       );
@@ -498,7 +646,7 @@ class DongwenQpApi {
 
   Future<QpTorrentSitesPayload> adminGetTorrentSites() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/admin/torrents/sites');
+      final r = await _get('/api/qp/admin/torrents/sites');
       final data = _asMap(r.data);
       final raw = data['sites'] is List ? data['sites'] as List : const [];
       return QpTorrentSitesPayload(
@@ -531,9 +679,10 @@ class DongwenQpApi {
       if (mediaType == 'tv' && season != null) payload['season'] = season;
       if (sites.isNotEmpty) payload['sites'] = sites;
 
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/torrents/search',
         data: payload,
+        idempotent: true,
       );
       return _parseTorrentSearch(_asMap(r.data));
     } on DioException catch (e) {
@@ -551,7 +700,7 @@ class DongwenQpApi {
     int? season,
   }) async {
     try {
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/torrents/resolve',
         data: {
           'rid': rid,
@@ -562,6 +711,7 @@ class DongwenQpApi {
           'tmdb_id': tmdbId,
           'season': season,
         },
+        idempotent: true,
       );
       return QpTorrentResolveResult.fromJson(_asMap(r.data), baseUrl);
     } on DioException catch (e) {
@@ -588,7 +738,7 @@ class DongwenQpApi {
       if (mediaType == 'tv' && episodes != null && episodes.isNotEmpty) {
         payload['episodes'] = episodes;
       }
-      final r = await _dio.post<dynamic>(
+      final r = await _post(
         '/api/qp/admin/torrents/push',
         data: payload,
       );
@@ -605,7 +755,7 @@ class DongwenQpApi {
     String? doubanId,
   }) async {
     try {
-      await _dio.post<dynamic>(
+      await _post(
         '/api/qp/admin/follow/tv',
         data: {
           'tmdb_id': tmdbId,
@@ -621,7 +771,7 @@ class DongwenQpApi {
 
   Future<QpDownloadsPayload> adminGetDownloads() async {
     try {
-      final r = await _dio.get<dynamic>('/api/qp/admin/downloads');
+      final r = await _get('/api/qp/admin/downloads');
       final data = _asMap(r.data);
       final raw = data['items'] is List ? data['items'] as List : const [];
       return QpDownloadsPayload(

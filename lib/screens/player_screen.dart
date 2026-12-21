@@ -6,6 +6,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../models/media_models.dart';
 import '../models/server_profile.dart';
@@ -538,6 +539,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     setState(() => _engineReady = true);
   }
 
+  static String? _cachedTempDirPath;
+
+  Future<String?> _resolveTempCacheDir() async {
+    if (_cachedTempDirPath != null) return _cachedTempDirPath;
+    if (kIsWeb) return null;
+    try {
+      final dir = await getTemporaryDirectory();
+      _cachedTempDirPath = dir.path;
+      return _cachedTempDirPath;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  int get _proxyDiskCacheMb =>
+      (widget.appState.settings.bufferSizeMb * 2).clamp(256, 512);
+
   bool _isLocalFileUrl(String url) {
     final s = url.trim();
     return s.startsWith('/') ||
@@ -607,12 +625,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
       try {
         final estStartByte = _estimateByteForPosition(startAt, source: source);
+        final cacheRoot = await _resolveTempCacheDir();
         final handle = await StreamProxy.instance.openSession(
           upstreamUrl: source.streamUrl,
           headers: source.headers,
           container: source.container,
           knownSizeBytes: source.sizeBytes,
           estimatedStartByte: estStartByte,
+          cacheDirPath: cacheRoot,
+          diskCacheMb: _proxyDiskCacheMb,
         );
         if (!mounted || gen != _openGeneration) {
           StreamProxy.instance.closeSession(handle.id);
@@ -805,12 +826,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         try {
           final estStartByte =
               _estimateByteForPosition(resumePos, source: src);
+          final cacheRoot = await _resolveTempCacheDir();
           final handle = await StreamProxy.instance.openSession(
             upstreamUrl: src.streamUrl,
             headers: src.headers,
             container: src.container,
             knownSizeBytes: src.sizeBytes,
             estimatedStartByte: estStartByte,
+            cacheDirPath: cacheRoot,
+            diskCacheMb: _proxyDiskCacheMb,
           );
           if (!mounted) {
             StreamProxy.instance.closeSession(handle.id);

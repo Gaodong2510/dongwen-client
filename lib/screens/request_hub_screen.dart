@@ -44,6 +44,8 @@ class RequestHubScreenState extends State<RequestHubScreen> {
 
   DongwenQpApi? _api;
   int _loadedEpoch = -1;
+  String _activePortalToken = '';
+  bool _hasActivated = false;
   int _tab = 0;
 
   QpMeInfo? _me;
@@ -115,11 +117,33 @@ class RequestHubScreenState extends State<RequestHubScreen> {
     _tab = widget.initialTab;
     _pendingTorrentCtx = widget.initialTorrentContext;
     widget.appState.addListener(_onAppStateChanged);
-    _initSession();
-    if (widget.initialSearchQuery != null &&
-        widget.initialSearchQuery!.trim().isNotEmpty) {
-      _searchCtrl.text = widget.initialSearchQuery!.trim();
-      _doSearch();
+    _syncApiClient(triggerLoad: false);
+    if ((widget.initialSearchQuery != null &&
+            widget.initialSearchQuery!.trim().isNotEmpty) ||
+        widget.initialTorrentContext != null) {
+      _hasActivated = true;
+      _loadInitialData();
+      if (widget.initialSearchQuery != null &&
+          widget.initialSearchQuery!.trim().isNotEmpty) {
+        _searchCtrl.text = widget.initialSearchQuery!.trim();
+        _doSearch();
+      }
+    }
+  }
+
+  /// 切换到「求片」Tab 时懒加载（避免 App 冷启动后台并发抢网，遇上次网络异常自动重试恢复）
+  void ensureLoaded() {
+    if (!mounted) return;
+    _syncApiClient(triggerLoad: false);
+    if (_api == null) return;
+    if (!_hasActivated) {
+      _hasActivated = true;
+      _loadInitialData();
+      return;
+    }
+    if (_gridError != null || (_gridItems.isEmpty && !_gridLoading)) {
+      _loadHeaderMeta();
+      _loadGrid(1, append: false);
     }
   }
 
@@ -132,13 +156,18 @@ class RequestHubScreenState extends State<RequestHubScreen> {
   }
 
   void openSearchQuery(String query) {
+    _hasActivated = true;
+    _syncApiClient(triggerLoad: false);
     setState(() => _tab = 0);
     _searchCtrl.text = query.trim();
+    _loadHeaderMeta();
     _doSearch();
   }
 
   void openAdminTorrentSearch([AdminTorrentSearchContext? ctx]) {
     if (!_isAdmin) return;
+    _hasActivated = true;
+    _syncApiClient(triggerLoad: false);
     setState(() {
       _tab = 2;
       _pendingTorrentCtx = ctx;
@@ -151,29 +180,47 @@ class RequestHubScreenState extends State<RequestHubScreen> {
   }
 
   void _onAppStateChanged() {
+    final latestToken = widget.appState.activeProfile?.dongwen?.portalToken ?? '';
     if (widget.appState.sessionEpoch != _loadedEpoch) {
-      _initSession();
+      _syncApiClient(triggerLoad: _hasActivated);
+    } else if (latestToken.isNotEmpty && latestToken != _activePortalToken) {
+      _activePortalToken = latestToken;
+      _api?.updateToken(latestToken);
+      if (_hasActivated && _gridError != null) {
+        _loadInitialData();
+      }
     }
   }
 
-  void _initSession() {
+  void _syncApiClient({required bool triggerLoad}) {
     _loadedEpoch = widget.appState.sessionEpoch;
     final profile = widget.appState.activeProfile;
+    final token = profile?.dongwen?.portalToken ?? '';
     if (profile == null ||
         profile.type != ServerType.dongwen ||
-        (profile.dongwen?.portalToken.isEmpty ?? true)) {
+        token.isEmpty) {
+      _activePortalToken = '';
       setState(() {
         _api = null;
         _me = null;
         _stats = null;
         _gridItems = [];
+        _gridLoading = false;
       });
       return;
     }
+    _activePortalToken = token;
     _api = DongwenQpApi(
-      portalToken: profile.dongwen!.portalToken,
+      portalToken: token,
       baseUrl: DongwenPortalApi.defaultPortalUrl,
+      onRefreshToken: widget.appState.refreshDongwenPortalToken,
     );
+    if (triggerLoad) {
+      _loadInitialData();
+    }
+  }
+
+  void _loadInitialData() {
     _loadHeaderMeta();
     _loadGrid(1, append: false);
     _loadUserList('mine', page: 1);

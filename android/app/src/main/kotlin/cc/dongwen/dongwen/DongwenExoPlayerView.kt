@@ -93,7 +93,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.4 Media3")
+        .setUserAgent("Dongwen Player/2.2.5 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
@@ -126,8 +126,8 @@ class DongwenExoPlayerView(
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                20_000, // minBufferMs
-                75_000, // maxBufferMs
+                25_000, // minBufferMs
+                90_000, // maxBufferMs（充足预读空间配合 8 路 4MB 满速代理）
                 600,    // bufferForPlaybackMs（极速起播，首帧延迟立减 0.9s）
                 1_200   // bufferForPlaybackAfterRebufferMs（拖拽后秒恢复播放）
             )

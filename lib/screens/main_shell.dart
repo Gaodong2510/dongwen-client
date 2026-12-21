@@ -334,7 +334,12 @@ class _MainShellState extends State<MainShell> {
                       iconColor: _index == 2 ? dw.gold : null,
                       label: '求片中心',
                       active: _index == 2,
-                      onTap: () => setState(() => _index = 2),
+                      onTap: () {
+                        setState(() => _index = 2);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _requestHubKey.currentState?.ensureLoaded();
+                        });
+                      },
                     ),
                   if (_isDongwenAdmin)
                     _sidebarItem(
@@ -627,7 +632,14 @@ class _MainShellState extends State<MainShell> {
               return Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _index = i),
+                  onTap: () {
+                    setState(() => _index = i);
+                    if (_hasDongwenPortal && i == 2) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        _requestHubKey.currentState?.ensureLoaded();
+                      });
+                    }
+                  },
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [

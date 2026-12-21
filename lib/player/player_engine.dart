@@ -310,16 +310,16 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avio.reconnect_streamed', '1');
     p.setProperty('avio.reconnect_delay_max', '3');
     p.setProperty('avio.multiple_requests', '1');
-    p.setProperty('avio.buffer_size', '2097152');
-    p.setProperty('demux.buffer.ranges', '8');
+    p.setProperty('avio.buffer_size', '4194304');
+    p.setProperty('demux.buffer.ranges', '16');
     p.setProperty(
       'avio.protocol_whitelist',
       'file,ftp,rtmp,http,https,tls,rtp,tcp,udp,crypto,httpproxy,data,concatf,concat,subfile',
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    // 450ms 极速起播阈值 + 60s 大容量预读，兼顾秒开与稳态零卡顿
-    p.setBufferRange(min: 450, max: 60000);
+    // 450ms 极速起播阈值 + 90s 大容量预读，配合后台 8 路 4MB 满速代理跑满带宽
+    p.setBufferRange(min: 450, max: 90000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -1513,7 +1513,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'cache-on-disk': 'no',
         'demuxer-max-bytes': '$maxBytes',
         'demuxer-max-back-bytes': '$backBytes',
-        'demuxer-readahead-secs': '60',
+        'demuxer-readahead-secs': '90',
         'demuxer-seekable-cache': 'yes',
         'demuxer-lavf-probesize': '1048576',
         'demuxer-lavf-analyzeduration': '1.2',
@@ -1524,7 +1524,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'hr-seek': 'no',
         'hr-seek-framedrop': 'yes',
         'network-timeout': '15',
-        'stream-buffer-size': '2097152',
+        'stream-buffer-size': '4194304',
         'force-seekable': 'yes',
         'vd-lavc-threads': '0',
         'vd-lavc-fast': 'yes',

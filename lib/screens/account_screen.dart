@@ -353,7 +353,7 @@ class AccountScreen extends StatelessWidget {
                         icon: CupertinoIcons.rocket_fill,
                         iconColor: const Color(0xFF30D158),
                         title: '极速起播加速代理',
-                        subtitle: '并发预热 MKV/MP4 索引并复用连接，大幅提速起播与拖拉',
+                        subtitle: '8MB×8 路 Keep-Alive 满速并发 + 256–512MB 自动磁盘流缓存',
                         value: settings.fastStartProxy,
                         onChanged: (v) => appState.updateSettings(
                           settings.copyWith(fastStartProxy: v),
@@ -365,7 +365,7 @@ class AccountScreen extends StatelessWidget {
                         icon: CupertinoIcons.arrow_down_circle_fill,
                         iconColor: DongwenColors.success,
                         title: '预读缓冲上限',
-                        subtitle: 'REMUX 原盘建议 64–128 MB（纯内存缓冲）',
+                        subtitle: '联动代理磁盘预读最高 512 MB（REMUX 原盘建议 128–256 MB）',
                         value: settings.bufferSizeMb,
                         items: const [32, 64, 128, 256]
                             .map(
@@ -676,7 +676,7 @@ class AccountScreen extends StatelessWidget {
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player 2.2.4 · MDK / EXO / MPV Tri-Engine',
+                      'Dongwen Player 2.2.5 · MDK / EXO / MPV Tri-Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,

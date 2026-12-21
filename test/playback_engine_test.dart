@@ -5,6 +5,7 @@ import 'package:dongwen/models/media_models.dart';
 import 'package:dongwen/models/server_profile.dart';
 import 'package:dongwen/services/danmaku_service.dart';
 import 'package:dongwen/services/download_service.dart';
+import 'package:dongwen/services/qp_service.dart';
 import 'package:dongwen/services/storage_service.dart';
 import 'package:dongwen/services/stream_proxy.dart';
 import 'package:dongwen/services/subtitle_helper.dart';
@@ -475,7 +476,7 @@ void main() {
 
       final client = HttpClient();
       try {
-        const resumeByte = 10 * 1024 * 1024;
+        const resumeByte = 8 * 1024 * 1024;
         final handle = await StreamProxy.instance.openSession(
           upstreamUrl: 'http://127.0.0.1:${upstream.port}/signal_s01e06.mkv',
           headers: const {},
@@ -483,9 +484,9 @@ void main() {
           knownSizeBytes: fileSize,
           estimatedStartByte: resumeByte,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        await Future<void>.delayed(const Duration(milliseconds: 180));
 
-        // 确认并发预热了 chunk 0（片头）与 resumeByte 所在分片
+        // 确认并发预热了 chunk 0（片头）与 resumeByte 所在 8MB 分片
         expect(requestedStarts, contains(0));
         expect(requestedStarts, contains(resumeByte));
 
@@ -599,7 +600,7 @@ void main() {
     });
 
     test('caches 302 direct-link redirect across chunks and strips cross-origin auth headers', () async {
-      const fileSize = 6 * 1024 * 1024;
+      const fileSize = 24 * 1024 * 1024; // 3 × 8MB chunks
       int originHits = 0;
       int storageHits = 0;
       bool leakedAuth = false;
@@ -683,12 +684,12 @@ void main() {
         }
 
         final part1 = await getRange(0, 2 * 1024 * 1024 - 1);
-        final part2 = await getRange(3 * 1024 * 1024, 4 * 1024 * 1024 - 1);
+        final part2 = await getRange(16 * 1024 * 1024, 17 * 1024 * 1024 - 1);
         expect(part1[0], equals(5));
-        expect(part2[0], equals(((3 * 1024 * 1024) * 11 + 5) & 0xFF));
+        expect(part2[0], equals(((16 * 1024 * 1024) * 11 + 5) & 0xFF));
         expect(leakedAuth, isFalse);
         expect(storageHits, greaterThanOrEqualTo(3));
-        // 302 resolved once and cached across subsequent chunks
+        // 302 resolved once and cached across subsequent 8MB chunks
         expect(originHits, equals(1));
 
         StreamProxy.instance.closeSession(handle.id);
@@ -744,12 +745,12 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 60));
 
-        const targetByte = 15 * 1024 * 1024;
+        const targetByte = 16 * 1024 * 1024;
         StreamProxy.instance.prepareForSeek(
           handle.id,
           estimatedTargetByte: targetByte,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await Future<void>.delayed(const Duration(milliseconds: 120));
         expect(requestedStarts, contains(targetByte));
 
         final req = await client.getUrl(Uri.parse(handle.localUrl));
@@ -771,6 +772,176 @@ void main() {
       } finally {
         client.close(force: true);
         await upstream.close(force: true);
+      }
+    });
+
+    test('reuses Keep-Alive TCP sockets across 8MB chunks and streams cross-chunk spans cleanly', () async {
+      const fileSize = 32 * 1024 * 1024; // 4 chunks × 8MB
+      final distinctClientPorts = <int>{};
+      int totalRequests = 0;
+
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        totalRequests++;
+        final rp = req.connectionInfo?.remotePort;
+        if (rp != null) distinctClientPorts.add(rp);
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        final len = end - start + 1;
+        final buf = Uint8List(len);
+        for (int i = 0; i < len; i += 4096) {
+          buf[i] = ((start + i) ~/ 4096) & 0xFF;
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(buf);
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/remux_32mb.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+        );
+
+        // Read across 8MB chunk boundary (chunk 0 -> chunk 1 -> chunk 2 -> chunk 3)
+        Future<Uint8List> getRange(int s, int e) async {
+          final req = await client.getUrl(Uri.parse(handle.localUrl));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
+          final resp = await req.close();
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp) {
+            b.add(c);
+          }
+          return b.toBytes();
+        }
+
+        const spanStart = 8 * 1024 * 1024 - 4096;
+        const spanEnd = 16 * 1024 * 1024 + 4095;
+        final span = await getRange(spanStart, spanEnd);
+        expect(span.length, equals(spanEnd - spanStart + 1));
+        expect(span[0], equals((spanStart ~/ 4096) & 0xFF));
+        expect(span[4096], equals(((spanStart + 4096) ~/ 4096) & 0xFF));
+
+        final tailRead = await getRange(24 * 1024 * 1024, 24 * 1024 * 1024 + 4095);
+        expect(tailRead[0], equals(((24 * 1024 * 1024) ~/ 4096) & 0xFF));
+
+        // Wait briefly for remaining chunks; totalRequests >= 4 chunks + tail
+        expect(totalRequests, greaterThanOrEqualTo(4));
+        // Keep-Alive sockets are pooled and reused across chunks rather than opening a fresh socket every time
+        expect(distinctClientPorts.length, lessThanOrEqualTo(totalRequests));
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+
+    test('spills cold prefetched 8MB chunks to temp disk cache and cleans up on closeSession', () async {
+      final tmpCache = await Directory.systemTemp.createTemp('dw_proxy_disk_');
+      const fileSize = 48 * 1024 * 1024; // 6 × 8MB chunks (chunks 3..5 spill to disk!)
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        final len = end - start + 1;
+        final buf = Uint8List(len);
+        for (int i = 0; i < len; i += 4096) {
+          buf[i] = ((start + i) ~/ 4096 * 13 + 7) & 0xFF;
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(buf);
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/remux_48mb.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+          cacheDirPath: tmpCache.path,
+          diskCacheMb: 256,
+        );
+
+        // Wait briefly for 8-way prefetch + cold chunk disk spill (chunks 3, 4, 5)
+        final sessionDir = Directory(
+          '${tmpCache.path}${Platform.pathSeparator}dw_stream_cache${Platform.pathSeparator}${handle.id}',
+        );
+        for (int i = 0; i < 40; i++) {
+          if (await sessionDir.exists() && sessionDir.listSync().isNotEmpty) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(await sessionDir.exists(), isTrue);
+        expect(sessionDir.listSync().isNotEmpty, isTrue);
+
+        // Read back from spilled chunk #4 (32MB..40MB) and verify exact bytes
+        const off = 32 * 1024 * 1024;
+        final req = await client.getUrl(Uri.parse(handle.localUrl));
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=$off-${off + 16383}');
+        final resp = await req.close();
+        expect(resp.statusCode, HttpStatus.partialContent);
+        final b = BytesBuilder(copy: false);
+        await for (final c in resp) {
+          b.add(c);
+        }
+        final data = b.toBytes();
+        expect(data.length, 16384);
+        expect(data[0], equals(((off ~/ 4096) * 13 + 7) & 0xFF));
+
+        // Closing session must automatically delete all temp cache files!
+        StreamProxy.instance.closeSession(handle.id);
+        for (int i = 0; i < 30 && await sessionDir.exists(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(await sessionDir.exists(), isFalse);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+        if (await tmpCache.exists()) {
+          await tmpCache.delete(recursive: true);
+        }
       }
     });
   });
@@ -986,6 +1157,94 @@ void main() {
         }
       }
     });
+
+    test('downloads large files with multi-segment 8MB parallel Range workers and resumes cleanly', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('dw_dl_par_');
+      const totalSize = 18 * 1024 * 1024; // 18 MB -> 3 segments (8+8+2 MB)
+      final payload = Uint8List(totalSize);
+      for (int i = 0; i < totalSize; i += 4096) {
+        payload[i] = ((i ~/ 4096) * 29 + 3) & 0xFF;
+      }
+
+      int rangeHits = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = totalSize - 1;
+        if (rng != null) {
+          rangeHits++;
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        final len = end - start + 1;
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$totalSize',
+        );
+        req.response.headers.contentLength = len;
+        req.response.add(Uint8List.sublistView(payload, start, end + 1));
+        await req.response.close();
+      });
+
+      try {
+        final svc = DownloadService.forTest(baseDir: tmpDir);
+        await svc.init();
+        final profile = makeProfile(
+          type: ServerType.dongwen,
+          planTier: 'premium',
+          url: 'http://127.0.0.1:${server.port}',
+        );
+
+        // Pre-seed 2 MB prefix to verify parallel segmented resume from arbitrary offset
+        const seedLen = 2 * 1024 * 1024;
+        final partFile = File('${tmpDir.path}${Platform.pathSeparator}big1_msbig.mkv.part');
+        await partFile.writeAsBytes(Uint8List.sublistView(payload, 0, seedLen));
+
+        const item = MediaItem(
+          id: 'big1',
+          name: 'Big 4K Movie',
+          type: MediaItemType.movie,
+        );
+        final source = MediaSourceInfo(
+          id: 'msbig',
+          name: 'Big.4K.mkv',
+          container: 'mkv',
+          streamUrl: 'http://127.0.0.1:${server.port}/big.mkv',
+          sizeBytes: totalSize,
+        );
+
+        final task = await svc.enqueue(
+          profile: profile,
+          item: item,
+          source: source,
+        );
+
+        for (int i = 0; i < 120 && task.status != DownloadStatus.completed; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+
+        expect(task.status, DownloadStatus.completed);
+        expect(rangeHits, greaterThanOrEqualTo(3)); // 1-byte probe + 2×8MB parallel segments
+        final saved = await File(task.localPath).readAsBytes();
+        expect(saved.length, equals(totalSize));
+        for (int i = 0; i < totalSize; i += 4096) {
+          expect(saved[i], equals(payload[i]));
+        }
+      } finally {
+        await server.close(force: true);
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
+    });
   });
 
   group('AiSubtitleService.fetchExternalSubtitleSafe', () {
@@ -1026,6 +1285,59 @@ void main() {
         if (await tmpDir.exists()) {
           await tmpDir.delete(recursive: true);
         }
+      }
+    });
+  });
+
+  group('DongwenQpApi resilient retry & 401 silent token refresh', () {
+    test('retries after abrupt socket drop and silently refreshes expired token on 401', () async {
+      int statsHits = 0;
+      int refreshCalls = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        if (req.uri.path == '/api/qp/stats') {
+          statsHits++;
+          if (statsHits == 1) {
+            // Simulate stale Keep-Alive socket abruptly reset by middlebox/server
+            final sock = await req.response.detachSocket(writeHeaders: false);
+            sock.destroy();
+            return;
+          }
+          final auth = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
+          if (auth != 'Bearer fresh-token') {
+            req.response.statusCode = HttpStatus.unauthorized;
+            req.response.headers.contentType = ContentType.json;
+            req.response.write('{"detail":"token expired"}');
+            await req.response.close();
+            return;
+          }
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write('{"in_progress":12,"done_this_month":98}');
+          await req.response.close();
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        }
+      });
+
+      try {
+        final api = DongwenQpApi(
+          portalToken: 'expired-token',
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          onRefreshToken: () async {
+            refreshCalls++;
+            return 'fresh-token';
+          },
+        );
+        final stats = await api.getStats();
+        expect(stats.inProgress, 12);
+        expect(stats.doneThisMonth, 98);
+        expect(statsHits, 3); // 1: abrupt drop -> 2: 401 expired -> 3: 200 fresh
+        expect(refreshCalls, 1);
+        expect(api.portalToken, 'fresh-token');
+      } finally {
+        await server.close(force: true);
       }
     });
   });

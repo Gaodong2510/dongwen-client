@@ -37,12 +37,11 @@ class DongwenPortalApi {
             Dio(
               BaseOptions(
                 baseUrl: baseUrl,
-                connectTimeout: const Duration(seconds: 6),
-                receiveTimeout: const Duration(seconds: 10),
+                connectTimeout: const Duration(seconds: 12),
+                receiveTimeout: const Duration(seconds: 18),
                 headers: const {
                   'Accept': 'application/json',
-                  'Content-Type': 'application/json',
-                  'User-Agent': 'DongwenClient/1.0.0',
+                  'User-Agent': 'DongwenPlayer/2.2.5',
                 },
               ),
             );

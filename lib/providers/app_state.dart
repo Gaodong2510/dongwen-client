@@ -327,6 +327,39 @@ class AppState extends ChangeNotifier {
     await _upsertAndActivate(updated);
   }
 
+  /// 供求片等门户接口在遇到 401 时无感重签最新门户 JWT，避免客户端频繁掉线报错
+  Future<String?> refreshDongwenPortalToken() async {
+    final cur = activeProfile;
+    if (cur == null || cur.type != ServerType.dongwen) return null;
+    final pw = cur.password;
+    if (pw == null || pw.isEmpty) return null;
+    try {
+      final hydrated = await _dongwenApi.login(
+        username: cur.dongwen?.username.isNotEmpty == true
+            ? cur.dongwen!.username
+            : cur.username,
+        password: pw,
+      );
+      if (hydrated.portalToken.isEmpty) return null;
+      final activeKey = cur.dongwen?.activeLineKey;
+      final keepKey = hydrated.lines.any((l) => l.key == activeKey)
+          ? activeKey
+          : (hydrated.lines.isNotEmpty ? hydrated.lines.first.key : null);
+      final updated = cur.copyWith(
+        dongwen: hydrated.copyWith(activeLineKey: keepKey),
+      );
+      final idx = _profiles.indexWhere((p) => p.id == cur.id);
+      if (idx >= 0) {
+        _profiles[idx] = updated;
+        await _storage.saveProfiles(_profiles);
+        notifyListeners();
+      }
+      return hydrated.portalToken;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> refreshDongwenAccount() async {
     final cur = activeProfile;
     if (cur == null || cur.type != ServerType.dongwen || cur.dongwen == null) {
