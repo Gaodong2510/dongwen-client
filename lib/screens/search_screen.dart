@@ -84,12 +84,12 @@ class _SearchScreenState extends State<SearchScreen> {
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((contentW - hPad * 2) / (isWide ? 140 : 90)).floor().clamp(4, 9);
-    const crossSpacing = 10.0;
+        ((contentW - hPad * 2) / (isWide ? 168 : 114)).floor().clamp(3, 8);
+    const crossSpacing = 12.0;
     final cellW =
         ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
-            .clamp(72.0, 220.0);
-    final cellExtent = cellW * 1.5 + 28;
+            .clamp(80.0, 260.0);
+    final cellExtent = cellW * 1.5 + 34;
 
     return SafeArea(
       bottom: false,
@@ -273,7 +273,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: cols,
                               crossAxisSpacing: crossSpacing,
-                              mainAxisSpacing: 14,
+                              mainAxisSpacing: 16,
                               mainAxisExtent: cellExtent,
                             ),
                             itemCount: _results.length,

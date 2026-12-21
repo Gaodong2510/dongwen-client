@@ -30,7 +30,7 @@ class DongwenQpApi {
                   'Accept': 'application/json',
                   'Content-Type': 'application/json',
                   'Authorization': 'Bearer $portalToken',
-                  'User-Agent': 'DongwenPlayer/2.2.1',
+                  'User-Agent': 'DongwenPlayer/2.2.2',
                 },
               ),
             );
