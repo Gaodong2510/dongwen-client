@@ -62,7 +62,7 @@ class _PosterCardState extends State<PosterCard> {
                     width: widget.width,
                     height: posterHeight,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: BorderRadius.circular(10),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(
@@ -84,7 +84,7 @@ class _PosterCardState extends State<PosterCard> {
                       ),
                     ),
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10.2),
+                      borderRadius: BorderRadius.circular(9.4),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
@@ -116,16 +116,16 @@ class _PosterCardState extends State<PosterCard> {
                           // 左上角：仅对 REMUX 原盘显示克制香槟金铭牌
                           if (item.isRemux)
                             Positioned(
-                              top: 7,
-                              left: 7,
+                              top: 5,
+                              left: 5,
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2.5,
+                                  horizontal: 5,
+                                  vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
                                   gradient: DongwenColors.remuxGradient,
-                                  borderRadius: BorderRadius.circular(5),
+                                  borderRadius: BorderRadius.circular(4.5),
                                   boxShadow: [
                                     BoxShadow(
                                       color: Colors.black
@@ -137,10 +137,10 @@ class _PosterCardState extends State<PosterCard> {
                                 child: const Text(
                                   'REMUX',
                                   style: TextStyle(
-                                    fontSize: 8.8,
+                                    fontSize: 8.2,
                                     fontWeight: FontWeight.w900,
                                     color: Color(0xFF1A1205),
-                                    letterSpacing: 0.5,
+                                    letterSpacing: 0.45,
                                   ),
                                 ),
                               ),
@@ -166,17 +166,17 @@ class _PosterCardState extends State<PosterCard> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   item.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: _active ? FontWeight.w700 : FontWeight.w600,
                     letterSpacing: -0.15,
                     color: dw.textPrimary,
-                    height: 1.25,
+                    height: 1.2,
                   ),
                 ),
               ],

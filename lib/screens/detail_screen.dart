@@ -569,12 +569,12 @@ class _DetailScreenState extends State<DetailScreen> {
                       child: CinemaRail(
                         title: '更多类似影片',
                         horizontalPadding: hPad,
-                        height: (isWide ? 152.0 : 118.0) * 1.5 + 36,
-                        spacing: 14,
+                        height: (isWide ? 132.0 : 94.0) * 1.5 + 28,
+                        spacing: isWide ? 12 : 10,
                         itemCount: _similarItems.length,
                         itemBuilder: (_, i) => PosterCard(
                           item: _similarItems[i],
-                          width: isWide ? 152.0 : 118.0,
+                          width: isWide ? 132.0 : 94.0,
                           imageHeaders: headers,
                           onTap: () => _openSimilar(_similarItems[i]),
                         ),

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
+import '../models/qp_models.dart';
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
@@ -14,6 +15,7 @@ import '../widgets/line_switcher_sheet.dart';
 import 'account_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
+import 'request_hub_screen.dart';
 import 'search_screen.dart';
 
 /// Apple TV / Infuse 8 原生级多端主壳（完整深浅双模式 + Tab 丝滑切换动画）
@@ -27,11 +29,25 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
+  final GlobalKey<RequestHubScreenState> _requestHubKey = GlobalKey();
   int _index = 0;
   MediaLibrary? _jumpLibrary;
   bool _jumpFavoritesOnly = false;
   List<MediaLibrary> _sidebarLibraries = [];
   int _loadedEpoch = -1;
+
+  bool get _hasDongwenPortal {
+    final p = widget.appState.activeProfile;
+    return p != null &&
+        p.type == ServerType.dongwen &&
+        (p.dongwen?.portalToken.isNotEmpty ?? false);
+  }
+
+  bool get _isDongwenAdmin =>
+      _hasDongwenPortal && (widget.appState.activeProfile?.dongwen?.isAdmin == true);
+
+  int get _searchTabIndex => _hasDongwenPortal ? 3 : 2;
+  int get _accountTabIndex => _hasDongwenPortal ? 4 : 3;
 
   @override
   void initState() {
@@ -50,6 +66,10 @@ class _MainShellState extends State<MainShell> {
     if (widget.appState.sessionEpoch != _loadedEpoch) {
       _loadSidebarLibraries();
     }
+    final maxIdx = _accountTabIndex;
+    if (_index > maxIdx && mounted) {
+      setState(() => _index = 0);
+    }
   }
 
   Future<void> _loadSidebarLibraries() async {
@@ -67,6 +87,22 @@ class _MainShellState extends State<MainShell> {
       _jumpLibrary = lib;
       _jumpFavoritesOnly = favoritesOnly;
       _index = 1;
+    });
+  }
+
+  void _openRequestWithQuery(String query) {
+    if (!_hasDongwenPortal) return;
+    setState(() => _index = 2);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _requestHubKey.currentState?.openSearchQuery(query);
+    });
+  }
+
+  void _openAdminTorrentSearch([AdminTorrentSearchContext? ctx]) {
+    if (!_isDongwenAdmin) return;
+    setState(() => _index = 2);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _requestHubKey.currentState?.openAdminTorrentSearch(ctx);
     });
   }
 
@@ -111,7 +147,20 @@ class _MainShellState extends State<MainShell> {
         initialLibrary: _jumpLibrary,
         initialFavoritesOnly: _jumpFavoritesOnly,
       ),
-      SearchScreen(appState: widget.appState),
+      if (_hasDongwenPortal)
+        RequestHubScreen(
+          key: _requestHubKey,
+          appState: widget.appState,
+        ),
+      SearchScreen(
+        appState: widget.appState,
+        onRequestMovie: _hasDongwenPortal ? _openRequestWithQuery : null,
+        onAdminSearchTorrents: _isDongwenAdmin
+            ? (q) => _openAdminTorrentSearch(
+                  AdminTorrentSearchContext(keyword: q),
+                )
+            : null,
+      ),
       AccountScreen(appState: widget.appState),
     ];
 
@@ -184,12 +233,12 @@ class _MainShellState extends State<MainShell> {
                 cursor: SystemMouseCursors.click,
                 child: CinemaPressScale(
                   pressedScale: 0.97,
-                  onTap: () => setState(() => _index = 2),
+                  onTap: () => setState(() => _index = _searchTabIndex),
                   child: Container(
                     height: 34,
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     decoration: BoxDecoration(
-                      color: _index == 2
+                      color: _index == _searchTabIndex
                           ? dw.surfaceElevated
                           : (dw.isDark
                               ? const Color(0xFF1C1C1F)
@@ -251,6 +300,24 @@ class _MainShellState extends State<MainShell> {
                     active: _index == 1 && _jumpFavoritesOnly,
                     onTap: () => _openLibrary(null, favoritesOnly: true),
                   ),
+                  if (_hasDongwenPortal)
+                    _sidebarItem(
+                      dw: dw,
+                      icon: CupertinoIcons.sparkles,
+                      iconColor: _index == 2 ? dw.gold : null,
+                      label: '求片中心',
+                      active: _index == 2,
+                      onTap: () => setState(() => _index = 2),
+                    ),
+                  if (_isDongwenAdmin)
+                    _sidebarItem(
+                      dw: dw,
+                      icon: CupertinoIcons.cloud_download_fill,
+                      iconColor: dw.gold,
+                      label: '搜片下载 (管理)',
+                      active: false,
+                      onTap: () => _openAdminTorrentSearch(),
+                    ),
                   if (_sidebarLibraries.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 20, 10, 8),
@@ -290,8 +357,8 @@ class _MainShellState extends State<MainShell> {
                       dw: dw,
                       icon: CupertinoIcons.settings,
                       label: '设置与账号',
-                      active: _index == 3,
-                      onTap: () => setState(() => _index = 3),
+                      active: _index == _accountTabIndex,
+                      onTap: () => setState(() => _index = _accountTabIndex),
                     ),
                   ],
                 ),
@@ -481,13 +548,35 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  /// 手机端：贴底原生 iOS 磨砂 TabBar（深浅双模式自适应 + 图标弹跳反馈）
+  /// 手机端：贴底原生 iOS 磨砂 TabBar（冬温账号自动集成「求片」原生入口 + 图标弹跳反馈）
   Widget _buildNativeIosTabBar(DongwenPalette dw) {
-    const items = [
-      (icon: CupertinoIcons.house, activeIcon: CupertinoIcons.house_fill, label: '首页'),
-      (icon: CupertinoIcons.rectangle_stack, activeIcon: CupertinoIcons.rectangle_stack_fill, label: '片库'),
-      (icon: CupertinoIcons.search, activeIcon: CupertinoIcons.search, label: '搜索'),
-      (icon: CupertinoIcons.person_crop_circle, activeIcon: CupertinoIcons.person_crop_circle_fill, label: '我的'),
+    final items = [
+      (
+        icon: CupertinoIcons.house,
+        activeIcon: CupertinoIcons.house_fill,
+        label: '首页',
+      ),
+      (
+        icon: CupertinoIcons.rectangle_stack,
+        activeIcon: CupertinoIcons.rectangle_stack_fill,
+        label: '片库',
+      ),
+      if (_hasDongwenPortal)
+        (
+          icon: CupertinoIcons.sparkles,
+          activeIcon: CupertinoIcons.sparkles,
+          label: '求片',
+        ),
+      (
+        icon: CupertinoIcons.search,
+        activeIcon: CupertinoIcons.search,
+        label: '搜索',
+      ),
+      (
+        icon: CupertinoIcons.person_crop_circle,
+        activeIcon: CupertinoIcons.person_crop_circle_fill,
+        label: '我的',
+      ),
     ];
 
     final useBlur = !kIsWeb && defaultTargetPlatform != TargetPlatform.linux;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
@@ -11,9 +12,16 @@ import 'detail_screen.dart';
 
 /// 原生 iOS / Apple TV 搜索页（完整深浅双模式 + 精确网格行距 + 电影转场）
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key, required this.appState});
+  const SearchScreen({
+    super.key,
+    required this.appState,
+    this.onRequestMovie,
+    this.onAdminSearchTorrents,
+  });
 
   final AppState appState;
+  final void Function(String query)? onRequestMovie;
+  final void Function(String query)? onAdminSearchTorrents;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -76,12 +84,12 @@ class _SearchScreenState extends State<SearchScreen> {
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final cols =
-        ((contentW - hPad * 2) / (isWide ? 168 : 114)).floor().clamp(3, 8);
-    const crossSpacing = 12.0;
+        ((contentW - hPad * 2) / (isWide ? 140 : 90)).floor().clamp(4, 9);
+    const crossSpacing = 10.0;
     final cellW =
         ((contentW - hPad * 2 - crossSpacing * (cols - 1)) / cols)
-            .clamp(80.0, 260.0);
-    final cellExtent = cellW * 1.5 + 34;
+            .clamp(72.0, 220.0);
+    final cellExtent = cellW * 1.5 + 28;
 
     return SafeArea(
       bottom: false,
@@ -150,9 +158,112 @@ class _SearchScreenState extends State<SearchScreen> {
                       )
                     : _results.isEmpty
                         ? Center(
-                            child: Text(
-                              '未找到匹配影片',
-                              style: TextStyle(color: dw.textMuted),
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '片库暂未找到「${_ctrl.text.trim()}」',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: dw.textMuted,
+                                    ),
+                                  ),
+                                  if (widget.onRequestMovie != null &&
+                                      _ctrl.text.trim().isNotEmpty) ...[
+                                    const SizedBox(height: 16),
+                                    Wrap(
+                                      spacing: 10,
+                                      runSpacing: 10,
+                                      alignment: WrapAlignment.center,
+                                      children: [
+                                        CinemaPressScale(
+                                          onTap: () => widget.onRequestMovie!(
+                                            _ctrl.text.trim(),
+                                          ),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 9,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                            ),
+                                            child: const Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  CupertinoIcons.sparkles,
+                                                  size: 14,
+                                                  color: Colors.black,
+                                                ),
+                                                SizedBox(width: 6),
+                                                Text(
+                                                  '去求片中心提交',
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Colors.black,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        if (widget.onAdminSearchTorrents !=
+                                            null)
+                                          CinemaPressScale(
+                                            onTap: () =>
+                                                widget.onAdminSearchTorrents!(
+                                              _ctrl.text.trim(),
+                                            ),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 15,
+                                                vertical: 9,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: dw.gold
+                                                    .withValues(alpha: 0.16),
+                                                borderRadius:
+                                                    BorderRadius.circular(99),
+                                                border: Border.all(
+                                                  color: dw.gold
+                                                      .withValues(alpha: 0.55),
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    CupertinoIcons
+                                                        .cloud_download,
+                                                    size: 14,
+                                                    color: dw.gold,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    '管理员搜种子',
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: dw.gold,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
                           )
                         : GridView.builder(
@@ -162,7 +273,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: cols,
                               crossAxisSpacing: crossSpacing,
-                              mainAxisSpacing: 16,
+                              mainAxisSpacing: 14,
                               mainAxisExtent: cellExtent,
                             ),
                             itemCount: _results.length,

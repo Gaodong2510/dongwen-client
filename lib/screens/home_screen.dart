@@ -190,13 +190,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final headers = adapter?.imageHeaders ?? const <String, String>{};
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
-    final hPad = isWide ? 40.0 : 18.0;
-    final cardW = isWide ? 156.0 : 120.0;
-    final railH = cardW * 1.5 + 34;
+    final hPad = isWide ? 40.0 : 16.0;
+    // 调小下方小海报卡片尺寸，保留顶部大海报视觉气场（手机一屏横排约显示 3.6 张精致小海报）
+    final cardW = isWide ? 132.0 : 94.0;
+    final railH = cardW * 1.5 + 28;
+    final posterSpacing = isWide ? 12.0 : 10.0;
     // 缩小「继续观看」卡片尺寸，视觉主次更清晰
-    final contW = isWide ? 246.0 : 178.0;
-    final contH = contW * 9 / 16 + 34;
-    final catW = isWide ? 222.0 : 174.0;
+    final contW = isWide ? 232.0 : 166.0;
+    final contH = contW * 9 / 16 + 32;
+    final catW = isWide ? 204.0 : 156.0;
     final catH = catW * 9 / 16 + 10;
 
     return Stack(
@@ -310,7 +312,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                     title: '最新入库',
                                     horizontalPadding: hPad,
                                     height: railH,
-                                    spacing: 14,
+                                    spacing: posterSpacing,
                                     itemCount: _latestAll.length,
                                     itemBuilder: (_, i) => PosterCard(
                                       item: _latestAll[i],
@@ -345,7 +347,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                           : null,
                                       horizontalPadding: hPad,
                                       height: railH,
-                                      spacing: 14,
+                                      spacing: posterSpacing,
                                       onSeeAll: () => widget.onOpenLibrary
                                           ?.call(_libraries[idx]),
                                       itemCount:
