@@ -54,8 +54,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   PlaybackInfoResult? _playbackInfo;
   MediaSourceInfo? _activeSource;
   String? _activeProxySessionId;
-  String? _currentPlayUrl;
-  Map<String, String> _currentPlayHeaders = const {};
   int _openGeneration = 0;
 
   bool _loading = true;
@@ -527,8 +525,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _switchEngine(EngineKind target) async {
     if (target == _engineKind) return;
     final resumePos = _position;
-    final playUrl = _currentPlayUrl;
-    final playHeaders = _currentPlayHeaders;
     final src = _activeSource;
 
     setState(() {
@@ -547,9 +543,48 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
     await _mountEngine(target, initialSource: src);
     if (!mounted) return;
-    setState(() => _loading = false);
 
-    if (playUrl != null && playUrl.isNotEmpty) {
+    // 切内核时为新引擎开启独立全新的 StreamProxy 会话（预热片头 + 续播位置），绝不复用旧内核的残留连接
+    if (src != null && src.streamUrl.isNotEmpty) {
+      String playUrl = src.streamUrl;
+      Map<String, String> playHeaders = src.headers;
+      if (_activeProxySessionId != null) {
+        StreamProxy.instance.closeSession(_activeProxySessionId!);
+        _activeProxySessionId = null;
+      }
+      if (!kIsWeb && widget.appState.settings.fastStartProxy) {
+        try {
+          int? estStartByte;
+          final totalDurMs = _duration.inMilliseconds > 0
+              ? _duration.inMilliseconds
+              : _currentItem.runtime.inMilliseconds;
+          final sizeBytes = src.sizeBytes;
+          if (resumePos.inSeconds > 10 &&
+              sizeBytes != null &&
+              sizeBytes > 4 * 1024 * 1024 &&
+              totalDurMs > 0) {
+            final ratio =
+                (resumePos.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
+            estStartByte = (sizeBytes * ratio).round();
+          }
+          final handle = await StreamProxy.instance.openSession(
+            upstreamUrl: src.streamUrl,
+            headers: src.headers,
+            container: src.container,
+            knownSizeBytes: sizeBytes,
+            estimatedStartByte: estStartByte,
+          );
+          if (!mounted) {
+            StreamProxy.instance.closeSession(handle.id);
+            return;
+          }
+          _activeProxySessionId = handle.id;
+          playUrl = handle.localUrl;
+          playHeaders = const {};
+        } catch (_) {}
+      }
+      setState(() => _loading = false);
+
       await _engine?.open(
         url: playUrl,
         headers: playHeaders,
@@ -562,6 +597,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       await _engine?.setFit(_videoFit);
       _showToast('已切换至 ${target.shortTag} 内核');
     } else {
+      setState(() => _loading = false);
       await _openCurrentItem(
         mediaSourceId: src?.id ?? widget.initialMediaSourceId,
         startAt: resumePos,
@@ -662,9 +698,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         } catch (_) {}
       }
 
-      _currentPlayUrl = playUrl;
-      _currentPlayHeaders = playHeaders;
-
       if (!mounted || gen != _openGeneration) return;
       setState(() {
         if (info != null) _playbackInfo = info;
@@ -723,7 +756,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  /// 默认简体中文字幕智能优选（内封 + 服务端外挂，自动跳过 AI 翻译轨）
+  /// 默认简体中文字幕智能优选（优先内封 0ms 直出；仅真实外置文件才后台先下到本地再加载，彻底杜绝服务端 503 拖死播放！）
   Future<void> _tryAutoSelectSubtitle(int gen) async {
     if (!mounted ||
         gen != _openGeneration ||
@@ -738,9 +771,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       return;
     }
 
-    final candidates = <SubtitleCandidate>[];
+    // 1. 优先从播放器已解析出的 MKV 内封字幕中选择（0ms 零网络请求，永不卡顿、永不 503）
+    final embeddedCandidates = <SubtitleCandidate>[];
     for (final t in _subtitleTracks) {
-      candidates.add(
+      embeddedCandidates.add(
         SubtitleCandidate(
           id: 'emb:${t.id}',
           title: t.title,
@@ -750,41 +784,91 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         ),
       );
     }
-    final external = (_activeSource?.subtitleTracks ?? const <MediaTrack>[])
-        .where((s) => s.deliveryUrl != null && s.deliveryUrl!.isNotEmpty)
-        .toList();
-    for (final ext in external) {
-      candidates.add(
-        SubtitleCandidate(
-          id: 'ext:${ext.index}',
-          title: ext.title,
-          language: ext.language,
-          codec: ext.codec,
-          isExternal: true,
-          deliveryUrl: ext.deliveryUrl,
-          isAiTranslation: SubtitleHelper.isAiTrack(ext),
-        ),
-      );
-    }
-    if (candidates.isEmpty) return;
-
-    final best = SubtitleHelper.pickPreferredSubtitle(candidates, pref: pref);
-    if (best == null) return;
-
-    _autoSubAppliedGen = gen;
-    if (!best.isExternal) {
-      final rawId = best.id.substring(4);
+    final bestEmbedded =
+        SubtitleHelper.pickPreferredSubtitle(embeddedCandidates, pref: pref);
+    if (bestEmbedded != null) {
+      _autoSubAppliedGen = gen;
+      final rawId = bestEmbedded.id.substring(4);
       final match = _subtitleTracks.where((t) => t.id == rawId).firstOrNull;
       if (match != null && _activeSubtitleId != match.id) {
         await _engine?.selectSubtitle(match);
       }
-    } else if (best.deliveryUrl != null && best.deliveryUrl!.isNotEmpty) {
-      await _engine?.loadExternalSubtitle(
-        uriOrPath: best.deliveryUrl!,
-        title: best.title.isNotEmpty ? best.title : '简体中文',
-        language: best.language.isNotEmpty ? best.language : 'zh',
-      );
+      return;
     }
+
+    // 如果片源本身带有内封字幕但内核尚未回报轨道列表，先等待内核轨道事件，绝不提前误拉外挂接口
+    final hasEmbeddedInSource = (_activeSource?.subtitleTracks ?? const [])
+        .any((s) => !s.isExternal && !SubtitleHelper.isAiTrack(s));
+    if (hasEmbeddedInSource && _subtitleTracks.isEmpty) {
+      return;
+    }
+
+    // 2. 仅当存在「真实外置字幕文件」（isExternal == true 且非 AI）时，先由 Dart 异步落盘本地再交给引擎
+    final realExternal = (_activeSource?.subtitleTracks ?? const <MediaTrack>[])
+        .where((s) =>
+            s.isExternal &&
+            s.deliveryUrl != null &&
+            s.deliveryUrl!.isNotEmpty &&
+            !SubtitleHelper.isAiTrack(s))
+        .toList();
+    if (realExternal.isEmpty) return;
+
+    final extCandidates = realExternal
+        .map(
+          (ext) => SubtitleCandidate(
+            id: 'ext:${ext.index}',
+            title: ext.title,
+            language: ext.language,
+            codec: ext.codec,
+            isExternal: true,
+            deliveryUrl: ext.deliveryUrl,
+          ),
+        )
+        .toList();
+    final bestExt =
+        SubtitleHelper.pickPreferredSubtitle(extCandidates, pref: pref);
+    if (bestExt == null || bestExt.deliveryUrl == null) return;
+
+    _autoSubAppliedGen = gen;
+    final headers = _activeSource?.headers ??
+        widget.appState.adapter?.imageHeaders ??
+        const <String, String>{};
+    final localFile = await AiSubtitleService.instance.fetchExternalSubtitleSafe(
+      deliveryUrl: bestExt.deliveryUrl!,
+      headers: headers,
+    );
+    if (!mounted || gen != _openGeneration || _userPickedSubtitle || localFile == null) {
+      return;
+    }
+    await _engine?.loadExternalSubtitle(
+      uriOrPath: localFile.path,
+      title: bestExt.title.isNotEmpty ? bestExt.title : '简体中文',
+      language: bestExt.language.isNotEmpty ? bestExt.language : 'zh',
+    );
+  }
+
+  Future<void> _loadManualExternalSubtitle(MediaTrack ext) async {
+    final url = ext.deliveryUrl;
+    if (url == null || url.isEmpty) return;
+    _showToast('正在加载外挂字幕…', duration: const Duration(seconds: 2));
+    final headers = _activeSource?.headers ??
+        widget.appState.adapter?.imageHeaders ??
+        const <String, String>{};
+    final localFile = await AiSubtitleService.instance.fetchExternalSubtitleSafe(
+      deliveryUrl: url,
+      headers: headers,
+    );
+    if (!mounted) return;
+    if (localFile == null) {
+      _showToast('外挂字幕暂不可用，已保持当前播放');
+      return;
+    }
+    await _engine?.loadExternalSubtitle(
+      uriOrPath: localFile.path,
+      title: ext.title,
+      language: ext.language,
+    );
+    _showToast('已切换外挂字幕');
   }
 
   /// 一键触发冬温服务端 DeepSeek AI 双语字幕翻译并缓存加载到当前内核
@@ -1962,8 +2046,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
       case _DrawerKind.subtitle:
         final aiTrack = SubtitleHelper.findServerAiTrack(_activeSource);
+        // 仅列出真实外置字幕文件（内封 MKV 字幕已由上方「内封字幕」零延迟直出，不再重复列出）
         final external = (_activeSource?.subtitleTracks ?? const <MediaTrack>[])
             .where((s) =>
+                s.isExternal &&
                 s.deliveryUrl != null &&
                 s.deliveryUrl!.isNotEmpty &&
                 !SubtitleHelper.isAiTrack(s))
@@ -2005,13 +2091,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 selected: _activeSubtitleId == 'ext:${ext.deliveryUrl}',
                 onTap: () {
                   _userPickedSubtitle = true;
-                  _engine?.loadExternalSubtitle(
-                    uriOrPath: ext.deliveryUrl!,
-                    title: ext.title,
-                    language: ext.language,
-                  );
                   setState(() => _drawer = _DrawerKind.none);
                   _scheduleAutoHide();
+                  unawaited(_loadManualExternalSubtitle(ext));
                 },
               ),
           ],

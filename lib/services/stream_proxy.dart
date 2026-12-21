@@ -486,7 +486,7 @@ class _ProxySession {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.2');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.3');
     if (range != null) {
       req.headers.set(HttpHeaders.rangeHeader, range);
     }

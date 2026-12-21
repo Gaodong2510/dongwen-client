@@ -149,9 +149,21 @@ void main() {
                       'Title': '简体中文',
                       'Language': 'chi',
                       'Codec': 'srt',
+                      'IsExternal': false,
                       'DeliveryMethod': 'External',
                       'DeliveryUrl':
                           '/emby/Videos/911430/src-1/Subtitles/2/0/Stream.srt?api_key=tok123',
+                    },
+                    {
+                      'Index': 3,
+                      'Type': 'Subtitle',
+                      'Title': '外挂简体',
+                      'Language': 'chi',
+                      'Codec': 'ass',
+                      'IsExternal': true,
+                      'DeliveryMethod': 'External',
+                      'DeliveryUrl':
+                          '/emby/Videos/911430/src-1/Subtitles/3/0/Stream.ass?api_key=tok123',
                     },
                   ],
                 },
@@ -174,11 +186,15 @@ void main() {
       expect(src.resolutionTag, '4K');
       expect(src.videoRangeTag, 'DV');
       expect(src.streamUrl, startsWith('https://de.dongwen.cc/emby/Videos/911430/stream.mkv'));
-      expect(src.subtitleTracks.length, 1);
+      expect(src.subtitleTracks.length, 2);
+      // 内封字幕即使服务器返回 DeliveryMethod=External，也必须识别为 isExternal=false（避免触发服务端 503 抽字幕）
+      expect(src.subtitleTracks[0].isExternal, isFalse);
       expect(
-        src.subtitleTracks.first.deliveryUrl,
+        src.subtitleTracks[0].deliveryUrl,
         startsWith('https://de.dongwen.cc/emby/Videos/911430/src-1/Subtitles/2/'),
       );
+      // 只有 IsExternal=true 的独立外挂字幕才标为 isExternal=true
+      expect(src.subtitleTracks[1].isExternal, isTrue);
     });
   });
 

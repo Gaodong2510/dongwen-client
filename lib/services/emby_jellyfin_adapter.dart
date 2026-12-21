@@ -44,7 +44,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   Map<String, String> _authHeaders({String? overrideToken}) {
     final tok = overrideToken ?? profile.accessToken;
     final authValue =
-        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.2"'
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.3"'
         '${tok.isNotEmpty ? ', Token="$tok"' : ''}';
     return {
       'Accept': 'application/json',
@@ -77,7 +77,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     final base = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final prefix = serverType == ServerType.jellyfin ? '' : '/emby';
     final authHeader =
-        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.2"';
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.3"';
 
     final endpoints = <String>[
       '$base$prefix/Users/AuthenticateByName',
@@ -709,8 +709,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         language: (st['Language'] ?? '').toString(),
         codec: (st['Codec'] ?? '').toString(),
         isDefault: st['IsDefault'] == true,
-        isExternal: st['IsExternal'] == true ||
-            (st['DeliveryMethod']?.toString().toLowerCase() == 'external'),
+        // 仅真实外置字幕文件才标记为外挂；内封 MKV 字幕即使服务端附带 DeliveryMethod=External 也直接走原生内封零延迟解码
+        isExternal: st['IsExternal'] == true,
         deliveryUrl: deliveryUrl,
         channels: (st['Channels'] as num?)?.toInt(),
         width: (st['Width'] as num?)?.toInt(),

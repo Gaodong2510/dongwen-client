@@ -251,11 +251,14 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   @override
   Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
 
+  static const MethodChannel _fvpChannel = MethodChannel('fvp');
+
   mdk.Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _pollTimer;
   bool _disposed = false;
   bool _playing = false;
+  bool _hasLoadedVideo = false;
   bool _suppressErrors = false;
   bool _drawsSubtitles = false;
   double _videoWidth = 1920;
@@ -350,9 +353,13 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
         if (!ev.oldValue.test(mdk.MediaStatus.loaded) &&
             st.test(mdk.MediaStatus.loaded)) {
+          _hasLoadedVideo = true;
           _emitMediaInfo(p);
         }
-        if (st.test(mdk.MediaStatus.invalid) && !_suppressErrors) {
+        // 已成功加载过视频后，外挂字幕/瞬态 seek 引起的 MediaStatus.invalid 绝不再弹全屏致命错误框遮挡播放！
+        if (st.test(mdk.MediaStatus.invalid) &&
+            !_suppressErrors &&
+            !_hasLoadedVideo) {
           _fatalErrCtrl.add('MDK 引擎无法加载当前媒体流，可点击切换 EXO 或 MPV 引擎重试');
         }
       }),
@@ -519,6 +526,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _lastUrl = url;
     _lastHeaders = headers;
     _lastSource = source;
+    _hasLoadedVideo = false;
     _hasActiveSubCue = false;
     _subtitleLinesCtrl.add(const []);
     _bufferingCtrl.add(true);
@@ -531,15 +539,17 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       p.setProperty('avio.headers', '');
     }
 
-    // 关键修复：先绑定 SurfaceTexture，再 prepare + 移除 SeekFlag.inCache！
-    // 彻底解决从中间续播时首帧解码无 Surface 导致黑屏停在暂停态或死缓冲的问题
-    await p.updateTexture();
-    if (_disposed) return;
-
     p.media = url;
     final startMs = (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30);
+
+    // 关键根治（fvp 0.40.0 已知缺陷）：
+    // 1. 永远先 prepare(position: 0) 命中 0ms 预热片头完成媒体信息与分辨率解析，绝不因中间续播
+    //    在 loading 阶段触发 stalled 导致 fvp 把内部 _videoSize 毒化成 null！
+    // 2. 强制确保 SurfaceTexture 已成功创建（若 updateTexture 仍被毒化返回 -1，则直接通过 CreateRT
+    //    使用 mediaInfo 真实分辨率兜底创建纹理），100% 杜绝「有声音有字幕但纯黑屏」！
+    // 3. 纹理就绪并启动播放后，再对 startMs > 0 执行关键帧精准跳转，确保画面立即可见！
     final prepRes = await p.prepare(
-      position: startMs,
+      position: 0,
       flags: const mdk.SeekFlag(
         mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
       ),
@@ -552,9 +562,57 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       return;
     }
 
+    _hasLoadedVideo = true;
     _emitMediaInfo(p);
-    await p.updateTexture();
+
+    int texId = -1;
+    try {
+      texId = await p.updateTexture().timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => -1,
+          );
+    } catch (_) {
+      texId = -1;
+    }
     if (_disposed) return;
+
+    if (texId < 0) {
+      try {
+        final w = (_videoWidth > 16 ? _videoWidth : 1920).round();
+        final h = (_videoHeight > 16 ? _videoHeight : 1080).round();
+        final fallbackTex = await _fvpChannel.invokeMethod<int>('CreateRT', {
+          'player': p.nativeHandle,
+          'width': w,
+          'height': h,
+          'tunnel': false,
+        });
+        if (fallbackTex != null && fallbackTex >= 0 && !_disposed) {
+          texId = fallbackTex;
+          p.textureId.value = fallbackTex;
+        }
+      } catch (_) {}
+    }
+    if (_disposed) return;
+
+    _surfaceCtrl.add(null);
+
+    // 纹理绑定就绪后再执行关键帧精准跳转，再进入 playing 状态：
+    // 既杜绝 00:00 片头声音/画面闪现，也确保 06:06 画面瞬间呈现且绝不死等！
+    if (startMs > 0) {
+      _bufferingCtrl.add(true);
+      try {
+        await p
+            .seek(
+              position: startMs,
+              flags: const mdk.SeekFlag(
+                mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+              ),
+            )
+            .timeout(const Duration(seconds: 8), onTimeout: () => -1);
+      } catch (_) {}
+      if (_disposed) return;
+    }
+
     p.state = play ? mdk.PlaybackState.playing : mdk.PlaybackState.paused;
     _playing = play;
     _playingCtrl.add(play);
@@ -562,8 +620,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _surfaceCtrl.add(null);
 
     if (play) {
-      // 部分高延迟中间续播场景下 MDK 状态机会在 prepare 后短暂回落 paused，180ms 后自检补拉起
-      Future<void>.delayed(const Duration(milliseconds: 180), () {
+      Future<void>.delayed(const Duration(milliseconds: 220), () {
         if (!_disposed && _player == p && p.state != mdk.PlaybackState.playing) {
           p.state = mdk.PlaybackState.playing;
         }

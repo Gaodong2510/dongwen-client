@@ -93,7 +93,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.2 Media3")
+        .setUserAgent("Dongwen Player/2.2.3 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
@@ -149,22 +149,27 @@ class DongwenExoPlayerView(
         exo.setVideoSurfaceView(surfaceView)
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val activePlay = exo.playWhenReady &&
+                    playbackState != Player.STATE_ENDED &&
+                    playbackState != Player.STATE_IDLE
                 emit(
                     mapOf(
                         "type" to "state",
                         "buffering" to (playbackState == Player.STATE_BUFFERING),
                         "ended" to (playbackState == Player.STATE_ENDED),
-                        "playing" to exo.isPlaying
+                        "playing" to activePlay
                     )
                 )
                 emitProgressSnapshot()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val activePlay = isPlaying ||
+                    (exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING)
                 emit(
                     mapOf(
                         "type" to "state",
-                        "playing" to isPlaying,
+                        "playing" to activePlay,
                         "buffering" to (exo.playbackState == Player.STATE_BUFFERING)
                     )
                 )
@@ -309,6 +314,13 @@ class DongwenExoPlayerView(
                 val lang = call.argument<String>("language") ?: "zh"
                 val curUrl = lastUrl
                 if (subUrl.isNotEmpty() && !curUrl.isNullOrEmpty()) {
+                    if (subUrl.startsWith("/")) {
+                        val f = java.io.File(subUrl)
+                        if (!f.exists() || f.length() < 8L) {
+                            result.success(false)
+                            return
+                        }
+                    }
                     val mime = guessSubtitleMime(subUrl)
                     val parsedUri = if (subUrl.startsWith("/")) {
                         Uri.fromFile(java.io.File(subUrl))
@@ -445,13 +457,16 @@ class DongwenExoPlayerView(
         val dur = exo.duration
         val pos = exo.currentPosition.coerceAtLeast(0L)
         val buf = exo.bufferedPosition.coerceAtLeast(0L)
+        val activePlay = exo.playWhenReady &&
+            exo.playbackState != Player.STATE_ENDED &&
+            exo.playbackState != Player.STATE_IDLE
         emit(
             mapOf(
                 "type" to "progress",
                 "positionMs" to pos,
                 "durationMs" to if (dur == C.TIME_UNSET || dur < 0) 0L else dur,
                 "bufferedMs" to buf,
-                "playing" to exo.isPlaying,
+                "playing" to activePlay,
                 "buffering" to (exo.playbackState == Player.STATE_BUFFERING)
             )
         )

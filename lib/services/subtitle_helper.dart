@@ -271,6 +271,49 @@ class AiSubtitleService {
     return file;
   }
 
+  /// 安全异步下载普通外挂字幕（.srt / .ass / .vtt）到本地临时文件，
+  /// 严禁把服务端 HTTP 字幕 URL 直接交给 MDK / EXO，避免服务端 503/超时拖死视频播放或触发致命弹窗！
+  Future<File?> fetchExternalSubtitleSafe({
+    required String deliveryUrl,
+    required Map<String, String> headers,
+    CancelToken? cancelToken,
+    Directory? cacheBaseDir,
+  }) async {
+    try {
+      final dir = cacheBaseDir ?? await getTemporaryDirectory();
+      final cacheDir =
+          Directory('${dir.path}${Platform.pathSeparator}dw_ext_subs');
+      if (!await cacheDir.exists()) {
+        await cacheDir.create(recursive: true);
+      }
+      final lower = deliveryUrl.toLowerCase().split('?').first;
+      final ext = lower.endsWith('.ass') || lower.endsWith('.ssa')
+          ? 'ass'
+          : (lower.endsWith('.vtt') ? 'vtt' : 'srt');
+      final key = _fnv1aHex(deliveryUrl);
+      final file = File('${cacheDir.path}${Platform.pathSeparator}sub_$key.$ext');
+      if (await file.exists() && await file.length() > 16) {
+        return file;
+      }
+
+      final resp = await _dio.get<String>(
+        deliveryUrl,
+        options: Options(
+          headers: headers,
+          sendTimeout: const Duration(seconds: 6),
+          receiveTimeout: const Duration(seconds: 8),
+        ),
+        cancelToken: cancelToken,
+      );
+      final body = resp.data ?? '';
+      if (body.trim().length < 16) return null;
+      await file.writeAsString(body, flush: true);
+      return file;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static String _fnv1aHex(String input) {
     int h1 = 0x811c9dc5;
     int h2 = 0x9e3779b9;

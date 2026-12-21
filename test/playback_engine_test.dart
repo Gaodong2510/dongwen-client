@@ -435,5 +435,127 @@ void main() {
         await upstream.close(force: true);
       }
     });
+
+    test('prewarms head + estimated mid-video resume byte cleanly on openSession', () async {
+      const fileSize = 16 * 1024 * 1024;
+      final content = Uint8List(fileSize);
+      for (int i = 0; i < fileSize; i++) {
+        content[i] = (i * 13 + 7) & 0xFF;
+      }
+
+      final requestedStarts = <int>[];
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        requestedStarts.add(start);
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = end - start + 1;
+        req.response.add(Uint8List.sublistView(content, start, end + 1));
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        const resumeByte = 10 * 1024 * 1024;
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/signal_s01e06.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+          estimatedStartByte: resumeByte,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+
+        // 确认并发预热了 chunk 0（片头）与 resumeByte 所在分片
+        expect(requestedStarts, contains(0));
+        expect(requestedStarts, contains(resumeByte));
+
+        // 模拟 MDK 先 prepare(0) 读片头，再 seek 到 06:06（resumeByte），全程精准字节命中
+        Future<Uint8List> getRange(int s, int e) async {
+          final req = await client.getUrl(Uri.parse(handle.localUrl));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
+          final resp = await req.close();
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp) {
+            b.add(c);
+          }
+          return b.toBytes();
+        }
+
+        final head = await getRange(0, 65535);
+        expect(head, equals(Uint8List.sublistView(content, 0, 65536)));
+
+        final mid = await getRange(resumeByte + 1234, resumeByte + 524287);
+        expect(
+          mid,
+          equals(Uint8List.sublistView(content, resumeByte + 1234, resumeByte + 524288)),
+        );
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+  });
+
+  group('AiSubtitleService.fetchExternalSubtitleSafe', () {
+    test('caches valid external SRT to disk and silently returns null on HTTP 503', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final tmpDir = await Directory.systemTemp.createTemp('dw_sub_test_');
+      server.listen((req) async {
+        if (req.uri.path == '/ok.srt') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.write(
+            '1\n00:00:01,000 --> 00:00:04,000\n别这样了，你看起来已经很好了\n',
+          );
+        } else {
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          req.response.write('503 subtitle extraction failed');
+        }
+        await req.response.close();
+      });
+
+      try {
+        final okFile = await AiSubtitleService.instance.fetchExternalSubtitleSafe(
+          deliveryUrl: 'http://127.0.0.1:${server.port}/ok.srt',
+          headers: const {},
+          cacheBaseDir: tmpDir,
+        );
+        expect(okFile, isNotNull);
+        expect(await okFile!.exists(), isTrue);
+        expect(await okFile.readAsString(), contains('别这样了'));
+
+        final failFile = await AiSubtitleService.instance.fetchExternalSubtitleSafe(
+          deliveryUrl: 'http://127.0.0.1:${server.port}/503.srt',
+          headers: const {},
+          cacheBaseDir: tmpDir,
+        );
+        expect(failFile, isNull);
+      } finally {
+        await server.close(force: true);
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
+    });
   });
 }
