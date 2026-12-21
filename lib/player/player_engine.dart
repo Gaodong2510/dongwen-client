@@ -389,10 +389,21 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       final posMs = p.position;
       if (posMs >= 0) {
         _positionCtrl.add(Duration(milliseconds: posMs));
+        int bufEndMs = posMs;
         final bufMs = p.buffered();
-        if (bufMs >= 0) {
-          _bufferedCtrl.add(Duration(milliseconds: posMs + bufMs));
+        if (bufMs > 0) {
+          bufEndMs = posMs + bufMs;
         }
+        try {
+          for (final r in p.bufferedTimeRanges()) {
+            final rs = r.start.inMilliseconds;
+            final re = r.end.inMilliseconds;
+            if (rs <= posMs + 2000 && re > bufEndMs) {
+              bufEndMs = re;
+            }
+          }
+        } catch (_) {}
+        _bufferedCtrl.add(Duration(milliseconds: bufEndMs));
         // 自动清除已过期的文本字幕
         if (_hasActiveSubCue &&
             _subExpireSec > 0 &&
@@ -742,12 +753,14 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (p == null || _disposed) return;
     _hasActiveSubCue = false;
     _subtitleLinesCtrl.add(const []);
-    await p.seek(
-      position: position.inMilliseconds.clamp(0, 1 << 30),
-      flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
-      ),
-    );
+    await p
+        .seek(
+          position: position.inMilliseconds.clamp(0, 1 << 30),
+          flags: const mdk.SeekFlag(
+            mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
+          ),
+        )
+        .timeout(const Duration(seconds: 6), onTimeout: () => -1);
   }
 
   @override

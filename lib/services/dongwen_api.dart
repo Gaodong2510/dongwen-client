@@ -41,7 +41,7 @@ class DongwenPortalApi {
                 receiveTimeout: const Duration(seconds: 18),
                 headers: const {
                   'Accept': 'application/json',
-                  'User-Agent': 'DongwenPlayer/2.2.6',
+                  'User-Agent': 'DongwenPlayer/2.2.7',
                 },
               ),
             );

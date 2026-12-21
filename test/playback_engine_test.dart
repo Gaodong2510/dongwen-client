@@ -1023,6 +1023,120 @@ void main() {
         }
       }
     });
+
+    test('never deadlocks on overlapping MKV head probes + repeated unaligned seeks and reports cached ahead bytes', () async {
+      const fileSize = 128 * 1024 * 1024; // 128 MB virtual 4K MKV
+      final upstreamRanges = <String>[];
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader) ?? 'bytes=0-';
+        upstreamRanges.add(rng);
+        int start = 0;
+        int end = fileSize - 1;
+        final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+        if (m != null) {
+          start = int.parse(m.group(1)!);
+          if (m.group(2)!.isNotEmpty) end = int.parse(m.group(2)!);
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = end - start + 1;
+        try {
+          int pos = start;
+          while (pos <= end) {
+            final take = (end - pos + 1) < (256 * 1024) ? (end - pos + 1) : (256 * 1024);
+            final buf = Uint8List(take);
+            for (int i = 0; i < take; i++) {
+              buf[i] = ((pos + i) * 17 + 3) & 0xFF;
+            }
+            req.response.add(buf);
+            await req.response.flush();
+            pos += take;
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          await req.response.close();
+        } catch (_) {}
+      });
+
+      final client = HttpClient();
+      try {
+        // Mid-resume at 20 MB while FFmpeg opens multiple overlapping open-ended head probes
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/cat_4k.mkv',
+          headers: const {},
+          container: 'mkv',
+          knownSizeBytes: fileSize,
+          estimatedStartByte: 20 * 1024 * 1024,
+        );
+
+        // Open 2 open-ended head probes (like FFmpeg bytes=0- & bytes=31943-) and leave them open briefly
+        final p1Req = await client.getUrl(Uri.parse(handle.localUrl));
+        p1Req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
+        final p1Resp = await p1Req.close();
+        final p1Sub = p1Resp.listen((_) {});
+
+        final p2Req = await client.getUrl(Uri.parse(handle.localUrl));
+        p2Req.headers.set(HttpHeaders.rangeHeader, 'bytes=31943-');
+        final p2Resp = await p2Req.close();
+        final p2Sub = p2Resp.listen((_) {});
+
+        Future<Uint8List> openAndRead(int exactStart, int wantBytes) async {
+          final r = await client.getUrl(Uri.parse(handle.localUrl));
+          r.headers.set(HttpHeaders.rangeHeader, 'bytes=$exactStart-');
+          final resp = await r.close().timeout(const Duration(seconds: 4));
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp.timeout(const Duration(seconds: 4))) {
+            b.add(c);
+            if (b.length >= wantBytes) break;
+          }
+          return Uint8List.sublistView(b.toBytes(), 0, wantBytes);
+        }
+
+        // Jump #1: unaligned exact Cue byte near 21.5 MB (must NOT hang!)
+        const seek1 = 21 * 1024 * 1024 + 123456;
+        final d1 = await openAndRead(seek1, 256 * 1024);
+        expect(d1[0], equals((seek1 * 17 + 3) & 0xFF));
+        expect(d1[65535], equals(((seek1 + 65535) * 17 + 3) & 0xFF));
+
+        // Jump #2: prepareForSeek with rough estimate 68 MB, then real Cue at unaligned 65.7 MB!
+        StreamProxy.instance.prepareForSeek(
+          handle.id,
+          estimatedTargetByte: 68 * 1024 * 1024,
+        );
+        const seek2 = 65 * 1024 * 1024 + 777777;
+        final d2 = await openAndRead(seek2, 512 * 1024);
+        expect(d2[0], equals((seek2 * 17 + 3) & 0xFF));
+        expect(d2[512 * 1024 - 1], equals(((seek2 + 512 * 1024 - 1) * 17 + 3) & 0xFF));
+
+        // Jump #3: unaligned cold seek beyond the 64MB RAM prewarm window (101.3 MB)
+        StreamProxy.instance.prepareForSeek(
+          handle.id,
+          estimatedTargetByte: 105 * 1024 * 1024,
+        );
+        const seek3 = 101 * 1024 * 1024 + 333333;
+        final d3 = await openAndRead(seek3, 256 * 1024);
+        expect(d3[0], equals((seek3 * 17 + 3) & 0xFF));
+        // Prove exact-byte upstream Range was issued for the cold unaligned seek (zero wasted prefix!)
+        expect(upstreamRanges, contains('bytes=$seek3-'));
+
+        // Wait briefly for 300ms cache progress sync and confirm UI buffer bar receives > 0 cached bytes!
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        expect(StreamProxy.instance.cachedAheadBytesForSession(handle.id), greaterThan(0));
+
+        await p1Sub.cancel();
+        await p2Sub.cancel();
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
   });
 
   group('DownloadService tier policy & resumable Range downloader', () {

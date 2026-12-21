@@ -477,10 +477,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       }),
       eng.bufferedStream.listen((d) {
         if (mounted) {
-          _buffered = d;
+          final merged = _mergeProxyBuffered(d);
+          _buffered = merged;
           final now = DateTime.now();
           if (_controlsVisible &&
-              now.difference(_lastBufUiAt).inMilliseconds >= 500) {
+              now.difference(_lastBufUiAt).inMilliseconds >= 400) {
             _lastBufUiAt = now;
             setState(() {});
           }
@@ -1199,18 +1200,47 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     });
   }
 
+  Duration _mergeProxyBuffered(Duration engineBuffered) {
+    if (_isOfflinePlayback) return engineBuffered;
+    final sid = _activeProxySessionId;
+    final totalDurMs = _duration.inMilliseconds;
+    final fileSize = _activeSource?.sizeBytes ?? 0;
+    if (sid == null || sid.isEmpty || totalDurMs <= 0 || fileSize <= 0) {
+      return engineBuffered;
+    }
+    final aheadBytes = StreamProxy.instance.cachedAheadBytesForSession(sid);
+    if (aheadBytes <= 0) return engineBuffered;
+    final avgBytesPerMs = fileSize / totalDurMs;
+    if (avgBytesPerMs <= 0) return engineBuffered;
+    final aheadMs = (aheadBytes / avgBytesPerMs).round();
+    final basePosMs = _position.inMilliseconds;
+    final proxyEndMs = (basePosMs + aheadMs).clamp(0, totalDurMs);
+    return proxyEndMs > engineBuffered.inMilliseconds
+        ? Duration(milliseconds: proxyEndMs)
+        : engineBuffered;
+  }
+
   void _startStatsTimer() {
-    _statsTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _statsTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted) return;
       final speed =
           _isOfflinePlayback ? 0.0 : StreamProxy.instance.currentBytesPerSec;
+      final mergedBuf = _mergeProxyBuffered(_buffered);
+      final bufChanged =
+          (mergedBuf.inMilliseconds - _buffered.inMilliseconds).abs() >= 1000;
       final visible =
           _controlsVisible || _showStats || _loading || _buffering;
       if (visible &&
-          ((speed - _downloadBytesPerSec).abs() > 1024 || _showStats)) {
-        setState(() => _downloadBytesPerSec = speed);
+          ((speed - _downloadBytesPerSec).abs() > 1024 ||
+              bufChanged ||
+              _showStats)) {
+        setState(() {
+          _downloadBytesPerSec = speed;
+          _buffered = mergedBuf;
+        });
       } else {
         _downloadBytesPerSec = speed;
+        _buffered = mergedBuf;
       }
     });
   }
@@ -1259,8 +1289,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     setState(() {
       _draggingSlider = false;
       _position = clamped;
+      _buffered = clamped;
       _pendingSeekTarget = clamped;
-      _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 2200));
+      _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 3500));
     });
     final sid = _activeProxySessionId;
     if (sid != null && sid.isNotEmpty) {
@@ -1281,7 +1312,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         final next = _queuedSeekTarget!;
         _queuedSeekTarget = null;
         try {
-          await _engine?.seek(next);
+          await _engine?.seek(next).timeout(const Duration(seconds: 6));
         } catch (_) {}
       }
     } finally {
@@ -2958,13 +2989,13 @@ class _CinemaSeekBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(99),
                   ),
                 ),
-                // 2. 已缓冲进度条（明亮浅冰青，清晰区分缓冲状态）
+                // 2. 已缓冲进度条（高对比浅冰青，清晰区分内存+磁盘预读缓冲进度）
                 if (bufferedFrac > 0.002)
                   Container(
                     height: trackH,
                     width: (bufferedFrac * w).clamp(0.0, w),
                     decoration: BoxDecoration(
-                      color: const Color(0xA88BE9FD),
+                      color: const Color(0xD97DD3FC),
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),

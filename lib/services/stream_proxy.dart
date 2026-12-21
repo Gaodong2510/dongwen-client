@@ -40,12 +40,19 @@ class StreamProxy {
 
   double _currentBytesPerSec = 0;
   DateTime _lastSpeedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  final Map<String, int> _sessionCachedAheadBytes = {};
 
   double get currentBytesPerSec {
     if (DateTime.now().difference(_lastSpeedAt).inMilliseconds > 3000) {
       return 0;
     }
     return _currentBytesPerSec;
+  }
+
+  /// 返回指定会话在当前播放游标前方已连续缓存在内存/临时磁盘中的字节数（供 UI 缓冲进度条实时展示）
+  int cachedAheadBytesForSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return 0;
+    return _sessionCachedAheadBytes[sessionId] ?? 0;
   }
 
   Future<int> ensureStarted() {
@@ -73,6 +80,12 @@ class StreamProxy {
       } else if (type == 'speed') {
         _currentBytesPerSec = (msg['bps'] as num?)?.toDouble() ?? 0;
         _lastSpeedAt = DateTime.now();
+      } else if (type == 'cache_progress') {
+        final sid = (msg['id'] ?? '').toString();
+        final ahead = (msg['aheadBytes'] as num?)?.toInt() ?? 0;
+        if (sid.isNotEmpty) {
+          _sessionCachedAheadBytes[sid] = ahead;
+        }
       } else if (type == 'rpc_ok') {
         final id = msg['rpcId'] as int;
         _pendingRpcs.remove(id)?.complete(msg['data']);
@@ -146,6 +159,7 @@ class StreamProxy {
 
   void closeSession(String sessionId) {
     if (sessionId.isEmpty) return;
+    _sessionCachedAheadBytes.remove(sessionId);
     _workerSendPort?.send({'cmd': 'close', 'id': sessionId});
   }
 }
@@ -232,6 +246,20 @@ class _ProxyWorker {
           now.difference(_lastByteAt).inMilliseconds > 1800) {
         _currentBps = 0;
         mainSendPort.send({'type': 'speed', 'bps': 0.0});
+      }
+      // 同步各活跃会话前方连续已缓存字节（内存+临时磁盘），让 UI 缓冲条真实反映 256–512MB 预读进度
+      for (final s in _sessions.values) {
+        if (!s.disposed) {
+          final ahead = s.computeContiguousCachedAheadBytes();
+          if (ahead != s.lastReportedAheadBytes) {
+            s.lastReportedAheadBytes = ahead;
+            mainSendPort.send({
+              'type': 'cache_progress',
+              'id': s.id,
+              'aheadBytes': ahead,
+            });
+          }
+        }
       }
     });
 
@@ -391,21 +419,23 @@ class _ProxyWorker {
   }
 }
 
-/// 单块 8MB 本地存储槽（由连续开放长流自动顺序填满；热区常驻内存 0ms 直吐，冷预读自动落盘释放内存）
+/// 单块 4MB 本地滚动存储槽（支持拖拽首块精确字节起点 dataStart，零前缀浪费；热区常驻内存 0ms 直吐，冷预读自动落盘释放内存）
 class _ChunkSlot {
   _ChunkSlot({
     required this.index,
     required this.start,
     required this.expectedLength,
-  });
+    this.dataStart = 0,
+  }) : _writtenEnd = dataStart;
 
   final int index;
   final int start;
   final int expectedLength;
+  final int dataStart; // 块内起始有效字节偏移（通常为 0；拖拽首块为 exactSeekByte - start，消除 0–4MB 前缀浪费）
 
   final List<Uint8List> _parts = [];
-  final List<int> _partStarts = [];
-  int _length = 0;
+  final List<int> _partStarts = []; // 相对于 dataStart 的偏移
+  int _writtenEnd; // 块内已写入终点偏移（范围为 [dataStart, expectedLength]）
   bool _done = false;
   bool _cancelled = false;
   Object? _error;
@@ -415,19 +445,21 @@ class _ChunkSlot {
   File? _spilledFile;
   bool _spilling = false;
 
-  int get length => _length;
+  int get writtenEnd => _writtenEnd;
+  int get length => _writtenEnd;
   bool get isDone => _done;
   bool get isCancelled => _cancelled;
   Object? get error => _error;
   bool get isInRam => _parts.isNotEmpty;
   bool get isSpilled => _spilledFile != null;
+  bool coversOffset(int localOffset) => localOffset >= dataStart;
 
   void add(List<int> data) {
     if (_done || _cancelled || data.isEmpty) return;
     final bytes = data is Uint8List ? data : Uint8List.fromList(data);
-    _partStarts.add(_length);
+    _partStarts.add(_writtenEnd - dataStart);
     _parts.add(bytes);
-    _length += bytes.length;
+    _writtenEnd += bytes.length;
     _notifyAll();
   }
 
@@ -534,20 +566,23 @@ class _ChunkSlot {
   }
 
   Future<Uint8List> readAvailable(int localOffset, int maxBytes) async {
-    if (localOffset >= _length || maxBytes <= 0) return Uint8List(0);
+    if (localOffset < dataStart || localOffset >= _writtenEnd || maxBytes <= 0) {
+      return Uint8List(0);
+    }
+    final relOffset = localOffset - dataStart;
     if (_parts.isNotEmpty) {
       int lo = 0;
       int hi = _parts.length - 1;
       while (lo < hi) {
         final mid = (lo + hi + 1) >> 1;
-        if (_partStarts[mid] <= localOffset) {
+        if (_partStarts[mid] <= relOffset) {
           lo = mid;
         } else {
           hi = mid - 1;
         }
       }
       final part = _parts[lo];
-      final offInPart = localOffset - _partStarts[lo];
+      final offInPart = relOffset - _partStarts[lo];
       final avail = min(part.length - offInPart, maxBytes);
       return Uint8List.sublistView(part, offInPart, offInPart + avail);
     }
@@ -557,8 +592,8 @@ class _ChunkSlot {
       RandomAccessFile? raf;
       try {
         raf = await f.open(mode: FileMode.read);
-        await raf.setPosition(localOffset);
-        final want = min(_length - localOffset, min(maxBytes, 512 * 1024));
+        await raf.setPosition(relOffset);
+        final want = min(_writtenEnd - localOffset, min(maxBytes, 512 * 1024));
         return await raf.read(want);
       } catch (_) {
         return Uint8List(0);
@@ -681,10 +716,13 @@ class _ProxySession {
   bool _tailStarted = false;
   Timer? _tailTimer;
   Timer? _headTimer;
+  Timer? _seekPrewarmTimer;
+  int lastReportedAheadBytes = -1;
 
-  /// 本地 8MB 滚动块表（由连续开放长流顺序灌入）
+  /// 本地 4MB 滚动块表（由连续开放长流顺序灌入）
   final Map<int, _ChunkSlot> _chunks = {};
-  final Set<int> _claimingChunks = {}; // 已被某条泵或单块请求认领的块索引
+  final Set<int> _oneShotClaimed = {}; // 单块独立拉取中的索引
+  final Set<int> _helperClaimed = {}; // 弱网 32MB 大段辅助流认领的索引
   int _activeCursorChunk = 0;
   final Set<HttpClientRequest> _activeRequests = {};
 
@@ -758,7 +796,12 @@ class _ProxySession {
 
   void onSeekHint({int? estimatedTargetByte}) {
     if (disposed) return;
+    _seekPrewarmTimer?.cancel();
+    _seekPrewarmTimer = null;
     _latestMainReaderId = 0;
+    // 立即停掉旧播放位置的拉流，腾出全部带宽与 Keep-Alive 连接给即将到来的精确 Range 请求
+    _stopHelperPumps();
+    _stopPrimaryPump();
 
     final sz = _fileSize;
     if (estimatedTargetByte != null &&
@@ -769,11 +812,18 @@ class _ProxySession {
       final targetChunk = (estimatedTargetByte ~/ StreamProxy.chunkSizeBytes)
           .clamp(0, max(0, _totalChunks - 1))
           .toInt();
-      _activeCursorChunk = targetChunk;
-      _ensurePrimaryCovers(targetChunk, forceRestart: true);
-    } else {
-      _stopHelperPumps();
-      _stopPrimaryPump();
+      final exactOff = estimatedTargetByte - targetChunk * StreamProxy.chunkSizeBytes;
+      // 延迟 110ms 才按估算字节预热：99% 场景播放器会在 5–40ms 内发出精确 MKV Cue / MP4 moov Range，
+      // 从而彻底避免发一次错误估算请求后立刻中止、浪费 1 次回源寻址与 TCP 连接！
+      _seekPrewarmTimer = Timer(const Duration(milliseconds: 110), () {
+        _seekPrewarmTimer = null;
+        if (disposed || _latestMainReaderId != 0) return;
+        _ensurePrimaryCovers(
+          targetChunk,
+          exactLocalOffset: exactOff,
+          forceRestart: true,
+        );
+      });
     }
   }
 
@@ -819,7 +869,7 @@ class _ProxySession {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.6');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.7');
     if (range != null) {
       req.headers.set(HttpHeaders.rangeHeader, range);
     }
@@ -955,22 +1005,78 @@ class _ProxySession {
           slot.disposeStorage();
         }
       }
-      _claimingChunks.remove(k);
+      _oneShotClaimed.remove(k);
+      _helperClaimed.remove(k);
     }
   }
 
-  _ChunkSlot _getOrCreateSlot(int idx) {
+  /// 检查某未完成块是否确实有活跃泵/单块任务正在灌入，杜绝孤儿未完成块导致 reader 永久挂起
+  bool _isSlotActivelyCovered(int idx) {
+    if (_oneShotClaimed.contains(idx) || _helperClaimed.contains(idx)) {
+      return true;
+    }
+    final p = _primaryPump;
+    if (p != null &&
+        !p.cancelled &&
+        idx >= p.currentChunk &&
+        idx <= p.currentChunk + 3) {
+      return true;
+    }
+    return false;
+  }
+
+  /// 清理所有不再有任何泵负责灌入的孤儿未完成块，并立刻唤醒等待中的 reader 重新获取活块
+  void _cancelOrphanedIncompleteSlots() {
+    final stale = <int>[];
+    for (final entry in _chunks.entries) {
+      final k = entry.key;
+      final slot = entry.value;
+      if (!slot.isDone && !slot.isCancelled && !_isSlotActivelyCovered(k)) {
+        stale.add(k);
+      }
+    }
+    for (final k in stale) {
+      _chunks.remove(k)?.cancel();
+    }
+  }
+
+  int computeContiguousCachedAheadBytes() {
+    if (disposed || _fileSize == null || _totalChunks <= 0) return 0;
+    final startChunk = _activeCursorChunk.clamp(0, _totalChunks - 1);
+    int total = 0;
+    final maxScan = min(_totalChunks - 1, startChunk + _prefetchAheadChunks + 2);
+    for (int k = startChunk; k <= maxScan; k++) {
+      final slot = _chunks[k];
+      if (slot == null || slot.isCancelled || slot.error != null) break;
+      final avail = max(0, slot.writtenEnd - slot.dataStart);
+      total += avail;
+      if (!slot.isDone) break;
+    }
+    return total;
+  }
+
+  _ChunkSlot _getOrCreateSlot(int idx, {int minDataStart = 0}) {
     final existing = _chunks[idx];
-    if (existing != null && !existing.isCancelled && existing.error == null) {
+    if (existing != null &&
+        !existing.isCancelled &&
+        existing.error == null &&
+        existing.coversOffset(minDataStart)) {
       return existing;
+    }
+    if (existing != null && !existing.isCancelled) {
+      existing.cancel();
     }
     final size = _fileSize!;
     final start = idx * StreamProxy.chunkSizeBytes;
     final end = min(size - 1, start + StreamProxy.chunkSizeBytes - 1);
+    final expectedLen = end - start + 1;
+    final safeDataStart =
+        minDataStart.clamp(0, max(0, expectedLen - 1)).toInt();
     final slot = _ChunkSlot(
       index: idx,
       start: start,
-      expectedLength: end - start + 1,
+      expectedLength: expectedLen,
+      dataStart: safeDataStart,
     );
     _chunks[idx] = slot;
     return slot;
@@ -980,6 +1086,7 @@ class _ProxySession {
     final p = _primaryPump;
     _primaryPump = null;
     p?.cancel();
+    _cancelOrphanedIncompleteSlots();
   }
 
   void _stopHelperPumps() {
@@ -987,10 +1094,16 @@ class _ProxySession {
       h.cancel();
     }
     _helperPumps.clear();
+    _helperClaimed.clear();
+    _cancelOrphanedIncompleteSlots();
   }
 
-  /// 确保主连续开放长流正在覆盖 [fromChunk] 及其前方预读窗口
-  void _ensurePrimaryCovers(int fromChunk, {bool forceRestart = false}) {
+  /// 确保主连续开放长流正在覆盖 [fromChunk]（及精确块内偏移 [exactLocalOffset]）与前方预读窗口
+  void _ensurePrimaryCovers(
+    int fromChunk, {
+    int exactLocalOffset = 0,
+    bool forceRestart = false,
+  }) {
     if (disposed || _totalChunks <= 0) return;
     _activeCursorChunk = fromChunk;
     _evictOutOfWindow(fromChunk);
@@ -998,13 +1111,27 @@ class _ProxySession {
     // 唤醒可能因预读窗口满而暂停的主长流
     _primaryPump?.wakeUp();
 
+    // 校验目标块是否已有可覆盖 exactLocalOffset 的有效槽位；若原有槽位起点晚于需求则重建
+    final firstExisting = _chunks[fromChunk];
+    final firstValidDone = firstExisting != null &&
+        !firstExisting.isCancelled &&
+        firstExisting.error == null &&
+        firstExisting.coversOffset(exactLocalOffset) &&
+        firstExisting.isDone;
+
     final p = _primaryPump;
-    if (!forceRestart && p != null && !p.cancelled) {
-      // 主长流正位于 fromChunk 附近或已预读到前方：绝不打断！继续复用同一条满速 TCP 长流！
-      final alreadyDoneOrNear =
-          fromChunk >= p.startChunk && fromChunk <= p.currentChunk + 3;
-      if (alreadyDoneOrNear) {
-        _getOrCreateSlot(fromChunk);
+    if (!forceRestart && p != null && !p.cancelled && !firstValidDone) {
+      // 仅当主长流当前位置 <= fromChunk <= currentChunk + 3 且不缺 exactLocalOffset 前缀时复用！
+      final canReuse = fromChunk >= p.currentChunk &&
+          fromChunk <= p.currentChunk + 3 &&
+          (firstExisting == null ||
+              firstExisting.isCancelled ||
+              firstExisting.coversOffset(exactLocalOffset));
+      if (canReuse) {
+        _getOrCreateSlot(
+          fromChunk,
+          minDataStart: fromChunk == p.currentChunk ? exactLocalOffset : 0,
+        );
         return;
       }
     }
@@ -1014,7 +1141,12 @@ class _ProxySession {
     final maxScan = min(_totalChunks - 1, fromChunk + _prefetchAheadChunks);
     while (startChunk <= maxScan) {
       final s = _chunks[startChunk];
-      if (s == null || s.isCancelled || s.error != null || !s.isDone) {
+      final needOff = startChunk == fromChunk ? exactLocalOffset : 0;
+      if (s == null ||
+          s.isCancelled ||
+          s.error != null ||
+          !s.coversOffset(needOff) ||
+          !s.isDone) {
         break;
       }
       startChunk++;
@@ -1026,16 +1158,28 @@ class _ProxySession {
     if (!forceRestart &&
         p != null &&
         !p.cancelled &&
-        startChunk >= p.startChunk &&
+        startChunk >= p.currentChunk &&
         startChunk <= p.currentChunk + 2) {
-      _getOrCreateSlot(fromChunk);
-      return;
+      final targetExisting = _chunks[startChunk];
+      final needOff = startChunk == fromChunk ? exactLocalOffset : 0;
+      if (targetExisting == null ||
+          targetExisting.isCancelled ||
+          targetExisting.coversOffset(needOff)) {
+        _getOrCreateSlot(
+          startChunk,
+          minDataStart: startChunk == p.currentChunk ? needOff : 0,
+        );
+        return;
+      }
     }
 
-    _startPrimaryPumpAt(startChunk);
+    _startPrimaryPumpAt(
+      startChunk,
+      initialLocalOffset: startChunk == fromChunk ? exactLocalOffset : 0,
+    );
   }
 
-  void _startPrimaryPumpAt(int startChunk) {
+  void _startPrimaryPumpAt(int startChunk, {int initialLocalOffset = 0}) {
     if (disposed || _fileSize == null || startChunk >= _totalChunks) return;
     _stopHelperPumps();
     _stopPrimaryPump();
@@ -1046,7 +1190,7 @@ class _ProxySession {
       endChunkInclusive: null, // 开放长流 `Range: bytes=X-`，零分片截断！
     )..currentChunk = startChunk;
     _primaryPump = pump;
-    _getOrCreateSlot(startChunk);
+    _getOrCreateSlot(startChunk, minDataStart: initialLocalOffset);
     unawaited(_runContinuousPump(pump, isPrimary: true));
   }
 
@@ -1075,7 +1219,8 @@ class _ProxySession {
     while (probe <= windowEnd &&
         _helperPumps.length < StreamProxy._maxHelperStreams) {
       final existing = _chunks[probe];
-      final busy = _claimingChunks.contains(probe) ||
+      final busy = _oneShotClaimed.contains(probe) ||
+          _helperClaimed.contains(probe) ||
           (existing != null && !existing.isCancelled && existing.error == null && existing.isDone);
       if (busy) {
         probe += StreamProxy._helperSegmentChunks;
@@ -1088,7 +1233,7 @@ class _ProxySession {
         endChunkInclusive: segEnd,
       )..currentChunk = probe;
       for (int k = probe; k <= segEnd; k++) {
-        _claimingChunks.add(k);
+        _helperClaimed.add(k);
         _getOrCreateSlot(k);
       }
       _helperPumps.add(helper);
@@ -1126,9 +1271,14 @@ class _ProxySession {
           continue;
         }
 
-        // 决定本次连续请求的精确字节起点与终点
-        final firstSlot = _getOrCreateSlot(curChunk);
-        final reqStart = firstSlot.start + firstSlot.length;
+        // 决定本次连续请求的精确字节起点与终点（保留拖拽首块的精确 dataStart，零前缀浪费！）
+        final existingFirst = _chunks[curChunk];
+        final firstSlot = (existingFirst != null &&
+                !existingFirst.isCancelled &&
+                existingFirst.error == null)
+            ? existingFirst
+            : _getOrCreateSlot(curChunk);
+        final reqStart = firstSlot.start + firstSlot.writtenEnd;
         // 主通道发无上限开放 Range (`bytes=$reqStart-`)；辅助大段发 32MB 精确 Range
         final String rangeStr;
         if (isPrimary && pump.endChunkInclusive == null) {
@@ -1211,9 +1361,14 @@ class _ProxySession {
                 }
                 curChunk = cIdx;
                 pump.currentChunk = cIdx;
-                final slot = _getOrCreateSlot(cIdx);
+                final existingSlot = _chunks[cIdx];
+                final slot = (existingSlot != null &&
+                        !existingSlot.isCancelled &&
+                        existingSlot.error == null)
+                    ? existingSlot
+                    : _getOrCreateSlot(cIdx);
                 final slotExpectedEnd = slot.start + slot.expectedLength;
-                final slotWritePos = slot.start + slot.length;
+                final slotWritePos = slot.start + slot.writtenEnd;
 
                 // 如果该块已被弱网辅助流提前填完，跳过已缓存部分；若连续撞上多块已缓存则直接推进
                 if (slot.isDone) {
@@ -1243,9 +1398,9 @@ class _ProxySession {
                   streamPos += take;
                 }
 
-                if (slot.length >= slot.expectedLength) {
+                if (slot.writtenEnd >= slot.expectedLength) {
                   slot.complete();
-                  _claimingChunks.remove(cIdx);
+                  _helperClaimed.remove(cIdx);
                   _maybeSpillColdSlot(slot);
                   curChunk = cIdx + 1;
                   pump.currentChunk = curChunk;
@@ -1297,12 +1452,13 @@ class _ProxySession {
         _helperPumps.remove(pump);
         if (pump.endChunkInclusive != null) {
           for (int k = pump.startChunk; k <= pump.endChunkInclusive!; k++) {
-            _claimingChunks.remove(k);
+            _helperClaimed.remove(k);
           }
         }
       } else if (_primaryPump == pump) {
         _primaryPump = null;
       }
+      _cancelOrphanedIncompleteSlots();
     }
   }
 
@@ -1310,21 +1466,29 @@ class _ProxySession {
     final end = min(lastChunk, fromChunk + 4);
     for (int k = fromChunk; k <= end; k++) {
       final s = _chunks[k];
-      if (s != null && !s.isDone && !_claimingChunks.contains(k)) {
+      if (s != null &&
+          !s.isDone &&
+          !_oneShotClaimed.contains(k) &&
+          !_helperClaimed.contains(k)) {
         s.fail(err);
       }
     }
   }
 
-  /// 单块按需拉取（用于首 8MB 钉扎块或 MP4 大尾 moov 独立探针，绝不打断主连续开放长流！）
-  _ChunkSlot _ensureOneShotChunk(int idx) {
+  /// 单块按需拉取（用于首 4MB 钉扎块、MP4 大尾 moov 独立探针或并发有界 Range，绝不打断主连续开放长流！）
+  _ChunkSlot _ensureOneShotChunk(int idx, {int minDataStart = 0}) {
     final existing = _chunks[idx];
-    if (existing != null && !existing.isCancelled && existing.error == null) {
-      return existing;
+    if (existing != null &&
+        !existing.isCancelled &&
+        existing.error == null &&
+        existing.coversOffset(minDataStart)) {
+      if (existing.isDone || _isSlotActivelyCovered(idx)) {
+        return existing;
+      }
     }
-    final slot = _getOrCreateSlot(idx);
-    if (_claimingChunks.contains(idx)) return slot;
-    _claimingChunks.add(idx);
+    final slot = _getOrCreateSlot(idx, minDataStart: minDataStart);
+    if (_oneShotClaimed.contains(idx)) return slot;
+    _oneShotClaimed.add(idx);
     unawaited(_fetchOneShotSlot(slot));
     return slot;
   }
@@ -1403,7 +1567,7 @@ class _ProxySession {
         }
       }
     } finally {
-      _claimingChunks.remove(slot.index);
+      _oneShotClaimed.remove(slot.index);
     }
   }
 
@@ -1539,18 +1703,28 @@ class _ProxySession {
   }) async {
     final totalLen = end - start + 1;
     final readerId = ++_readerSeq;
+    final startChunkIdx = start ~/ StreamProxy.chunkSizeBytes;
     final bool isTailProbe = _isTailIndexProbe(start);
+    final bool isOpenEndedPlayback = totalLen >= 16 * 1024 * 1024;
     final bool canBeMain = !isTailProbe && totalLen >= 512 * 1024;
-    // 中间续播时 FFmpeg/MPV 会先读 bytes=0- 约 512KB–1MB 探测容器头，门限提高到 2MB 防止误抢游标
+    // 中间续播/拖拽时 FFmpeg/MDK 会多次发送 bytes=0- / bytes=8722- / bytes=31943- 读 MKV 头，
+    // 绝不可让这些头部探针劫持 _primaryPump 或阻止随后的真正主播放流晋升！
     final bool isHeadProbeDuringMidResume =
-        _activeCursorChunk >= 1 && start < 2 * 1024 * 1024;
+        _activeCursorChunk >= 1 && start < StreamProxy.chunkSizeBytes;
     bool promotedToMain = false;
 
-    if (canBeMain &&
-        _latestMainReaderId == 0 &&
-        !isHeadProbeDuringMidResume) {
-      promotedToMain = true;
-      _latestMainReaderId = readerId;
+    if (canBeMain && !isHeadProbeDuringMidResume) {
+      // 新到达的非头探针主播放流（含真实拖拽 Range 或续播目标流）：立刻晋升为主连接并取消估算预热定时器！
+      final isRealSeekJump =
+          _latestMainReaderId == 0 ||
+          isOpenEndedPlayback ||
+          (startChunkIdx - _activeCursorChunk).abs() > 2;
+      if (isRealSeekJump) {
+        promotedToMain = true;
+        _latestMainReaderId = readerId;
+        _seekPrewarmTimer?.cancel();
+        _seekPrewarmTimer = null;
+      }
     }
 
     resp.statusCode = hasRange ? HttpStatus.partialContent : HttpStatus.ok;
@@ -1572,6 +1746,56 @@ class _ProxySession {
       ),
     );
 
+    _ChunkSlot acquireSlot(int chunkIdx, int localOff) {
+      if (isTailProbe) {
+        // 大文件尾置 moov / Cues 探针：单块独立拉取，绝不打断主连续开放长流！
+        return _ensureOneShotChunk(chunkIdx, minDataStart: localOff);
+      }
+      if (promotedToMain && readerId == _latestMainReaderId) {
+        _ensurePrimaryCovers(chunkIdx, exactLocalOffset: localOff);
+        final s = _chunks[chunkIdx];
+        if (s != null &&
+            !s.isCancelled &&
+            s.error == null &&
+            s.coversOffset(localOff) &&
+            (s.isDone || _isSlotActivelyCovered(chunkIdx))) {
+          return s;
+        }
+        return _ensureOneShotChunk(chunkIdx, minDataStart: localOff);
+      }
+      // 非主连接（如头部探针 / 有界并发测试 / 已被新拖拽取代的旧流）：
+      final existing = _chunks[chunkIdx];
+      if (existing != null &&
+          !existing.isCancelled &&
+          existing.error == null &&
+          existing.coversOffset(localOff) &&
+          (existing.isDone || _isSlotActivelyCovered(chunkIdx))) {
+        return existing;
+      }
+      // 已被新拖拽取代的旧开放长流：不再去反向劫持 _primaryPump，干净结束
+      if (isOpenEndedPlayback &&
+          _latestMainReaderId > 0 &&
+          readerId < _latestMainReaderId) {
+        clientClosed = true;
+        return existing ?? _getOrCreateSlot(chunkIdx, minDataStart: localOff);
+      }
+      // 头部探针（chunk 0）或有界 Range：单块独立拉取，绝不打断 _primaryPump！
+      if (chunkIdx == 0 || !isOpenEndedPlayback) {
+        return _ensureOneShotChunk(chunkIdx, minDataStart: localOff);
+      }
+      // 真正从片头连续播放跨越到 chunk 1+ 且当前无更晚主连接时，平滑接管主长流
+      _ensurePrimaryCovers(chunkIdx, exactLocalOffset: localOff);
+      final s = _chunks[chunkIdx];
+      if (s != null &&
+          !s.isCancelled &&
+          s.error == null &&
+          s.coversOffset(localOff) &&
+          (s.isDone || _isSlotActivelyCovered(chunkIdx))) {
+        return s;
+      }
+      return _ensureOneShotChunk(chunkIdx, minDataStart: localOff);
+    }
+
     int cursor = start;
     int bytesServed = 0;
     int sinceFlush = 0;
@@ -1587,25 +1811,8 @@ class _ProxySession {
         );
         final wantInChunk = chunkEnd - cursor + 1;
 
-        _ChunkSlot slot;
-        if (isTailProbe) {
-          // 大文件尾置 moov 探针：单块独立拉取，绝不打断主连续开放长流！
-          slot = _ensureOneShotChunk(chunkIdx);
-        } else if (promotedToMain && readerId == _latestMainReaderId) {
-          _ensurePrimaryCovers(chunkIdx);
-          slot = _chunks[chunkIdx] ?? _ensureOneShotChunk(chunkIdx);
-        } else {
-          // 尚未提升为主连接的短读（如头探测）：若已有缓存直读，否则独立单块拉取
-          final existing = _chunks[chunkIdx];
-          if (existing != null && !existing.isCancelled && existing.error == null) {
-            slot = existing;
-          } else if (chunkIdx == 0) {
-            slot = _ensureOneShotChunk(0);
-          } else {
-            _ensurePrimaryCovers(chunkIdx);
-            slot = _chunks[chunkIdx] ?? _ensureOneShotChunk(chunkIdx);
-          }
-        }
+        var slot = acquireSlot(chunkIdx, localOff);
+        if (clientClosed || disposed) break;
 
         int slotRetries = 0;
         while (!disposed && !clientClosed) {
@@ -1628,9 +1835,11 @@ class _ProxySession {
             bytesServed += avail.length;
 
             if (!promotedToMain && canBeMain) {
+              // 头部探针须真实读过 6MB（突破环回内核发送缓冲且跨越 chunk 0）才允许接管主游标
               final threshold =
-                  isHeadProbeDuringMidResume ? 2 * 1024 * 1024 : 128 * 1024;
-              if (bytesServed >= threshold) {
+                  isHeadProbeDuringMidResume ? 6 * 1024 * 1024 : 128 * 1024;
+              if (bytesServed >= threshold &&
+                  (_latestMainReaderId == 0 || readerId >= _latestMainReaderId)) {
                 promotedToMain = true;
                 _latestMainReaderId = readerId;
                 _ensurePrimaryCovers(cursor ~/ StreamProxy.chunkSizeBytes);
@@ -1640,24 +1849,37 @@ class _ProxySession {
           }
           if (slot.isDone) {
             if (slot.isCancelled &&
-                slotRetries < 2 &&
+                slotRetries < 3 &&
                 !disposed &&
                 !clientClosed) {
               slotRetries++;
-              if (isTailProbe) {
-                slot = _ensureOneShotChunk(chunkIdx);
-              } else {
-                _ensurePrimaryCovers(chunkIdx);
-                slot = _chunks[chunkIdx] ?? _ensureOneShotChunk(chunkIdx);
-              }
+              slot = acquireSlot(chunkIdx, localOff);
+              if (clientClosed || disposed) break;
               continue;
             }
-            if (slot.error != null || slot.length <= localOff) {
+            if (slot.error != null || slot.writtenEnd <= localOff) {
               clientClosed = true;
             }
             break;
           }
-          await slot.waitForMore();
+          // 安全防死锁守卫：若 3.5s 内无新字节到达且当前块已失去活跃泵，立刻重新拉起！
+          await slot.waitForMore().timeout(
+            const Duration(milliseconds: 3500),
+            onTimeout: () {},
+          );
+          if (!disposed &&
+              !clientClosed &&
+              !slot.isDone &&
+              slot.writtenEnd <= localOff &&
+              !_isSlotActivelyCovered(chunkIdx)) {
+            if (slotRetries < 3) {
+              slotRetries++;
+              slot = acquireSlot(chunkIdx, localOff);
+            } else {
+              clientClosed = true;
+              break;
+            }
+          }
         }
       }
     } finally {
@@ -1773,6 +1995,8 @@ class _ProxySession {
     _tailTimer = null;
     _headTimer?.cancel();
     _headTimer = null;
+    _seekPrewarmTimer?.cancel();
+    _seekPrewarmTimer = null;
     _stopHelperPumps();
     _stopPrimaryPump();
     _readerChunks.clear();
@@ -1780,7 +2004,8 @@ class _ProxySession {
       slot.cancel();
     }
     _chunks.clear();
-    _claimingChunks.clear();
+    _oneShotClaimed.clear();
+    _helperClaimed.clear();
     for (final req in List<HttpClientRequest>.from(_activeRequests)) {
       try {
         req.abort();
