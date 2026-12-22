@@ -1353,7 +1353,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _position = clamped;
       _buffered = clamped;
       _pendingSeekTarget = clamped;
-      _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 3500));
+      _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 5000));
     });
     final sid = _activeProxySessionId;
     if (sid != null && sid.isNotEmpty) {
@@ -1374,7 +1374,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         final next = _queuedSeekTarget!;
         _queuedSeekTarget = null;
         try {
-          await _engine?.seek(next).timeout(const Duration(seconds: 6));
+          await _engine?.seek(next).timeout(const Duration(seconds: 15));
         } catch (_) {}
       }
     } finally {

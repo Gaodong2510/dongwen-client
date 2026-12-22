@@ -1322,6 +1322,134 @@ void main() {
         await upstream.close(force: true);
       }
     });
+
+    test('stale pre-seek reader cannot hijack primary pump after prepareForSeek and MP4 intra-chunk backward seek reuses primary pump', () async {
+      const fileSize = 128 * 1024 * 1024;
+      final upstreamRanges = <String>[];
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader) ?? 'bytes=0-';
+        upstreamRanges.add(rng);
+        int start = 0;
+        int end = fileSize - 1;
+        final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+        if (m != null) {
+          start = int.parse(m.group(1)!);
+          if (m.group(2)!.isNotEmpty) end = int.parse(m.group(2)!);
+        }
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = end - start + 1;
+        try {
+          int pos = start;
+          while (pos <= end) {
+            final take = (end - pos + 1) < (256 * 1024) ? (end - pos + 1) : (256 * 1024);
+            final buf = Uint8List(take);
+            for (int i = 0; i < take; i++) {
+              buf[i] = ((pos + i) * 13 + 7) & 0xFF;
+            }
+            req.response.add(buf);
+            await req.response.flush();
+            pos += take;
+            await Future<void>.delayed(const Duration(milliseconds: 2));
+          }
+          await req.response.close();
+        } catch (_) {}
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/xuebaba_seek.mp4',
+          headers: const {},
+          container: 'mp4',
+          knownSizeBytes: fileSize,
+        );
+
+        // 1. Open active playback stream at ~16 MB (simulating playing at 11:59)
+        const oldPos = 16 * 1024 * 1024;
+        final oldReq = await client.getUrl(Uri.parse(handle.localUrl));
+        oldReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$oldPos-');
+        final oldResp = await oldReq.close();
+        final oldSub = oldResp.listen((_) {});
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        final rangesBeforeSeek = upstreamRanges.length;
+
+        // 2. User drags to ~96 MB (simulating 43:22): prepareForSeek sets seek barrier
+        const seekChunkBase = 96 * 1024 * 1024; // chunk 24
+        const videoKeyframeOff = seekChunkBase + 2 * 1024 * 1024 + 512 * 1024; // +2.5 MB inside chunk 24
+        StreamProxy.instance.prepareForSeek(
+          handle.id,
+          estimatedTargetByte: seekChunkBase + 1024 * 1024,
+        );
+
+        // 3. Player issues exact video keyframe seek Range at +2.5 MB inside chunk 24
+        final vReq = await client.getUrl(Uri.parse(handle.localUrl));
+        vReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$videoKeyframeOff-');
+        final vResp = await vReq.close().timeout(const Duration(seconds: 4));
+        expect(vResp.statusCode, HttpStatus.partialContent);
+        final vBytes = BytesBuilder(copy: false);
+        await for (final c in vResp.timeout(const Duration(seconds: 4))) {
+          vBytes.add(c);
+          if (vBytes.length >= 512 * 1024) break;
+        }
+        final vData = vBytes.toBytes();
+        expect(vData[0], equals((videoKeyframeOff * 13 + 7) & 0xFF));
+
+        // Ensure stale reader at 16 MB did NOT re-trigger an upstream request after prepareForSeek
+        final postSeekRanges = upstreamRanges.sublist(rangesBeforeSeek);
+        expect(
+          postSeekRanges.where((r) => r.startsWith('bytes=$oldPos-')),
+          isEmpty,
+        );
+
+        // 4. MP4 demuxer immediately reads interleaved audio/subtitle sample 1 MB earlier
+        //    in the SAME 4 MB chunk (+1.5 MB inside chunk 24) — must NOT kill/restart primary open-ended stream!
+        const audioSampleOff = seekChunkBase + 1 * 1024 * 1024 + 512 * 1024; // +1.5 MB inside chunk 24
+        final openEndedBefore = upstreamRanges.where((r) => r.endsWith('-')).length;
+
+        final aReq = await client.getUrl(Uri.parse(handle.localUrl));
+        aReq.headers.set(HttpHeaders.rangeHeader, 'bytes=$audioSampleOff-');
+        final aResp = await aReq.close().timeout(const Duration(seconds: 4));
+        expect(aResp.statusCode, HttpStatus.partialContent);
+        final aBytes = BytesBuilder(copy: false);
+        await for (final c in aResp.timeout(const Duration(seconds: 4))) {
+          aBytes.add(c);
+          // Read across the +2.5 MB boundary (1 MB prefix + 512 KB from cached primary slot)
+          if (aBytes.length >= 1536 * 1024) break;
+        }
+        final aData = aBytes.toBytes();
+        expect(aData[0], equals((audioSampleOff * 13 + 7) & 0xFF));
+        expect(
+          aData[1024 * 1024],
+          equals(((audioSampleOff + 1024 * 1024) * 13 + 7) & 0xFF),
+        );
+        expect(
+          aData[1536 * 1024 - 1],
+          equals(((audioSampleOff + 1536 * 1024 - 1) * 13 + 7) & 0xFF),
+        );
+
+        // Bounded prefix range was used instead of killing & restarting open-ended primary pump!
+        final openEndedAfter = upstreamRanges.where((r) => r.endsWith('-')).length;
+        expect(openEndedAfter, equals(openEndedBefore));
+        expect(
+          upstreamRanges,
+          contains('bytes=$audioSampleOff-${videoKeyframeOff - 1}'),
+        );
+
+        await oldSub.cancel();
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
   });
 
   group('DownloadService tier policy & resumable Range downloader', () {

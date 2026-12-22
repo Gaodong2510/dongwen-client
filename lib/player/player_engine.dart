@@ -328,10 +328,16 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avformat.analyzeduration', '2000000');
     p.setProperty('avformat.extension_picky', '0');
     p.setProperty('avformat.allowed_segment_extensions', 'ALL');
-    // 本地 StreamProxy 已统一托管上游连接池与重试，避免 avio 重复重连与 keep-alive 冲突；直连远端时在 open() 动态启用
-    p.setProperty('avio.reconnect', '0');
+    // 1. libmdk 默认 I/O 超时仅 10s（超时会直接卸载媒体），大尾置 moov / 冷寻址极易误报超时，统一提至 30s
+    p.setProperty('timeout', '30000');
+    p.setProperty('avio.rw_timeout', '30000000');
+    // 2. 禁用 libmdk 默认 error=1 静默会话重启（否则瞬态 I/O 断流会把播放静默弹回片头 00:00！）
+    p.setProperty('error', '0');
+    // 3. 保留 avio.reconnect=1 兜底瞬态断流恢复，同时禁用 reconnect_streamed/reconnect_at_eof/multiple_requests 杜绝重连风暴
+    p.setProperty('avio.reconnect', '1');
+    p.setProperty('avio.reconnect_at_eof', '0');
     p.setProperty('avio.reconnect_streamed', '0');
-    p.setProperty('avio.reconnect_delay_max', '3');
+    p.setProperty('avio.reconnect_delay_max', '2');
     p.setProperty('avio.multiple_requests', '0');
     // 后台 StreamProxy 已提供 256–512MB 磁盘+内存超深缓冲，MDK 自身保持轻量 2 段 + 15s 内存包缓冲，
     // 彻底避免 16 段/90s 在安卓 4K REMUX 下 OOM 或拖拽合并包缓存锁死！
@@ -617,8 +623,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
 
     final isLocalProxy = _isLocalLoopbackUrl(url);
-    p.setProperty('avio.reconnect', isLocalProxy ? '0' : '1');
+    p.setProperty('avio.reconnect', '1');
+    p.setProperty('avio.reconnect_at_eof', '0');
     p.setProperty('avio.reconnect_streamed', '0');
+    p.setProperty('avio.reconnect_delay_max', isLocalProxy ? '2' : '3');
     p.setProperty('avio.multiple_requests', '0');
 
     p.media = url;
@@ -637,7 +645,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           position: startMs,
           flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
         )
-        .timeout(const Duration(seconds: 15), onTimeout: () => -1);
+        .timeout(const Duration(seconds: 30), onTimeout: () => -1);
     if (_disposed) return;
 
     if (prepRes < 0 && startMs > 0) {
@@ -647,7 +655,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
             position: 0,
             flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
           )
-          .timeout(const Duration(seconds: 15), onTimeout: () => -1);
+          .timeout(const Duration(seconds: 30), onTimeout: () => -1);
       if (_disposed) return;
     }
 
@@ -707,9 +715,11 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         await p
             .seek(
               position: startMs,
-              flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+              flags: const mdk.SeekFlag(
+                mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+              ),
             )
-            .timeout(const Duration(seconds: 8), onTimeout: () => -1);
+            .timeout(const Duration(seconds: 15), onTimeout: () => -1);
       } catch (_) {}
       if (_disposed) return;
     }
@@ -836,17 +846,28 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
     if (_disposed || serial != _seekSerial) return;
 
-    // 使用 SeekFlag.defaultFlags (fromStart | keyFrame | inCache)，让 ±10s 及短拖直接命中 MDK 内存包缓存！
+    // 短距离（±60s 内）启用 SeekFlag.defaultFlags (fromStart | keyFrame | inCache) 0ms 命中内存缓存；
+    // 远距离跨段拖拽（如 11:59 -> 43:22）绕过 inCache 直接走关键帧寻址，且超时放宽至 15s 兼容大文件冷寻址
+    final curPosMs = p.position;
+    final isShortSeek = curPosMs >= 0 && (targetMs - curPosMs).abs() <= 60000;
+    final seekFlags = isShortSeek
+        ? const mdk.SeekFlag(mdk.SeekFlag.defaultFlags)
+        : const mdk.SeekFlag(mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame);
+
     final ret = await p
         .seek(
           position: targetMs,
-          flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+          flags: seekFlags,
         )
-        .timeout(const Duration(seconds: 6), onTimeout: () => -1);
+        .timeout(const Duration(seconds: 15), onTimeout: () => -1);
     if (_disposed || serial != _seekSerial) return;
 
-    // 校验 fvp 单 Completer 竞态：若返回的回调位置属于旧寻址（偏差 > 15s），等当前 seeking 结束后自动补发精准寻址
-    if (ret >= 0 && (ret - targetMs).abs() > 15000) {
+    // 校验 fvp 单 Completer 竞态与寻址偏离/超时：若返回位置偏离 > 15s 或返回 < 0 且当前位未到达目标，补发一次关键帧寻址
+    final needsRetry =
+        (ret >= 0 && (ret - targetMs).abs() > 15000) ||
+        (ret < 0 &&
+            (p.position < 0 || (p.position - targetMs).abs() > 15000));
+    if (needsRetry) {
       final settleDeadline =
           DateTime.now().add(const Duration(milliseconds: 2000));
       while (!_disposed &&
@@ -856,13 +877,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         await Future<void>.delayed(const Duration(milliseconds: 60));
       }
       if (_disposed || serial != _seekSerial) return;
-      if ((p.position - targetMs).abs() > 15000) {
+      if (p.position < 0 || (p.position - targetMs).abs() > 15000) {
         await p
             .seek(
               position: targetMs,
-              flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+              flags: const mdk.SeekFlag(
+                mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame,
+              ),
             )
-            .timeout(const Duration(seconds: 6), onTimeout: () => -1);
+            .timeout(const Duration(seconds: 15), onTimeout: () => -1);
       }
     }
   }
@@ -1734,7 +1757,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
       // 2. stream-buffer-size 降至 256KB，消除每次 seek / 读尾置 moov 强制灌满 4MB 的卡顿
       // 3. 本地 StreamProxy 回环关闭 lavf multiple_requests 与 reconnect_streamed，根治 HTTP/1.1 复用冲突与幽灵重连风暴
       final streamLavfOpt = isLocalProxy
-          ? 'reconnect=0,multiple_requests=0'
+          ? 'reconnect=1,reconnect_streamed=0,reconnect_on_network_error=1,reconnect_delay_max=2,multiple_requests=0'
           : 'reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=3';
       final props = <String, String>{
         'cache': 'yes',
@@ -1753,7 +1776,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'framedrop': 'vo',
         'hr-seek': 'no',
         'hr-seek-framedrop': 'yes',
-        'network-timeout': '15',
+        'network-timeout': '30',
         'stream-buffer-size': '262144',
         'force-seekable': 'yes',
         'vd-lavc-threads': '0',

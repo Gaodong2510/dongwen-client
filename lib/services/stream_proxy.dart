@@ -738,6 +738,7 @@ class _ProxySession {
   /// 多连接安全跟踪
   int _readerSeq = 0;
   int _latestMainReaderId = 0;
+  int _seekHintSeq = 0;
   final Map<int, int> _readerChunks = {};
 
   bool get _useDiskCache => sessionCacheDir != null && _diskSpillHealthy;
@@ -830,17 +831,25 @@ class _ProxySession {
         return;
       }
 
-      // 远距离未缓存跳转：停掉旧长流释放全部带宽给即将到达的精确 Range
-      _latestMainReaderId = 0;
+      // 远距离未缓存跳转：推进主连接屏障版本号（绝不归零！），
+      // 防止拖拽前仍在等待的旧长流在旧块取消后反向劫持 _primaryPump 回到旧位置，同时停掉旧长流释放带宽
+      final seekBarrierId = ++_readerSeq;
+      _latestMainReaderId = seekBarrierId;
+      final hintSeq = ++_seekHintSeq;
       _stopHelperPumps();
       _stopPrimaryPump();
 
       final exactOff =
           estimatedTargetByte - targetChunk * StreamProxy.chunkSizeBytes;
-      // 延迟 110ms 才按估算字节预热：99% 场景播放器会在 5–40ms 内发出精确 MKV Cue / MP4 moov Range
-      _seekPrewarmTimer = Timer(const Duration(milliseconds: 110), () {
+      // 延迟 180ms 才按估算字节预热：给原生 MDK/MPV/EXO 足够时间发出精确 MKV Cue / MP4 moov Range，
+      // 避免估算字节先发一次冷 EStream 又立刻被真实寻址杀掉
+      _seekPrewarmTimer = Timer(const Duration(milliseconds: 180), () {
         _seekPrewarmTimer = null;
-        if (disposed || _latestMainReaderId != 0) return;
+        if (disposed ||
+            _seekHintSeq != hintSeq ||
+            _latestMainReaderId != seekBarrierId) {
+          return;
+        }
         _ensurePrimaryCovers(
           targetChunk,
           exactLocalOffset: exactOff,
@@ -848,7 +857,8 @@ class _ProxySession {
         );
       });
     } else {
-      _latestMainReaderId = 0;
+      _latestMainReaderId = ++_readerSeq;
+      _seekHintSeq++;
       _stopHelperPumps();
       _stopPrimaryPump();
     }
@@ -1977,6 +1987,38 @@ class _ProxySession {
         );
         final wantInChunk = chunkEnd - cursor + 1;
 
+        // MP4 寻址交错防杀流保护：若当前块已有活跃/已完成的连续流槽位且已吐出字节，
+        // 但本次请求落在该槽位 dataStart 之前的少量前缀（常见于音轨/字幕样本略早于视频关键帧），
+        // 用轻量有界上游 Range 补齐该前缀后直接复用既有主长流，绝不杀掉主长流重建！
+        if (!isTailProbe) {
+          final liveSlot = _chunks[chunkIdx];
+          if (liveSlot != null &&
+              !liveSlot.isCancelled &&
+              liveSlot.error == null &&
+              liveSlot.dataStart > localOff &&
+              liveSlot.writtenEnd > liveSlot.dataStart &&
+              (liveSlot.isDone || _isSlotActivelyCovered(chunkIdx))) {
+            final prefixEnd = min(end, liveSlot.start + liveSlot.dataStart - 1);
+            final prefixWritten = await _streamDirectRangeToResponse(
+              resp,
+              start: cursor,
+              end: prefixEnd,
+              isCancelled: () => disposed || clientClosed,
+            );
+            if (prefixWritten < 0) {
+              clientClosed = true;
+              break;
+            }
+            if (prefixWritten > 0) {
+              cursor += prefixWritten;
+              bytesServed += prefixWritten;
+              firstFlushed = true;
+              sinceFlush = 0;
+              continue;
+            }
+          }
+        }
+
         var slot = acquireSlot(chunkIdx, localOff);
         if (clientClosed || disposed) break;
 
@@ -2015,7 +2057,7 @@ class _ProxySession {
           }
           if (slot.isDone) {
             if (slot.isCancelled &&
-                slotRetries < 3 &&
+                slotRetries < 8 &&
                 !disposed &&
                 !clientClosed) {
               slotRetries++;
@@ -2038,7 +2080,7 @@ class _ProxySession {
               !slot.isDone &&
               slot.writtenEnd <= localOff &&
               !_isSlotActivelyCovered(chunkIdx)) {
-            if (slotRetries < 3) {
+            if (slotRetries < 6) {
               slotRetries++;
               slot = acquireSlot(chunkIdx, localOff);
             } else {
@@ -2054,6 +2096,80 @@ class _ProxySession {
         await resp.close();
       } catch (_) {}
     }
+  }
+
+  /// 轻量有界前缀直通：仅在 MP4 寻址交错回读同一 4MB 块内 dataStart 之前的前缀时调用，
+  /// 不触碰 _chunks 与 _primaryPump，返回实际写入字节数（< 0 表示下游已断开或失败）。
+  Future<int> _streamDirectRangeToResponse(
+    HttpResponse resp, {
+    required int start,
+    required int end,
+    required bool Function() isCancelled,
+  }) async {
+    final wantTotal = end - start + 1;
+    if (wantTotal <= 0) return 0;
+    int written = 0;
+    int attempt = 0;
+    while (written < wantTotal && !isCancelled() && attempt < 3) {
+      attempt++;
+      final reqStart = start + written;
+      HttpClientRequest? activeReq;
+      try {
+        final opened = await _openUpstreamRequest(
+          method: 'GET',
+          range: 'bytes=$reqStart-$end',
+          onReq: (r) => activeReq = r,
+        );
+        activeReq = opened.req;
+        if (isCancelled()) {
+          opened.req.abort();
+          return -1;
+        }
+        final upResp = opened.resp;
+        _extractMetaFromResponse(upResp);
+        if (upResp.statusCode != HttpStatus.partialContent &&
+            upResp.statusCode != HttpStatus.ok) {
+          unawaited(upResp.drain<void>().catchError((_) {}));
+          if (attempt >= 3) return -1;
+          await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+          continue;
+        }
+        int streamPos = upResp.statusCode == HttpStatus.ok ? 0 : reqStart;
+        await for (final chunk in upResp) {
+          if (isCancelled()) return -1;
+          if (chunk.isEmpty) continue;
+          onBytes(chunk.length);
+          final u8 = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+          int off = 0;
+          if (streamPos < reqStart) {
+            final skip = min(u8.length, reqStart - streamPos);
+            off += skip;
+            streamPos += skip;
+          }
+          final remain = wantTotal - written;
+          final take = min(u8.length - off, remain);
+          if (take > 0) {
+            try {
+              resp.add(Uint8List.sublistView(u8, off, off + take));
+              await resp.flush();
+            } catch (_) {
+              return -1;
+            }
+            written += take;
+            streamPos += take;
+            attempt = 0;
+          }
+          if (written >= wantTotal) break;
+        }
+      } catch (_) {
+        if (isCancelled()) return -1;
+        if (attempt >= 3) return -1;
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      } finally {
+        if (activeReq != null) _activeRequests.remove(activeReq);
+      }
+    }
+    return written >= wantTotal ? written : -1;
   }
 
   Future<void> _passthrough(HttpRequest req, HttpResponse resp) async {
