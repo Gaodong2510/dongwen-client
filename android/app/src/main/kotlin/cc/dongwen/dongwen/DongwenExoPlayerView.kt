@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.SubtitleView
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -89,6 +90,18 @@ class DongwenExoPlayerView(
         )
     }
 
+    // 仅承载 PGS / VobSub / DVB 图形位图字幕（文本字幕继续统一走 Flutter 高清排版层，零重影）
+    private val bitmapSubtitleView: SubtitleView = SubtitleView(context).apply {
+        isClickable = false
+        isFocusable = false
+        setApplyEmbeddedStyles(true)
+        setApplyEmbeddedFontSizes(true)
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+
     private val methodChannel = MethodChannel(messenger, "dongwen/exo_player_$viewId")
     private val eventChannel = EventChannel(messenger, "dongwen/exo_events_$viewId")
     private var eventSink: EventChannel.EventSink? = null
@@ -99,11 +112,12 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.9 Media3")
+        .setUserAgent("Dongwen Player/2.2.10 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
     private val externalSubs = mutableListOf<MediaItem.SubtitleConfiguration>()
+    private var pendingExternalSubId: String? = null
     private var disposed = false
 
     private val pollRunnable = object : Runnable {
@@ -116,6 +130,7 @@ class DongwenExoPlayerView(
 
     init {
         aspectFrame.addView(surfaceView)
+        aspectFrame.addView(bitmapSubtitleView)
         rootContainer.addView(aspectFrame)
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
@@ -197,11 +212,42 @@ class DongwenExoPlayerView(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                val targetExtId = pendingExternalSubId
+                if (targetExtId != null) {
+                    var foundGroup = -1
+                    var foundTrack = -1
+                    for (gi in 0 until tracks.groups.size) {
+                        val g = tracks.groups[gi]
+                        if (g.type != C.TRACK_TYPE_TEXT) continue
+                        for (ti in 0 until g.length) {
+                            val fid = g.getTrackFormat(ti).id
+                            if (fid == targetExtId || (fid != null && fid.endsWith(targetExtId))) {
+                                foundGroup = gi
+                                foundTrack = ti
+                                break
+                            }
+                        }
+                        if (foundGroup >= 0) break
+                    }
+                    if (foundGroup >= 0) {
+                        pendingExternalSubId = null
+                        if (!tracks.groups[foundGroup].isTrackSelected(foundTrack)) {
+                            selectTrack(exo, C.TRACK_TYPE_TEXT, foundGroup, foundTrack)
+                        }
+                    }
+                }
                 emitTracks(tracks)
             }
 
             override fun onCues(cueGroup: CueGroup) {
+                val bitmapCues = cueGroup.cues.filter { it.bitmap != null }
+                mainHandler.post {
+                    if (!disposed) {
+                        bitmapSubtitleView.setCues(bitmapCues)
+                    }
+                }
                 val lines = cueGroup.cues
+                    .filter { it.bitmap == null }
                     .mapNotNull { it.text?.toString()?.trim() }
                     .filter { it.isNotEmpty() }
                 emit(
@@ -253,6 +299,8 @@ class DongwenExoPlayerView(
                 lastUrl = url
                 lastHeaders = headers
                 externalSubs.clear()
+                pendingExternalSubId = null
+                bitmapSubtitleView.setCues(emptyList())
                 httpFactory.setDefaultRequestProperties(headers)
 
                 val item = buildMediaItem(url)
@@ -303,6 +351,8 @@ class DongwenExoPlayerView(
                 val groupIdx = call.argument<Int>("groupIndex") ?: -1
                 val trackIdx = call.argument<Int>("trackIndex") ?: 0
                 if (groupIdx < 0) {
+                    pendingExternalSubId = null
+                    bitmapSubtitleView.setCues(emptyList())
                     exo.trackSelectionParameters = exo.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -310,6 +360,8 @@ class DongwenExoPlayerView(
                         .build()
                     emit(mapOf("type" to "subtitle", "lines" to emptyList<String>()))
                 } else {
+                    pendingExternalSubId = null
+                    bitmapSubtitleView.setCues(emptyList())
                     selectTrack(exo, C.TRACK_TYPE_TEXT, groupIdx, trackIdx)
                 }
                 result.success(true)
@@ -333,14 +385,18 @@ class DongwenExoPlayerView(
                     } else {
                         Uri.parse(subUrl)
                     }
+                    val extId = "dongwen_ext_sub"
                     val cfg = MediaItem.SubtitleConfiguration.Builder(parsedUri)
+                        .setId(extId)
                         .setMimeType(mime)
                         .setLanguage(lang.ifEmpty { "zh" })
                         .setLabel(label)
-                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED)
                         .build()
                     externalSubs.clear()
                     externalSubs.add(cfg)
+                    pendingExternalSubId = extId
+                    bitmapSubtitleView.setCues(emptyList())
                     val pos = exo.currentPosition.coerceAtLeast(0L)
                     val wasPlaying = exo.playWhenReady
                     exo.trackSelectionParameters = exo.trackSelectionParameters
@@ -501,6 +557,7 @@ class DongwenExoPlayerView(
         eventChannel.setStreamHandler(null)
         eventSink = null
         try {
+            bitmapSubtitleView.setCues(emptyList())
             player?.clearVideoSurfaceView(surfaceView)
             player?.release()
         } catch (_: Throwable) {

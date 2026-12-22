@@ -227,8 +227,15 @@ void main() {
       expect(
         SubtitleHelper.cleanCueLines([
           r'{\p1}m 0 0 l 120 0 120 40 0 40',
+          r'4,0,Logo,,0,0,0,,m 0 0 l 1920 0 1920 1080 0 1080',
         ]),
         isEmpty,
+      );
+      expect(
+        SubtitleHelper.cleanCueLines([
+          r'12,-1,OP,,0,0,0,,正常台词 m 100 meters away',
+        ]),
+        ['正常台词 m 100 meters away'],
       );
     });
 
@@ -279,9 +286,45 @@ void main() {
       // Negative -1.0s delay advances cue #1 (125.808 -> 124.808)
       expect(sched.activeLinesAt(125.0, delaySec: -1.0), ['然而看个男人打字是挺无趣的']);
 
-      // Seeking far away prunes stale cues cleanly
-      sched.pruneAroundSeek(1800.0);
+      // Explicit clear empties queue on track/episode switch
+      sched.clear();
       expect(sched.isNotEmpty, isFalse);
+    });
+
+    test('TimedSubtitleScheduler retains full 2500-cue external/AI subtitle burst at pos=0 across arbitrary seeks & long overlaps', () {
+      final sched = TimedSubtitleScheduler();
+      // Long 40-second top sign overlapping many short dialogue lines
+      sched.addCue(
+        startSec: 100.0,
+        endSec: 140.0,
+        rawLines: const ['【地点：小行星城】'],
+        currentPosSec: 0.0,
+      );
+      // Simulate libmdk reading an entire 2-hour external/AI VTT file in one burst at pos=0s
+      for (int i = 0; i < 2500; i++) {
+        final s = i * 3.0 + 1.0;
+        sched.addCue(
+          startSec: s,
+          endSec: s + 2.2,
+          rawLines: ['0,0,Default,,0,0,0,,第${i + 1}句双语台词\\NLine ${i + 1}'],
+          currentPosSec: 0.0,
+        );
+      }
+
+      expect(sched.length, 2501);
+      // First cue (00:01) must NOT be evicted!
+      expect(sched.activeLinesAt(1.5), ['第1句双语台词', 'Line 1']);
+      // Long sign overlaps short cue #42 (start=124.0..126.2) at t=125.0
+      expect(
+        sched.activeLinesAt(125.0),
+        ['【地点：小行星城】', '第42句双语台词', 'Line 42'],
+      );
+      // Arbitrary seek forward to 1h+ (cue #1250 -> start=3748.0..3750.2)
+      expect(sched.activeLinesAt(3749.0), ['第1250句双语台词', 'Line 1250']);
+      // Arbitrary seek to finale (cue #2500 -> start=7498.0..7500.2)
+      expect(sched.activeLinesAt(7499.0), ['第2500句双语台词', 'Line 2500']);
+      // Seek back to beginning still resolves cue #1 cleanly
+      expect(sched.activeLinesAt(2.0), ['第1句双语台词', 'Line 1']);
     });
   });
 

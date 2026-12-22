@@ -275,6 +275,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   final TimedSubtitleScheduler _subScheduler = TimedSubtitleScheduler();
   List<String> _lastEmittedSubLines = const [];
   double _subtitleDelaySec = 0.0;
+  bool _usingExternalSubtitle = false;
   int _seekSerial = 0;
 
   @override
@@ -527,6 +528,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (_drawsSubtitles != bitmap) {
       _drawsSubtitles = bitmap;
       p.setProperty('subtitle', bitmap ? '1' : '0');
+      p.setProperty(
+        'subtitle.delay',
+        bitmap ? _subtitleDelaySec.toStringAsFixed(2) : '0',
+      );
       if (bitmap) {
         _clearSubtitles();
       }
@@ -577,6 +582,12 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _lastHeaders = headers;
     _lastSource = source;
     _hasLoadedVideo = false;
+    _subtitleDelaySec = 0.0;
+    p.setProperty('subtitle.delay', '0');
+    if (_usingExternalSubtitle) {
+      _usingExternalSubtitle = false;
+      p.setMedia('', mdk.MediaType.subtitle);
+    }
     _clearSubtitles();
     _bufferingCtrl.add(true);
 
@@ -781,7 +792,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (p == null || _disposed) return;
     final serial = ++_seekSerial;
     final targetMs = position.inMilliseconds.clamp(0, 1 << 30);
-    _subScheduler.pruneAroundSeek(targetMs / 1000.0);
+    // 拖拽瞬间先清空屏幕旧台词，但完整保留 _subScheduler 缓存队列，
+    // 确保外挂/AI 字幕（pos=0 已 EOF）与回退 inCache 寻址永不丢字幕！
     _lastEmittedSubLines = const [];
     if (!_subtitleLinesCtrl.isClosed) {
       _subtitleLinesCtrl.add(const []);
@@ -863,6 +875,12 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     final p = _player;
     if (p == null || _disposed) return;
     _clearSubtitles();
+    final detachedExternal = _usingExternalSubtitle;
+    if (detachedExternal) {
+      _usingExternalSubtitle = false;
+      // 必须传入空字符串解绑外挂字幕源，libmdk 才会切回主视频内封字幕轨
+      p.setMedia('', mdk.MediaType.subtitle);
+    }
     if (track == null) {
       p.activeSubtitleTracks = const [-1];
       _syncSubtitleDrawMode(false);
@@ -872,7 +890,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     final idx = int.tryParse(track.id);
     if (idx != null) {
       _syncSubtitleDrawMode(track.isBitmap);
-      if (p.activeSubtitleTracks.length != 1 ||
+      if (detachedExternal ||
+          p.activeSubtitleTracks.length != 1 ||
           p.activeSubtitleTracks.first != idx) {
         p.activeSubtitleTracks = [idx];
       }
@@ -890,8 +909,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (p == null || _disposed) return;
     _clearSubtitles();
     _syncSubtitleDrawMode(false);
+    p.setProperty('subtitle.delay', '0');
+    _usingExternalSubtitle = true;
     p.setMedia(uriOrPath, mdk.MediaType.subtitle);
-    // 清除内封字幕选中，让外挂字幕立即生效
+    // 选中外挂字幕第 0 轨立即生效
     p.activeSubtitleTracks = const [0];
     _activeSubCtrl.add('ext:$uriOrPath');
   }
@@ -900,7 +921,13 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> setSubtitleDelay(double delaySec) async {
     _subtitleDelaySec = delaySec.clamp(-10.0, 10.0);
     final p = _player;
-    if (p != null && !_disposed) {
+    if (p == null || _disposed) return;
+    if (_drawsSubtitles) {
+      // 蓝光 PGS/VobSub 图形字幕由 libmdk 原生渲染，直接走 subtitle.delay
+      p.setProperty('subtitle.delay', _subtitleDelaySec.toStringAsFixed(2));
+    } else {
+      // 文本字幕由 TimedSubtitleScheduler 精确偏移，禁止与 libmdk 重复叠加
+      p.setProperty('subtitle.delay', '0');
       _syncSubtitles(p);
     }
   }
@@ -1953,6 +1980,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     _lastHeaders = headers;
     _lastSource = source;
     _hasStartedVideo = false;
+    await setSubtitleDelay(0.0);
     await _applyFastMpvProperties(
       source: source,
       isAndroidGpuNext: !kIsWeb && Platform.isAndroid,

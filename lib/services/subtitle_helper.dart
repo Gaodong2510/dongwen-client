@@ -169,7 +169,7 @@ class SubtitleHelper {
 
   // MKV S_TEXT/ASS 裸包头：ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
   static final RegExp _mkvAssPacketPrefix = RegExp(
-    r'^\s*\d+\s*,\s*\d*\s*,[^,]*,[^,]*,\s*-?\d*\s*,\s*-?\d*\s*,\s*-?\d*\s*,[^,]*,',
+    r'^\s*\d+\s*,\s*-?\d*\s*,[^,]*,[^,]*,\s*-?\d*\s*,\s*-?\d*\s*,\s*-?\d*\s*,[^,]*,',
   );
 
   // 标准 ASS/SSA Dialogue 行头：Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
@@ -183,6 +183,12 @@ class SubtitleHelper {
 
   // ASS 矢量绘图指令判断（如 {\p1}m 0 0 l 100 0 ...）
   static final RegExp _assDrawingTag = RegExp(r'\{[^}]*\\p[1-9][^}]*\}');
+
+  // libmdk plainText=true 剥离 {\p1} 后可能残留的纯 ASS 矢量绘图路径（如 m 0 0 l 1920 0 1920 1080 0 1080）
+  static final RegExp _bareAssDrawingPath = RegExp(
+    r'^\s*m\s+-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:\s+[mlbscnp](?:\s+-?\d+(?:\.\d+)?)+)+\s*$',
+    caseSensitive: false,
+  );
 
   // HTML / WebVTT 标签
   static final RegExp _htmlTag = RegExp(r'<[^>]+>');
@@ -212,7 +218,9 @@ class SubtitleHelper {
           .replaceAll(r'\h', ' ');
       for (final part in s.split('\n')) {
         final clean = part.trim();
-        if (clean.isNotEmpty && !out.contains(clean)) {
+        if (clean.isEmpty) continue;
+        if (_bareAssDrawingPath.hasMatch(clean)) continue;
+        if (!out.contains(clean)) {
           out.add(clean);
         }
       }
@@ -233,18 +241,23 @@ class TimedSubtitleCue {
   final List<String> lines;
 }
 
-/// 影院级精确时间轴字幕调度器（彻底修复 libmdk `onSubtitleText` 在解复用预读阶段提前 3–16s 推送导致的字幕抢跑不同步）：
-/// - `libmdk` 会在后台缓冲解复用时提前数秒至数十秒通过 `onSubtitleText(start, end, lines)` 回调吐出字幕；
-/// - 本调度器按真实时间戳 `(startSec, endSec)` 缓存排队，按当前播放时钟 `posSec - delaySec` 精确到 50ms 级按时呈现与清除，
-///   同时天然支持双人重叠字幕与手动正负偏移微调（如 ±0.5s）。
+/// 影院级精确时间轴字幕调度器（彻底修复 libmdk `onSubtitleText` 在解复用预读与外挂整文件瞬时读入导致的抢跑/截断）：
+/// - 内封 SRT/ASS 字幕：libmdk 会在缓冲预读阶段提前 3–16s 吐出回调；
+/// - 外挂 SRT/ASS/VTT 及 AI 双语字幕：libmdk 会在 `pos=0s` 一口气读完整个文件（1500–2500 条）并立即 EOF；
+/// - 本调度器完整保留当前轨全片时间轴（上限 20000 条，~1MB 内存），采用二分窗口按当前播放时钟 `posSec - delaySec`
+///   精确到 ±30ms 呈现与清除，天然兼容双人重叠对白、长屏幕注解、任意前进/后退拖拽与手动 ±0.5s 偏移微调。
 class TimedSubtitleScheduler {
-  static const int _maxQueuedCues = 512;
+  static const int _maxQueuedCues = 20000;
   final List<TimedSubtitleCue> _cues = [];
+  double _maxCueDuration = 0.0;
 
   bool get isNotEmpty => _cues.isNotEmpty;
   int get length => _cues.length;
 
-  void clear() => _cues.clear();
+  void clear() {
+    _cues.clear();
+    _maxCueDuration = 0.0;
+  }
 
   void addCue({
     required double startSec,
@@ -255,21 +268,44 @@ class TimedSubtitleScheduler {
     final cleaned = SubtitleHelper.cleanCueLines(rawLines);
     if (cleaned.isEmpty) return;
 
-    final double safeStart =
-        (startSec.isFinite && startSec >= 0) ? startSec : (currentPosSec >= 0 ? currentPosSec : 0.0);
+    final double safeStart = (startSec.isFinite && startSec >= 0)
+        ? startSec
+        : (currentPosSec >= 0 ? currentPosSec : 0.0);
     final double safeEnd =
         (endSec.isFinite && endSec > safeStart) ? endSec : (safeStart + 4.0);
 
-    // 清理已经过期的陈旧字幕（保留最近 15s 以支持向后微调偏移）
-    if (currentPosSec > 0) {
-      _cues.removeWhere((c) => c.endSec < currentPosSec - 15.0);
+    // 定位按 startSec 有序插入点（顺序追加走 O(1) 快路径，乱序/重读走 O(log N) 二分）
+    int insertAt;
+    if (_cues.isEmpty || _cues.last.startSec <= safeStart) {
+      insertAt = _cues.length;
+    } else {
+      int lo = 0;
+      int hi = _cues.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (_cues[mid].startSec <= safeStart) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      insertAt = lo;
     }
 
-    // 去重（防止短拖或重放同一包导致重复叠行）
-    for (final existing in _cues) {
-      if ((existing.startSec - safeStart).abs() < 0.02 &&
-          (existing.endSec - safeEnd).abs() < 0.02 &&
-          _sameLines(existing.lines, cleaned)) {
+    // 局部窗口去重（防止拖拽或重放同一包导致重复叠行，时间复杂度 O(1)）
+    for (int j = insertAt - 1;
+        j >= 0 && (safeStart - _cues[j].startSec).abs() < 0.02;
+        j--) {
+      if ((_cues[j].endSec - safeEnd).abs() < 0.02 &&
+          _sameLines(_cues[j].lines, cleaned)) {
+        return;
+      }
+    }
+    for (int k = insertAt;
+        k < _cues.length && (_cues[k].startSec - safeStart).abs() < 0.02;
+        k++) {
+      if ((_cues[k].endSec - safeEnd).abs() < 0.02 &&
+          _sameLines(_cues[k].lines, cleaned)) {
         return;
       }
     }
@@ -279,13 +315,12 @@ class TimedSubtitleScheduler {
       endSec: safeEnd,
       lines: List<String>.unmodifiable(cleaned),
     );
-
-    // 保持按 startSec 有序插入
-    int insertAt = _cues.length;
-    while (insertAt > 0 && _cues[insertAt - 1].startSec > safeStart) {
-      insertAt--;
-    }
     _cues.insert(insertAt, cue);
+
+    final dur = safeEnd - safeStart;
+    if (dur > _maxCueDuration) {
+      _maxCueDuration = dur;
+    }
 
     if (_cues.length > _maxQueuedCues) {
       _cues.removeRange(0, _cues.length - _maxQueuedCues);
@@ -298,8 +333,24 @@ class TimedSubtitleScheduler {
       return const [];
     }
     final t = posSec - delaySec;
+    int startIdx = 0;
+    if (_cues.length > 32) {
+      final minStart = t - _maxCueDuration - 0.1;
+      int lo = 0;
+      int hi = _cues.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (_cues[mid].startSec < minStart) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      startIdx = lo;
+    }
     final out = <String>[];
-    for (final c in _cues) {
+    for (int i = startIdx; i < _cues.length; i++) {
+      final c = _cues[i];
       if (c.startSec > t + 0.04) break; // 有序列表，后续全部在未来
       if (t <= c.endSec) {
         for (final line in c.lines) {
@@ -308,16 +359,6 @@ class TimedSubtitleScheduler {
       }
     }
     return out;
-  }
-
-  void pruneAroundSeek(double targetSec) {
-    if (!targetSec.isFinite || targetSec < 0) {
-      _cues.clear();
-      return;
-    }
-    _cues.removeWhere(
-      (c) => c.endSec < targetSec - 15.0 || c.startSec > targetSec + 120.0,
-    );
   }
 
   static bool _sameLines(List<String> a, List<String> b) {

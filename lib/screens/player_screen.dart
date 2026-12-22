@@ -118,6 +118,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   bool _aiSubTranslating = false;
   CancelToken? _aiSubCancel;
   String? _cachedAiSubPath;
+  String? _activeExternalSubUrl;
   double _subtitleDelaySec = 0.0;
 
   // 画质 / 遥测
@@ -758,12 +759,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _autoSubAppliedGen = -1;
       _aiSubTranslating = false;
       _cachedAiSubPath = null;
+      _activeExternalSubUrl = null;
       _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
     });
+    unawaited(_engine?.setSubtitleDelay(0.0));
 
     unawaited(_loadDanmakuForCurrentItem(gen));
 
@@ -807,6 +810,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _error = null;
       _userPickedSubtitle = false;
       _autoSubAppliedGen = -1;
+      _activeExternalSubUrl = null;
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
@@ -899,12 +903,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _autoSubAppliedGen = -1;
       _aiSubTranslating = false;
       _cachedAiSubPath = null;
+      _activeExternalSubUrl = null;
       _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
     });
+    unawaited(_engine?.setSubtitleDelay(0.0));
 
     // 并行拉取弹幕，完全不阻塞起播
     unawaited(_loadDanmakuForCurrentItem(gen));
@@ -1017,6 +1023,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       title: bestExt.title.isNotEmpty ? bestExt.title : '简体中文',
       language: bestExt.language.isNotEmpty ? bestExt.language : 'zh',
     );
+    if (mounted) {
+      setState(() => _activeExternalSubUrl = bestExt.deliveryUrl);
+    }
   }
 
   Future<void> _loadManualExternalSubtitle(MediaTrack ext) async {
@@ -1040,6 +1049,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       title: ext.title,
       language: ext.language,
     );
+    if (mounted) {
+      setState(() => _activeExternalSubUrl = ext.deliveryUrl);
+    }
     _showToast('已切换外挂字幕');
   }
 
@@ -1075,7 +1087,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         language: 'zh',
       );
       if (mounted) {
-        setState(() => _aiSubTranslating = false);
+        setState(() {
+          _aiSubTranslating = false;
+          _activeExternalSubUrl = null;
+        });
         _showToast('✨ AI 双语字幕已就绪');
       }
     } catch (e) {
@@ -2316,7 +2331,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             onTap: () {
               _userPickedSubtitle = true;
               _engine?.selectSubtitle(null);
-              setState(() => _drawer = _DrawerKind.none);
+              setState(() {
+                _activeExternalSubUrl = null;
+                _drawer = _DrawerKind.none;
+              });
               _scheduleAutoHide();
             },
           ),
@@ -2324,11 +2342,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
           for (final t in _subtitleTracks)
             _drawerTile(
               '内封 · ${t.displayLabel}',
-              selected: _activeSubtitleId == t.id,
+              selected: _activeExternalSubUrl == null && _activeSubtitleId == t.id,
               onTap: () {
                 _userPickedSubtitle = true;
                 _engine?.selectSubtitle(t);
-                setState(() => _drawer = _DrawerKind.none);
+                setState(() {
+                  _activeExternalSubUrl = null;
+                  _drawer = _DrawerKind.none;
+                });
                 _scheduleAutoHide();
               },
             ),
@@ -2338,7 +2359,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             for (final ext in external)
               _drawerTile(
                 '外挂 · ${ext.displayLabel}',
-                selected: _activeSubtitleId == 'ext:${ext.deliveryUrl}',
+                selected: _activeExternalSubUrl != null &&
+                    _activeExternalSubUrl == ext.deliveryUrl &&
+                    _activeSubtitleId.startsWith('ext:'),
                 onTap: () {
                   _userPickedSubtitle = true;
                   setState(() => _drawer = _DrawerKind.none);
