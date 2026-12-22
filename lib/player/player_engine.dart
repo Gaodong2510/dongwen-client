@@ -38,19 +38,26 @@ enum EngineKind {
 
   String get prefValue => name;
 
+  static bool get _isMdkRegisteredOnCurrentPlatform =>
+      !kIsWeb && (Platform.isAndroid || Platform.isWindows || Platform.isLinux);
+
   static List<EngineKind> availableOnCurrentPlatform() {
     if (!kIsWeb && Platform.isAndroid) {
       return const [EngineKind.mdk, EngineKind.exo, EngineKind.mpv];
     }
-    return const [EngineKind.mpv, EngineKind.mdk];
+    if (_isMdkRegisteredOnCurrentPlatform) {
+      return const [EngineKind.mpv, EngineKind.mdk];
+    }
+    // iOS / macOS 未注册 fvp，避免暴露 MDK 导致实际退化为系统 AVFoundation 误导用户
+    return const [EngineKind.mpv];
   }
 
   static EngineKind resolve(String pref) {
     final p = pref.toLowerCase().trim();
-    if (p == 'mdk') return EngineKind.mdk;
+    if (p == 'mdk' && _isMdkRegisteredOnCurrentPlatform) return EngineKind.mdk;
     if (p == 'mpv') return EngineKind.mpv;
     if (p == 'exo' && !kIsWeb && Platform.isAndroid) return EngineKind.exo;
-    // auto：Android 默认 MDK（硬解 4K60 杜比视界不偏色不掉帧 + DTS/TrueHD），桌面端默认 MPV（gpu-next 真 HDR）
+    // auto：Android 默认 MDK（硬解 4K60 杜比视界不偏色不掉帧 + DTS/TrueHD），桌面端/Apple 默认 MPV
     if (!kIsWeb && Platform.isAndroid) return EngineKind.mdk;
     return EngineKind.mpv;
   }
@@ -202,6 +209,13 @@ bool _isBitmapSubtitleCodec(String codec) {
 // =============================================================================
 // 1. MDK 播放引擎（fvp / libmdk）
 // =============================================================================
+bool _isLocalLoopbackUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null) return false;
+  final h = uri.host.toLowerCase();
+  return h == '127.0.0.1' || h == 'localhost' || h == '::1';
+}
+
 class MdkPlayerEngine extends DongwenPlayerEngine {
   @override
   EngineKind get kind => EngineKind.mdk;
@@ -263,6 +277,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Timer? _subSyncTimer;
   bool _disposed = false;
   bool _playing = false;
+  bool _userPausedAfterOpen = false;
   bool _hasLoadedVideo = false;
   bool _suppressErrors = false;
   bool _drawsSubtitles = false;
@@ -313,10 +328,11 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avformat.analyzeduration', '2000000');
     p.setProperty('avformat.extension_picky', '0');
     p.setProperty('avformat.allowed_segment_extensions', 'ALL');
-    p.setProperty('avio.reconnect', '1');
-    p.setProperty('avio.reconnect_streamed', '1');
+    // 本地 StreamProxy 已统一托管上游连接池与重试，避免 avio 重复重连与 keep-alive 冲突；直连远端时在 open() 动态启用
+    p.setProperty('avio.reconnect', '0');
+    p.setProperty('avio.reconnect_streamed', '0');
     p.setProperty('avio.reconnect_delay_max', '3');
-    p.setProperty('avio.multiple_requests', '1');
+    p.setProperty('avio.multiple_requests', '0');
     // 后台 StreamProxy 已提供 256–512MB 磁盘+内存超深缓冲，MDK 自身保持轻量 2 段 + 15s 内存包缓冲，
     // 彻底避免 16 段/90s 在安卓 4K REMUX 下 OOM 或拖拽合并包缓存锁死！
     p.setProperty('demux.buffer.ranges', '2');
@@ -582,6 +598,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _lastHeaders = headers;
     _lastSource = source;
     _hasLoadedVideo = false;
+    _userPausedAfterOpen = !play;
     _subtitleDelaySec = 0.0;
     p.setProperty('subtitle.delay', '0');
     if (_usingExternalSubtitle) {
@@ -599,6 +616,11 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       p.setProperty('avio.headers', '');
     }
 
+    final isLocalProxy = _isLocalLoopbackUrl(url);
+    p.setProperty('avio.reconnect', isLocalProxy ? '0' : '1');
+    p.setProperty('avio.reconnect_streamed', '0');
+    p.setProperty('avio.multiple_requests', '0');
+
     p.media = url;
     final startMs = (startAt?.inMilliseconds ?? 0).clamp(0, 1 << 30);
 
@@ -615,7 +637,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           position: startMs,
           flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
         )
-        .timeout(const Duration(seconds: 12), onTimeout: () => -1);
+        .timeout(const Duration(seconds: 15), onTimeout: () => -1);
     if (_disposed) return;
 
     if (prepRes < 0 && startMs > 0) {
@@ -625,7 +647,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
             position: 0,
             flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
           )
-          .timeout(const Duration(seconds: 12), onTimeout: () => -1);
+          .timeout(const Duration(seconds: 15), onTimeout: () => -1);
       if (_disposed) return;
     }
 
@@ -700,7 +722,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
     if (play) {
       Future<void>.delayed(const Duration(milliseconds: 220), () {
-        if (!_disposed && _player == p && p.state != mdk.PlaybackState.playing) {
+        if (!_disposed &&
+            !_userPausedAfterOpen &&
+            _player == p &&
+            p.state != mdk.PlaybackState.playing) {
           p.state = mdk.PlaybackState.playing;
         }
       });
@@ -767,6 +792,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> play() async {
     final p = _player;
     if (p == null || _disposed) return;
+    _userPausedAfterOpen = false;
     p.state = mdk.PlaybackState.playing;
   }
 
@@ -774,6 +800,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> pause() async {
     final p = _player;
     if (p == null || _disposed) return;
+    _userPausedAfterOpen = true;
     p.state = mdk.PlaybackState.paused;
   }
 
@@ -1124,11 +1151,13 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   @override
   Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
 
-  final Completer<int> _viewCreated = Completer<int>();
+  final GlobalKey _androidViewKey = GlobalKey();
+  Completer<int> _viewCreated = Completer<int>();
   MethodChannel? _methodChannel;
   StreamSubscription<dynamic>? _eventSub;
   bool _disposed = false;
   bool _playing = false;
+  bool _lastPlayWhenReady = true;
   bool _suppressErrors = false;
   bool _hadBackgroundError = false;
   int _videoWidth = 0;
@@ -1137,6 +1166,12 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   String _lastUrl = '';
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
+  Duration _lastPosition = Duration.zero;
+  double _lastRate = 1.0;
+  double _lastVolume = 100.0;
+  BoxFit _lastFit = BoxFit.contain;
+  double _subtitleDelaySec = 0.0;
+  Timer? _subDelayTimer;
   final Map<String, ({int group, int track})> _audioMap = {};
   final Map<String, ({int group, int track})> _subMap = {};
 
@@ -1157,15 +1192,38 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
 
   void _onPlatformViewCreated(int viewId) {
     if (_disposed) return;
+    final wasRebuild = _methodChannel != null;
+    unawaited(_eventSub?.cancel());
     _methodChannel = MethodChannel('dongwen/exo_player_$viewId');
     final evChannel = EventChannel('dongwen/exo_events_$viewId');
     _eventSub = evChannel.receiveBroadcastStream().listen(
       _handleEvent,
       onError: (_) {},
     );
-    if (!_viewCreated.isCompleted) {
+    if (_viewCreated.isCompleted) {
+      _viewCreated = Completer<int>()..complete(viewId);
+    } else {
       _viewCreated.complete(viewId);
     }
+    // PlatformView 重建（如系统配置变更/进出画中画）时自动按当前进度恢复播放，彻底消除黑屏停播
+    if (wasRebuild && _lastUrl.isNotEmpty) {
+      unawaited(_restoreOnRebuiltView());
+    }
+  }
+
+  Future<void> _restoreOnRebuiltView() async {
+    if (_disposed || _lastUrl.isEmpty) return;
+    await open(
+      url: _lastUrl,
+      headers: _lastHeaders,
+      source: _lastSource,
+      startAt: _lastPosition > Duration.zero ? _lastPosition : null,
+      play: _lastPlayWhenReady,
+    );
+    if (_disposed) return;
+    if ((_lastRate - 1.0).abs() > 0.01) await setRate(_lastRate);
+    if ((_lastVolume - 100.0).abs() > 0.5) await setVolume(_lastVolume);
+    await setFit(_lastFit);
   }
 
   void _handleEvent(dynamic raw) {
@@ -1177,7 +1235,8 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         final dur = (m['durationMs'] as num?)?.toInt() ?? 0;
         final buf = (m['bufferedMs'] as num?)?.toInt() ?? 0;
         _playing = m['playing'] == true;
-        _positionCtrl.add(Duration(milliseconds: pos));
+        _lastPosition = Duration(milliseconds: pos);
+        _positionCtrl.add(_lastPosition);
         if (dur > 0) _durationCtrl.add(Duration(milliseconds: dur));
         _bufferedCtrl.add(Duration(milliseconds: buf));
         _playingCtrl.add(_playing);
@@ -1253,7 +1312,17 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         final lines = SubtitleHelper.cleanCueLines(
           ((m['lines'] as List?) ?? const []).map((e) => e.toString()).toList(),
         );
-        _subtitleLinesCtrl.add(lines);
+        _subDelayTimer?.cancel();
+        final delayMs = (_subtitleDelaySec * 1000).round();
+        if (delayMs > 40 && lines.isNotEmpty) {
+          _subDelayTimer = Timer(Duration(milliseconds: delayMs), () {
+            if (!_disposed && !_subtitleLinesCtrl.isClosed) {
+              _subtitleLinesCtrl.add(lines);
+            }
+          });
+        } else {
+          _subtitleLinesCtrl.add(lines);
+        }
         break;
 
       case 'error':
@@ -1304,7 +1373,10 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     _lastUrl = url;
     _lastHeaders = headers;
     _lastSource = source;
+    _lastPlayWhenReady = play;
+    _lastPosition = startAt ?? Duration.zero;
     _hadBackgroundError = false;
+    _subDelayTimer?.cancel();
     _subtitleLinesCtrl.add(const []);
     final ch = await _readyChannel();
     if (ch == null || _disposed) return;
@@ -1317,10 +1389,16 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   }
 
   @override
-  Future<void> play() async => (await _readyChannel())?.invokeMethod('play');
+  Future<void> play() async {
+    _lastPlayWhenReady = true;
+    await (await _readyChannel())?.invokeMethod('play');
+  }
 
   @override
-  Future<void> pause() async => (await _readyChannel())?.invokeMethod('pause');
+  Future<void> pause() async {
+    _lastPlayWhenReady = false;
+    await (await _readyChannel())?.invokeMethod('pause');
+  }
 
   @override
   Future<void> playOrPause() async {
@@ -1340,11 +1418,13 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
 
   @override
   Future<void> setRate(double rate) async {
+    _lastRate = rate;
     await (await _readyChannel())?.invokeMethod('setRate', {'rate': rate});
   }
 
   @override
   Future<void> setVolume(double volume0To100) async {
+    _lastVolume = volume0To100;
     await (await _readyChannel())?.invokeMethod('setVolume', {
       'volume': (volume0To100 / 100.0).clamp(0.0, 1.0),
     });
@@ -1352,9 +1432,18 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
 
   @override
   Future<void> setFit(BoxFit fit) async {
+    _lastFit = fit;
     await (await _readyChannel())?.invokeMethod('setFit', {
       'cover': fit == BoxFit.cover,
     });
+  }
+
+  @override
+  Future<void> setSubtitleDelay(double delaySec) async {
+    _subtitleDelaySec = delaySec.clamp(-10.0, 10.0);
+    if (_subtitleDelaySec < -0.05) {
+      _warnCtrl.add('EXO 引擎仅支持字幕延后微调，提前请切换 MDK 或 MPV');
+    }
   }
 
   @override
@@ -1441,6 +1530,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     // 否则外层 GestureDetector.onTap 无法触发（只有双击才能穿透弹 HUD）！
     return IgnorePointer(
       child: AndroidView(
+        key: _androidViewKey,
         viewType: 'dongwen/exo_surface',
         creationParamsCodec: const StandardMessageCodec(),
         hitTestBehavior: PlatformViewHitTestBehavior.transparent,
@@ -1454,6 +1544,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _subDelayTimer?.cancel();
     await _eventSub?.cancel();
     _methodChannel = null;
     for (final c in <StreamController<dynamic>>[
@@ -1553,6 +1644,8 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   String _hwdecRuntime = '';
   bool _usingSoftwareDecode = false;
   bool _androidDvP5AutoSw = false;
+  bool _androidForceHwdecCopy = false;
+  bool _androidFellBackToLibmpv = false;
   VideoParams _videoParams = const VideoParams();
   Duration _lastPos = Duration.zero;
   String? _lastUrl;
@@ -1590,8 +1683,12 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   String _resolveHwdecString(MediaSourceInfo? source) {
     if (_shouldUseSoftwareDecodeFor(source)) return 'no';
     if (kIsWeb) return 'auto-safe';
-    // Android 优先零拷贝 mediacodec 直出 Surface，失败自动回退 mediacodec-copy，显著降低帧拷贝卡顿
-    if (Platform.isAndroid) return 'mediacodec,mediacodec-copy';
+    // Android 优先零拷贝 mediacodec 直出 Surface，若起播超时自动切换 mediacodec-copy 保底出帧
+    if (Platform.isAndroid) {
+      return _androidForceHwdecCopy
+          ? 'mediacodec-copy'
+          : 'mediacodec,mediacodec-copy';
+    }
     if (Platform.isWindows) return 'd3d11va';
     if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox';
     return 'auto-safe';
@@ -1620,6 +1717,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   Future<void> _applyFastMpvProperties({
     required MediaSourceInfo? source,
     required bool isAndroidGpuNext,
+    bool isLocalProxy = false,
   }) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
@@ -1628,9 +1726,16 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
     final hwdec = _resolveHwdecString(source);
     final sig =
-        '${_settings.bufferSizeMb}|$hwdec|$_activeToneMapping|$isAndroidGpuNext';
+        '${_settings.bufferSizeMb}|$hwdec|$_activeToneMapping|$isAndroidGpuNext|$isLocalProxy';
 
     if (_lastAppliedSig != sig) {
+      // 对标 Infuse / SenPlayer / CapyPlayer：
+      // 1. 5MB probesize + 3s analyzeduration + audio-display=no，确保 4K 10bit HEVC + 多音轨 + 内嵌超大封面秒级完成流探测
+      // 2. stream-buffer-size 降至 256KB，消除每次 seek / 读尾置 moov 强制灌满 4MB 的卡顿
+      // 3. 本地 StreamProxy 回环关闭 lavf multiple_requests 与 reconnect_streamed，根治 HTTP/1.1 复用冲突与幽灵重连风暴
+      final streamLavfOpt = isLocalProxy
+          ? 'reconnect=0,multiple_requests=0'
+          : 'reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=3';
       final props = <String, String>{
         'cache': 'yes',
         'cache-on-disk': 'no',
@@ -1638,23 +1743,23 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'demuxer-max-back-bytes': '$backBytes',
         'demuxer-readahead-secs': '90',
         'demuxer-seekable-cache': 'yes',
-        'demuxer-lavf-probesize': '1048576',
-        'demuxer-lavf-analyzeduration': '1.2',
+        'demuxer-lavf-probesize': '5242880',
+        'demuxer-lavf-analyzeduration': '3.0',
+        'demuxer-lavf-hacks': 'yes',
+        'audio-display': 'no',
         'cache-pause-initial': 'no',
-        'cache-pause-wait': '0.5',
+        'cache-pause-wait': '0.8',
         'video-sync': 'audio',
         'framedrop': 'vo',
         'hr-seek': 'no',
         'hr-seek-framedrop': 'yes',
         'network-timeout': '15',
-        'stream-buffer-size': '4194304',
+        'stream-buffer-size': '262144',
         'force-seekable': 'yes',
         'vd-lavc-threads': '0',
         'vd-lavc-fast': 'yes',
-        'stream-lavf-o':
-            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,multiple_requests=1',
-        'demuxer-lavf-o':
-            'fflags=+fastseek,seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[file,http,https,tcp,tls,crypto,hls,applehttp,data]',
+        'stream-lavf-o': streamLavfOpt,
+        'demuxer-lavf-o': 'fflags=+genpts+discardcorrupt,allowed_extensions=ALL',
         'hdr-compute-peak': 'auto',
         'tone-mapping': _activeToneMapping,
         'dither': 'fruit',
@@ -1953,6 +2058,64 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     }
   }
 
+  /// Android MPV 首帧守卫（对标 SenPlayer / CapyPlayer）：
+  /// 若 gpu-next + mediacodec 零拷贝在个别机型/4K 10bit HEVC 上 6s 仍卡 00:00 不出帧，
+  /// 先降级到 mediacodec-copy；再 5s 仍不出帧则自动切到标准 libmpv texture 重开，杜绝无限黑屏转圈。
+  Future<void> _verifyAndroidOutputAfterOpen(int gen) async {
+    await Future<void>.delayed(const Duration(seconds: 6));
+    if (_disposed || gen != _openGen || _hasStartedVideo || _lastPos > Duration.zero) {
+      return;
+    }
+    if (!_androidForceHwdecCopy && !_usingSoftwareDecode) {
+      _androidForceHwdecCopy = true;
+      _lastAppliedSig = '';
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        try {
+          await platform.setProperty('hwdec', 'mediacodec-copy');
+          _hwdecRuntime = 'mediacodec-copy';
+          _emitVideoInfo();
+          _warnCtrl.add('MPV 硬解直出超时，已自动切换 mediacodec-copy 兼容模式');
+        } catch (_) {}
+      }
+    }
+
+    await Future<void>.delayed(const Duration(seconds: 5));
+    if (_disposed ||
+        gen != _openGen ||
+        _hasStartedVideo ||
+        _lastPos > Duration.zero ||
+        _androidFellBackToLibmpv) {
+      return;
+    }
+    await _fallbackAndroidGpuNextToLibmpv(gen);
+  }
+
+  Future<void> _fallbackAndroidGpuNextToLibmpv(int gen) async {
+    if (_disposed || gen != _openGen || _androidFellBackToLibmpv) return;
+    _androidFellBackToLibmpv = true;
+    _lastAppliedSig = '';
+    final url = _lastUrl;
+    if (url == null || url.isEmpty) return;
+    await _initTextureFallback(_lastSource);
+    if (_disposed || gen != _openGen) return;
+    _warnCtrl.add('gpu-next 渲染未出帧，已自动回退 libmpv 兼容渲染');
+    await _applyFastMpvProperties(
+      source: _lastSource,
+      isAndroidGpuNext: false,
+      isLocalProxy: _isLocalLoopbackUrl(url),
+    );
+    if (_disposed || gen != _openGen) return;
+    await _player.open(
+      Media(
+        url,
+        httpHeaders: _lastHeaders,
+        start: _lastPos.inSeconds > 2 ? _lastPos : null,
+      ),
+      play: true,
+    );
+  }
+
   Future<void> _syncSubtitleRendererMode(SubtitleTrack track) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
@@ -1981,9 +2144,12 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     _lastSource = source;
     _hasStartedVideo = false;
     await setSubtitleDelay(0.0);
+    final isLocalProxy = _isLocalLoopbackUrl(url);
     await _applyFastMpvProperties(
       source: source,
-      isAndroidGpuNext: !kIsWeb && Platform.isAndroid,
+      isAndroidGpuNext:
+          !kIsWeb && Platform.isAndroid && !_androidFellBackToLibmpv,
+      isLocalProxy: isLocalProxy,
     );
     if (_disposed || gen != _openGen) return;
     await _player.open(
@@ -1992,6 +2158,8 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     );
     if (_hdrController != null) {
       unawaited(_verifyHdrOutputAfterOpen(gen));
+    } else if (!kIsWeb && Platform.isAndroid && play) {
+      unawaited(_verifyAndroidOutputAfterOpen(gen));
     }
   }
 

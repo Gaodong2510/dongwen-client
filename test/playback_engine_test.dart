@@ -694,6 +694,96 @@ void main() {
       }
     });
 
+    test('fetches 18MB multi-chunk tail MP4 moov via a single continuous tail stream and pins it', () async {
+      const fileSize = 96 * 1024 * 1024; // 96 MB virtual 4K MP4
+      const moovLen = 18 * 1024 * 1024; // 18 MB tail moov spanning 5 chunks
+      const moovStart = fileSize - moovLen;
+      int tailUpstreamHits = 0;
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((req) async {
+        final rng = req.headers.value(HttpHeaders.rangeHeader);
+        int start = 0;
+        int end = fileSize - 1;
+        if (rng != null) {
+          final m = RegExp(r'^bytes=(\d+)-(\d*)$').firstMatch(rng);
+          if (m != null) {
+            start = int.parse(m.group(1)!);
+            if (m.group(2)!.isNotEmpty) {
+              end = int.parse(m.group(2)!);
+            }
+          }
+        }
+        if (start >= moovStart && start < fileSize - 1024 * 1024) {
+          tailUpstreamHits++;
+        }
+        final len = end - start + 1;
+        req.response.statusCode = HttpStatus.partialContent;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+        req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        req.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes $start-$end/$fileSize',
+        );
+        req.response.headers.contentLength = len;
+        const step = 512 * 1024;
+        int pos = start;
+        while (pos <= end) {
+          final n = (end - pos + 1).clamp(0, step);
+          final buf = Uint8List(n);
+          for (int i = 0; i < n; i++) {
+            buf[i] = ((pos + i) * 5 + 11) & 0xFF;
+          }
+          req.response.add(buf);
+          pos += n;
+        }
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      try {
+        final handle = await StreamProxy.instance.openSession(
+          upstreamUrl: 'http://127.0.0.1:${upstream.port}/xueba_18mb_moov.mp4',
+          headers: const {},
+          container: 'mp4',
+          knownSizeBytes: fileSize,
+        );
+
+        Future<Uint8List> getRange(int s, int e) async {
+          final req = await client.getUrl(Uri.parse(handle.localUrl));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$s-$e');
+          final resp = await req.close();
+          expect(resp.statusCode, HttpStatus.partialContent);
+          final b = BytesBuilder(copy: false);
+          await for (final c in resp) {
+            b.add(c);
+          }
+          return b.toBytes();
+        }
+
+        // 1. Read startup header
+        final h = await getRange(0, 32767);
+        expect(h.length, 32768);
+
+        // 2. Read entire 18 MB tail moov in one open-ended probe
+        final moov = await getRange(moovStart, fileSize - 1);
+        expect(moov.length, moovLen);
+        expect(moov.first, equals((moovStart * 5 + 11) & 0xFF));
+        expect(moov.last, equals(((fileSize - 1) * 5 + 11) & 0xFF));
+        // Must have fetched the 18 MB moov in 1 continuous upstream request, not 5 cold chunks
+        expect(tailUpstreamHits, equals(1));
+
+        // 3. Re-read moov start after head playback — MUST hit pinned tail cache (still 1 upstream hit)
+        final moovAgain = await getRange(moovStart, moovStart + 256 * 1024 - 1);
+        expect(moovAgain.length, 256 * 1024);
+        expect(tailUpstreamHits, equals(1));
+
+        StreamProxy.instance.closeSession(handle.id);
+      } finally {
+        client.close(force: true);
+        await upstream.close(force: true);
+      }
+    });
+
     test('caches 302 direct-link redirect across chunks and strips cross-origin auth headers', () async {
       const fileSize = 24 * 1024 * 1024; // 3 × 8MB chunks
       int originHits = 0;
