@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/server_profile.dart';
+import '../app_version.dart';
 import '../providers/app_state.dart';
+import '../services/update_service.dart';
+import '../widgets/update_dialog.dart';
 import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
@@ -616,9 +619,6 @@ class AccountScreen extends StatelessWidget {
                       ),
                       _sep(dw),
                       InkWell(
-                        borderRadius: const BorderRadius.vertical(
-                          bottom: Radius.circular(16),
-                        ),
                         onTap: () => _openExternalLink(
                           context,
                           url: 'https://www.dongwen.cc',
@@ -670,13 +670,94 @@ class AccountScreen extends StatelessWidget {
                           ),
                         ),
                       ),
+                      _sep(dw),
+                      AnimatedBuilder(
+                        animation: UpdateService.instance,
+                        builder: (context, _) {
+                          final svc = UpdateService.instance;
+                          final subtitle = switch (svc.status) {
+                            UpdateStatus.checking => '正在检查更新…',
+                            UpdateStatus.downloading => svc.totalBytes > 0
+                                ? '正在后台下载 v${svc.manifest?.version ?? ''} (${(svc.progress * 100).round()}%)'
+                                : '正在后台下载更新…',
+                            UpdateStatus.verifying => '正在校验安装包…',
+                            UpdateStatus.readyToRestart =>
+                              '新版本 v${svc.manifest?.version ?? ''} 已就绪，点击重启以完成更新',
+                            UpdateStatus.readyToInstall ||
+                            UpdateStatus.needsPermission =>
+                              '新版本 v${svc.manifest?.version ?? ''} 已下载，点击安装',
+                            UpdateStatus.available =>
+                              '发现新版本 v${svc.manifest?.version ?? ''}，点击查看',
+                            _ => '当前版本 v${AppVersion.version} · 点击检查更新',
+                          };
+                          return InkWell(
+                            borderRadius: const BorderRadius.vertical(
+                              bottom: Radius.circular(16),
+                            ),
+                            onTap: () => _handleManualUpdateCheck(context),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 13,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    CupertinoIcons.arrow_down_circle,
+                                    color: svc.hasPendingUpdate
+                                        ? dw.accent
+                                        : dw.textSecondary,
+                                    size: 21,
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '检查更新',
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w500,
+                                            color: dw.textPrimary,
+                                          ),
+                                        ),
+                                        Text(
+                                          subtitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: svc.hasPendingUpdate
+                                                ? dw.accent
+                                                : dw.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (svc.status == UpdateStatus.checking)
+                                    const CupertinoActivityIndicator(radius: 8)
+                                  else
+                                    Icon(
+                                      CupertinoIcons.chevron_right,
+                                      size: 16,
+                                      color: dw.textMuted,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ],
                   ),
 
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player 2.2.10 · MDK / EXO / MPV Tri-Engine',
+                      'Dongwen Player ${AppVersion.version} · MDK / EXO / MPV Tri-Engine',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,
@@ -690,6 +771,42 @@ class AccountScreen extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _handleManualUpdateCheck(BuildContext context) async {
+    final svc = UpdateService.instance;
+    if (!svc.isSupportedPlatform) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('当前平台暂不支持应用内自动更新'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    if (svc.hasPendingUpdate) {
+      await showUpdateDialog(context);
+      return;
+    }
+    await svc.checkForUpdates(silent: false);
+    if (!context.mounted) return;
+    if (svc.hasPendingUpdate) {
+      await showUpdateDialog(context);
+    } else if (svc.status == UpdateStatus.upToDate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('当前已是最新版本 v${AppVersion.version}'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } else if (svc.status == UpdateStatus.error) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(svc.errorMessage ?? '检查更新失败，请稍后重试'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _openExternalLink(

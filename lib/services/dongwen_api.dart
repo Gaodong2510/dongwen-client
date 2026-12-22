@@ -1,3 +1,4 @@
+import '../app_version.dart';
 import 'package:dio/dio.dart';
 import '../models/server_profile.dart';
 
@@ -41,7 +42,7 @@ class DongwenPortalApi {
                 receiveTimeout: const Duration(seconds: 18),
                 headers: const {
                   'Accept': 'application/json',
-                  'User-Agent': 'DongwenPlayer/2.2.10',
+                  'User-Agent': AppVersion.userAgent,
                 },
               ),
             );

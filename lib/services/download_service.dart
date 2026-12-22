@@ -1,3 +1,4 @@
+import '../app_version.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -606,7 +607,7 @@ class DownloadService extends ChangeNotifier {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.10');
+    req.headers.set(HttpHeaders.userAgentHeader, AppVersion.userAgent);
     if (rangeHeader != null && rangeHeader.isNotEmpty) {
       req.headers.set(HttpHeaders.rangeHeader, rangeHeader);
     }

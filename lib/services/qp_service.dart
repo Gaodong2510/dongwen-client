@@ -1,3 +1,4 @@
+import '../app_version.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -44,7 +45,7 @@ class DongwenQpApi {
         receiveTimeout: const Duration(seconds: 65),
         headers: const {
           'Accept': 'application/json',
-          'User-Agent': 'DongwenPlayer/2.2.10',
+          'User-Agent': AppVersion.userAgent,
         },
       ),
     );

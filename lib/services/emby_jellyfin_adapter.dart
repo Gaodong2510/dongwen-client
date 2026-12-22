@@ -1,3 +1,4 @@
+import '../app_version.dart';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -44,7 +45,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
   Map<String, String> _authHeaders({String? overrideToken}) {
     final tok = overrideToken ?? profile.accessToken;
     final authValue =
-        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.10"'
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="${AppVersion.version}"'
         '${tok.isNotEmpty ? ', Token="$tok"' : ''}';
     return {
       'Accept': 'application/json',
@@ -77,7 +78,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     final base = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final prefix = serverType == ServerType.jellyfin ? '' : '/emby';
     final authHeader =
-        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="2.2.10"';
+        'MediaBrowser Client="Dongwen Player", Device="$deviceName", DeviceId="$deviceId", Version="${AppVersion.version}"';
 
     final endpoints = <String>[
       '$base$prefix/Users/AuthenticateByName',

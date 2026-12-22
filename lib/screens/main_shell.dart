@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
@@ -9,10 +11,12 @@ import '../models/qp_models.dart';
 import '../models/server_profile.dart';
 import '../providers/app_state.dart';
 import '../services/download_service.dart';
+import '../services/update_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/editorial_wordmark.dart';
 import '../widgets/line_switcher_sheet.dart';
+import '../widgets/update_dialog.dart';
 import 'account_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
@@ -37,6 +41,7 @@ class _MainShellState extends State<MainShell> {
   bool _jumpFavoritesOnly = false;
   List<MediaLibrary> _sidebarLibraries = [];
   int _loadedEpoch = -1;
+  Timer? _updateCheckTimer;
 
   bool get _hasDongwenPortal {
     final p = widget.appState.activeProfile;
@@ -55,13 +60,40 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     widget.appState.addListener(_onStateChanged);
+    UpdateService.instance.addListener(_onUpdateChanged);
     _loadSidebarLibraries();
+    if (UpdateService.instance.isSupportedPlatform) {
+      _updateCheckTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) {
+          UpdateService.instance.checkForUpdates(silent: true);
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _updateCheckTimer?.cancel();
+    UpdateService.instance.removeListener(_onUpdateChanged);
     widget.appState.removeListener(_onStateChanged);
     super.dispose();
+  }
+
+  void _onUpdateChanged() {
+    if (!mounted) return;
+    final svc = UpdateService.instance;
+    if (svc.hasAutoPrompted) return;
+    final shouldPrompt =
+        (Platform.isAndroid && svc.status == UpdateStatus.available) ||
+        ((Platform.isWindows || Platform.isLinux) &&
+            svc.status == UpdateStatus.readyToRestart);
+    if (!shouldPrompt) return;
+    svc.markAutoPrompted();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        showUpdateDialog(context);
+      }
+    });
   }
 
   void _onStateChanged() {
