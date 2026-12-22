@@ -443,9 +443,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       eng.positionStream.listen((d) {
         if (mounted && !_draggingSlider) {
           if (_pendingSeekTarget != null && _seekLockUntil != null) {
+            final diffMs = (d - _pendingSeekTarget!).inMilliseconds.abs();
+            // 仅当引擎跳离旧位置靠近目标（允许 8s 关键帧 GOP 误差）或锁超时才释放；
+            // 注意 MDK 寻址中会提前吐出精确 targetMs，此时继续等待直到 _seekInFlight 结束再解除防回弹锁
             if (DateTime.now().isBefore(_seekLockUntil!) &&
-                (d - _pendingSeekTarget!).inMilliseconds.abs() > 2500) {
-              // 忽略引擎在 seek 生效前吐出的旧时间戳，彻底根治进度条回弹
+                (diffMs > 8000 || _seekInFlight)) {
+              if (diffMs > 8000) return;
+              // 寻址中且引擎已回报目标位置：保留显示目标位但不提前解锁
+              _position = d;
               return;
             }
             _pendingSeekTarget = null;
@@ -2963,7 +2968,9 @@ class _CinemaSeekBar extends StatelessWidget {
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown: (d) {
+          // 必须用 onTapUp 而非 onTapDown！onTapDown 会在手指刚按住滑块准备拖拽时就误发一次旧位置 seek，
+          // 导致松手拖拽的第二次 seek 与其并发冲突被 MDK 丢弃、进度条回弹卡死！
+          onTapUp: (d) {
             final target = _posFromLocal(d.localPosition.dx, w);
             onChangeStart(target);
             onChangeEnd(target);

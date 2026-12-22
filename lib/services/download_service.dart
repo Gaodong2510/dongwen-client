@@ -606,7 +606,7 @@ class DownloadService extends ChangeNotifier {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.7');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.8');
     if (rangeHeader != null && rangeHeader.isNotEmpty) {
       req.headers.set(HttpHeaders.rangeHeader, rangeHeader);
     }

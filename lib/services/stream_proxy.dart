@@ -798,10 +798,6 @@ class _ProxySession {
     if (disposed) return;
     _seekPrewarmTimer?.cancel();
     _seekPrewarmTimer = null;
-    _latestMainReaderId = 0;
-    // 立即停掉旧播放位置的拉流，腾出全部带宽与 Keep-Alive 连接给即将到来的精确 Range 请求
-    _stopHelperPumps();
-    _stopPrimaryPump();
 
     final sz = _fileSize;
     if (estimatedTargetByte != null &&
@@ -812,9 +808,32 @@ class _ProxySession {
       final targetChunk = (estimatedTargetByte ~/ StreamProxy.chunkSizeBytes)
           .clamp(0, max(0, _totalChunks - 1))
           .toInt();
-      final exactOff = estimatedTargetByte - targetChunk * StreamProxy.chunkSizeBytes;
-      // 延迟 110ms 才按估算字节预热：99% 场景播放器会在 5–40ms 内发出精确 MKV Cue / MP4 moov Range，
-      // 从而彻底避免发一次错误估算请求后立刻中止、浪费 1 次回源寻址与 TCP 连接！
+      // 若拖拽目标落在当前播放游标 ±64MB（16 块）近距范围或已在缓存窗口内（如 ±10s 或浅冰青缓冲段，
+      // 含 VBR 码率线性估算误差），绝不提前杀掉正在 25MB/s 满速运行的主长流！等精确 Range 到达后 0ms 直命中缓存！
+      final minCached = max(0, _activeCursorChunk - _keepBehindChunks);
+      final maxCached = min(_totalChunks - 1, _activeCursorChunk + _prefetchAheadChunks);
+      final targetSlot = _chunks[targetChunk];
+      final targetAlreadyDone = targetSlot != null &&
+          !targetSlot.isCancelled &&
+          targetSlot.error == null &&
+          targetSlot.isDone;
+      final isNearCursor = (targetChunk - _activeCursorChunk).abs() <= 16;
+      if (isNearCursor ||
+          (targetChunk >= minCached &&
+              targetChunk <= maxCached &&
+              targetAlreadyDone)) {
+        _primaryPump?.wakeUp();
+        return;
+      }
+
+      // 远距离未缓存跳转：停掉旧长流释放全部带宽给即将到达的精确 Range
+      _latestMainReaderId = 0;
+      _stopHelperPumps();
+      _stopPrimaryPump();
+
+      final exactOff =
+          estimatedTargetByte - targetChunk * StreamProxy.chunkSizeBytes;
+      // 延迟 110ms 才按估算字节预热：99% 场景播放器会在 5–40ms 内发出精确 MKV Cue / MP4 moov Range
       _seekPrewarmTimer = Timer(const Duration(milliseconds: 110), () {
         _seekPrewarmTimer = null;
         if (disposed || _latestMainReaderId != 0) return;
@@ -824,6 +843,10 @@ class _ProxySession {
           forceRestart: true,
         );
       });
+    } else {
+      _latestMainReaderId = 0;
+      _stopHelperPumps();
+      _stopPrimaryPump();
     }
   }
 
@@ -869,7 +892,7 @@ class _ProxySession {
       req.headers.set(k, v);
     });
     req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.7');
+    req.headers.set(HttpHeaders.userAgentHeader, 'DongwenPlayer/2.2.8');
     if (range != null) {
       req.headers.set(HttpHeaders.rangeHeader, range);
     }

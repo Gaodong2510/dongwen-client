@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:fvp/mdk.dart' as mdk;
 import 'package:media_kit/media_kit.dart';
@@ -270,6 +272,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   String _decoderName = 'AMediaCodec';
   double _subExpireSec = -1;
   bool _hasActiveSubCue = false;
+  int _seekSerial = 0;
 
   @override
   bool get engineDrawsSubtitles => _drawsSubtitles;
@@ -301,25 +304,26 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('avformat.strict', 'experimental');
     p.setProperty('avformat.safe', '0');
     p.setProperty('avformat.fflags', '+fastseek');
-    p.setProperty('avformat.probesize', '1048576');
-    p.setProperty('avformat.analyzeduration', '800000');
-    p.setProperty('avformat.fpsprobesize', '0');
+    // 4MB 探测窗与 StreamProxy 首块完美对齐（0ms 命中），彻底杜绝多音轨/30+ 字幕 4K MKV 探测失败
+    p.setProperty('avformat.probesize', '4194304');
+    p.setProperty('avformat.analyzeduration', '2000000');
     p.setProperty('avformat.extension_picky', '0');
     p.setProperty('avformat.allowed_segment_extensions', 'ALL');
     p.setProperty('avio.reconnect', '1');
     p.setProperty('avio.reconnect_streamed', '1');
     p.setProperty('avio.reconnect_delay_max', '3');
     p.setProperty('avio.multiple_requests', '1');
-    p.setProperty('avio.buffer_size', '4194304');
-    p.setProperty('demux.buffer.ranges', '16');
+    // 后台 StreamProxy 已提供 256–512MB 磁盘+内存超深缓冲，MDK 自身保持轻量 2 段 + 15s 内存包缓冲，
+    // 彻底避免 16 段/90s 在安卓 4K REMUX 下 OOM 或拖拽合并包缓存锁死！
+    p.setProperty('demux.buffer.ranges', '2');
+    p.setProperty('subtitle.seek_on_switch', '0');
     p.setProperty(
       'avio.protocol_whitelist',
       'file,ftp,rtmp,http,https,tls,rtp,tcp,udp,crypto,httpproxy,data,concatf,concat,subfile',
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    // 450ms 极速起播阈值 + 90s 大容量预读，配合后台 8 路 4MB 满速代理跑满带宽
-    p.setBufferRange(min: 450, max: 90000);
+    p.setBufferRange(min: 500, max: 15000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -566,22 +570,22 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     //    且若 fvp 内部 _videoSize 被毒化导致 updateTexture 返回 -1，立刻通过 CreateRT 兜底建纹理，
     //    100% 免疫「有声有字幕但黑屏」。
     bool needsFallbackSeek = false;
-    var prepRes = await p.prepare(
-      position: startMs,
-      flags: const mdk.SeekFlag(
-        mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
-      ),
-    );
+    var prepRes = await p
+        .prepare(
+          position: startMs,
+          flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+        )
+        .timeout(const Duration(seconds: 12), onTimeout: () => -1);
     if (_disposed) return;
 
     if (prepRes < 0 && startMs > 0) {
       needsFallbackSeek = true;
-      prepRes = await p.prepare(
-        position: 0,
-        flags: const mdk.SeekFlag(
-          mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
-        ),
-      );
+      prepRes = await p
+          .prepare(
+            position: 0,
+            flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+          )
+          .timeout(const Duration(seconds: 12), onTimeout: () => -1);
       if (_disposed) return;
     }
 
@@ -593,10 +597,9 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
 
     _hasLoadedVideo = true;
-    _emitMediaInfo(p);
-
-    // 暂停态下提前选定首选内封字幕（零额外 seek，首帧即出正确简体中文字幕）
+    // 先在发射轨道列表前选好首选内封字幕（设置 activeSubtitleTracks 仅触发一次），避免 player_screen 重复切换触发二次 seek
     _preselectEmbeddedSubtitle(p);
+    _emitMediaInfo(p);
 
     final (texW, texH) = _resolveSafeTextureSize();
     int texId = -1;
@@ -642,11 +645,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         await p
             .seek(
               position: startMs,
-              flags: const mdk.SeekFlag(
-                mdk.SeekFlag.fromStart |
-                    mdk.SeekFlag.keyFrame |
-                    mdk.SeekFlag.fast,
-              ),
+              flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
             )
             .timeout(const Duration(seconds: 8), onTimeout: () => -1);
       } catch (_) {}
@@ -751,16 +750,50 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> seek(Duration position) async {
     final p = _player;
     if (p == null || _disposed) return;
+    final serial = ++_seekSerial;
+    final targetMs = position.inMilliseconds.clamp(0, 1 << 30);
     _hasActiveSubCue = false;
     _subtitleLinesCtrl.add(const []);
-    await p
+
+    // 若 libmdk 上一次寻址仍在执行中，先短暂等待其脱离 seeking 状态，防止 libmdk 直接丢弃本次寻址！
+    final preDeadline = DateTime.now().add(const Duration(milliseconds: 1200));
+    while (!_disposed &&
+        serial == _seekSerial &&
+        p.mediaStatus.test(mdk.MediaStatus.seeking) &&
+        DateTime.now().isBefore(preDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (_disposed || serial != _seekSerial) return;
+
+    // 使用 SeekFlag.defaultFlags (fromStart | keyFrame | inCache)，让 ±10s 及短拖直接命中 MDK 内存包缓存！
+    final ret = await p
         .seek(
-          position: position.inMilliseconds.clamp(0, 1 << 30),
-          flags: const mdk.SeekFlag(
-            mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame | mdk.SeekFlag.fast,
-          ),
+          position: targetMs,
+          flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
         )
         .timeout(const Duration(seconds: 6), onTimeout: () => -1);
+    if (_disposed || serial != _seekSerial) return;
+
+    // 校验 fvp 单 Completer 竞态：若返回的回调位置属于旧寻址（偏差 > 15s），等当前 seeking 结束后自动补发精准寻址
+    if (ret >= 0 && (ret - targetMs).abs() > 15000) {
+      final settleDeadline =
+          DateTime.now().add(const Duration(milliseconds: 2000));
+      while (!_disposed &&
+          serial == _seekSerial &&
+          p.mediaStatus.test(mdk.MediaStatus.seeking) &&
+          DateTime.now().isBefore(settleDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+      if (_disposed || serial != _seekSerial) return;
+      if ((p.position - targetMs).abs() > 15000) {
+        await p
+            .seek(
+              position: targetMs,
+              flags: const mdk.SeekFlag(mdk.SeekFlag.defaultFlags),
+            )
+            .timeout(const Duration(seconds: 6), onTimeout: () => -1);
+      }
+    }
   }
 
   @override
@@ -808,7 +841,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     final idx = int.tryParse(track.id);
     if (idx != null) {
       _syncSubtitleDrawMode(track.isBitmap);
-      p.activeSubtitleTracks = [idx];
+      if (p.activeSubtitleTracks.length != 1 ||
+          p.activeSubtitleTracks.first != idx) {
+        p.activeSubtitleTracks = [idx];
+      }
       _activeSubCtrl.add(track.id);
     }
   }
@@ -1333,10 +1369,16 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     if (kIsWeb || !Platform.isAndroid) {
       return const ColoredBox(color: Colors.black);
     }
-    return AndroidView(
-      viewType: 'dongwen/exo_surface',
-      creationParamsCodec: const StandardMessageCodec(),
-      onPlatformViewCreated: _onPlatformViewCreated,
+    // 必须用 IgnorePointer + PlatformViewHitTestBehavior.transparent 禁止 AndroidView 截获单击手势，
+    // 否则外层 GestureDetector.onTap 无法触发（只有双击才能穿透弹 HUD）！
+    return IgnorePointer(
+      child: AndroidView(
+        viewType: 'dongwen/exo_surface',
+        creationParamsCodec: const StandardMessageCodec(),
+        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+        gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
+        onPlatformViewCreated: _onPlatformViewCreated,
+      ),
     );
   }
 

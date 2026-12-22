@@ -61,6 +61,8 @@ class DongwenExoPlayerView(
 
     private val rootContainer: FrameLayout = FrameLayout(context).apply {
         setBackgroundColor(Color.BLACK)
+        isClickable = false
+        isFocusable = false
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -69,6 +71,8 @@ class DongwenExoPlayerView(
 
     private val aspectFrame: AspectRatioFrameLayout = AspectRatioFrameLayout(context).apply {
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        isClickable = false
+        isFocusable = false
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -77,6 +81,8 @@ class DongwenExoPlayerView(
     }
 
     private val surfaceView: SurfaceView = SurfaceView(context).apply {
+        isClickable = false
+        isFocusable = false
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -93,7 +99,7 @@ class DongwenExoPlayerView(
         .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setUserAgent("Dongwen Player/2.2.7 Media3")
+        .setUserAgent("Dongwen Player/2.2.8 Media3")
 
     private var lastUrl: String? = null
     private var lastHeaders: Map<String, String> = emptyMap()
