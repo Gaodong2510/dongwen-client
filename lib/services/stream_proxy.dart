@@ -1990,32 +1990,30 @@ class _ProxySession {
         // MP4 寻址交错防杀流保护：若当前块已有活跃/已完成的连续流槽位且已吐出字节，
         // 但本次请求落在该槽位 dataStart 之前的少量前缀（常见于音轨/字幕样本略早于视频关键帧），
         // 用轻量有界上游 Range 补齐该前缀后直接复用既有主长流，绝不杀掉主长流重建！
-        if (!isTailProbe) {
-          final liveSlot = _chunks[chunkIdx];
-          if (liveSlot != null &&
-              !liveSlot.isCancelled &&
-              liveSlot.error == null &&
-              liveSlot.dataStart > localOff &&
-              liveSlot.writtenEnd > liveSlot.dataStart &&
-              (liveSlot.isDone || _isSlotActivelyCovered(chunkIdx))) {
-            final prefixEnd = min(end, liveSlot.start + liveSlot.dataStart - 1);
-            final prefixWritten = await _streamDirectRangeToResponse(
-              resp,
-              start: cursor,
-              end: prefixEnd,
-              isCancelled: () => disposed || clientClosed,
-            );
-            if (prefixWritten < 0) {
-              clientClosed = true;
-              break;
-            }
-            if (prefixWritten > 0) {
-              cursor += prefixWritten;
-              bytesServed += prefixWritten;
-              firstFlushed = true;
-              sinceFlush = 0;
-              continue;
-            }
+        final liveSlot = _chunks[chunkIdx];
+        if (liveSlot != null &&
+            !liveSlot.isCancelled &&
+            liveSlot.error == null &&
+            liveSlot.dataStart > localOff &&
+            liveSlot.writtenEnd > liveSlot.dataStart &&
+            (liveSlot.isDone || _isSlotActivelyCovered(chunkIdx))) {
+          final prefixEnd = min(end, liveSlot.start + liveSlot.dataStart - 1);
+          final prefixWritten = await _streamDirectRangeToResponse(
+            resp,
+            start: cursor,
+            end: prefixEnd,
+            isCancelled: () => disposed || clientClosed,
+          );
+          if (prefixWritten < 0) {
+            clientClosed = true;
+            break;
+          }
+          if (prefixWritten > 0) {
+            cursor += prefixWritten;
+            bytesServed += prefixWritten;
+            firstFlushed = true;
+            sinceFlush = 0;
+            continue;
           }
         }
 

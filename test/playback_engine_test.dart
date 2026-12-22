@@ -1381,8 +1381,8 @@ void main() {
 
         final rangesBeforeSeek = upstreamRanges.length;
 
-        // 2. User drags to ~96 MB (simulating 43:22): prepareForSeek sets seek barrier
-        const seekChunkBase = 96 * 1024 * 1024; // chunk 24
+        // 2. User drags to ~64 MB (mid-file, outside 48 MB tail index window): prepareForSeek sets seek barrier
+        const seekChunkBase = 64 * 1024 * 1024; // chunk 16
         const videoKeyframeOff = seekChunkBase + 2 * 1024 * 1024 + 512 * 1024; // +2.5 MB inside chunk 24
         StreamProxy.instance.prepareForSeek(
           handle.id,
