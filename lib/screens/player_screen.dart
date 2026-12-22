@@ -95,6 +95,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   bool _controlsVisible = true;
   Timer? _hideTimer;
+  bool _screenLocked = false;
+  bool _unlockBtnVisible = false;
+  Timer? _unlockHideTimer;
+  final FocusNode _unlockFocusNode = FocusNode();
   Timer? _progressTimer;
   Timer? _statsTimer;
   bool _draggingSlider = false;
@@ -242,6 +246,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       s.cancel();
     }
     _engineSubs.clear();
+    _unlockHideTimer?.cancel();
+    _unlockFocusNode.dispose();
     _focusNode.dispose();
     _danmakuSearchCtrl.dispose();
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
@@ -284,8 +290,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   /// 彻底消除退出时下层详情页横屏拉伸/重影鬼影撕裂！
   Future<void> _exitPlayer() async {
     if (_exiting) return;
+    _unlockHideTimer?.cancel();
     setState(() {
       _exiting = true;
+      _screenLocked = false;
+      _unlockBtnVisible = false;
       _controlsVisible = false;
       _drawer = _DrawerKind.none;
     });
@@ -1354,11 +1363,69 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   void _revealControls() {
-    if (_inPip) return;
+    if (_inPip || _screenLocked) return;
     if (!_controlsVisible) {
       setState(() => _controlsVisible = true);
     }
     _scheduleAutoHide();
+  }
+
+  void _lockScreen() {
+    _hideTimer?.cancel();
+    if (_longPressBoost) {
+      _engine?.setRate(_rate);
+    }
+    setState(() {
+      _screenLocked = true;
+      _controlsVisible = false;
+      _drawer = _DrawerKind.none;
+      _draggingSlider = false;
+      _longPressBoost = false;
+      _unlockBtnVisible = true;
+    });
+    _scheduleUnlockBtnHide();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _screenLocked) {
+        _unlockFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _unlockScreen() {
+    _unlockHideTimer?.cancel();
+    setState(() {
+      _screenLocked = false;
+      _unlockBtnVisible = false;
+      _controlsVisible = true;
+    });
+    _scheduleAutoHide();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_screenLocked) {
+        _focusNode.requestFocus();
+      }
+    });
+  }
+
+  void _revealUnlockButton() {
+    if (_inPip || !_screenLocked) return;
+    if (!_unlockBtnVisible) {
+      setState(() => _unlockBtnVisible = true);
+    }
+    _scheduleUnlockBtnHide();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _screenLocked && _unlockBtnVisible) {
+        _unlockFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _scheduleUnlockBtnHide() {
+    _unlockHideTimer?.cancel();
+    _unlockHideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _screenLocked) {
+        setState(() => _unlockBtnVisible = false);
+      }
+    });
   }
 
   /// 零回弹乐观跳转 + 单飞最新覆盖队列 + 代理主动切流预热：
@@ -1429,9 +1496,21 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (_screenLocked) {
+      if ((key == LogicalKeyboardKey.select ||
+              key == LogicalKeyboardKey.enter ||
+              key == LogicalKeyboardKey.numpadEnter) &&
+          _unlockBtnVisible &&
+          _unlockFocusNode.hasFocus) {
+        _unlockScreen();
+        return KeyEventResult.handled;
+      }
+      _revealUnlockButton();
+      return KeyEventResult.handled;
+    }
     // 在弹幕搜索框输入时不拦截快捷键
     if (_drawer == _DrawerKind.danmaku) return KeyEventResult.ignored;
-    final key = event.logicalKey;
     if (key == LogicalKeyboardKey.space) {
       _engine?.playOrPause();
       _revealControls();
@@ -1493,6 +1572,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_screenLocked) {
+          _revealUnlockButton();
+          return;
+        }
         if (_drawer != _DrawerKind.none) {
           setState(() => _drawer = _DrawerKind.none);
           return;
@@ -1507,12 +1590,27 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         backgroundColor:
             (!_inPip && seeThrough) ? Colors.transparent : Colors.black,
         body: MouseRegion(
-          onHover: (_) => _revealControls(),
+          onHover: (_) {
+            if (_screenLocked) {
+              _revealUnlockButton();
+            } else {
+              _revealControls();
+            }
+          },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _inPip
                 ? null
                 : () {
+                    if (_screenLocked) {
+                      if (_unlockBtnVisible) {
+                        _unlockHideTimer?.cancel();
+                        setState(() => _unlockBtnVisible = false);
+                      } else {
+                        _revealUnlockButton();
+                      }
+                      return;
+                    }
                     if (_drawer != _DrawerKind.none) {
                       setState(() => _drawer = _DrawerKind.none);
                       _scheduleAutoHide();
@@ -1521,24 +1619,27 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     setState(() => _controlsVisible = !_controlsVisible);
                     if (_controlsVisible) _scheduleAutoHide();
                   },
-            onDoubleTap: _inPip
+            onDoubleTap: (_inPip || _screenLocked)
                 ? null
                 : () {
                     _engine?.playOrPause();
                     _revealControls();
                   },
-            onLongPressStart: _inPip
+            onLongPressStart: (_inPip || _screenLocked)
                 ? null
                 : (_) {
                     _engine?.setRate(2.0);
                     setState(() => _longPressBoost = true);
                   },
-            onLongPressEnd: _inPip
+            onLongPressEnd: (_inPip || _screenLocked)
                 ? null
                 : (_) {
                     _engine?.setRate(_rate);
                     setState(() => _longPressBoost = false);
                   },
+            onPanStart: _screenLocked ? (_) {} : null,
+            onPanUpdate: _screenLocked ? (_) {} : null,
+            onPanEnd: _screenLocked ? (_) {} : null,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -1685,19 +1786,24 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 // 9. 致命错误覆盖层（支持一键热切其他播放内核重试）
                 if (!_inPip && _error != null) _buildErrorOverlay(),
 
-                // 10. 极简自动隐藏影院 HUD
+                // 10. 极简自动隐藏影院 HUD（锁屏时彻底屏蔽点击与显示）
                 if (!_inPip)
                   IgnorePointer(
-                    ignoring: !_controlsVisible,
+                    ignoring: !_controlsVisible || _screenLocked,
                     child: AnimatedOpacity(
-                      opacity: _controlsVisible ? 1.0 : 0.0,
+                      opacity: (_controlsVisible && !_screenLocked) ? 1.0 : 0.0,
                       duration: const Duration(milliseconds: 200),
                       child: _buildHudOverlay(isDongwen),
                     ),
                   ),
 
                 // 11. 右侧毛玻璃抽屉
-                if (!_inPip && _drawer != _DrawerKind.none) _buildSideDrawer(),
+                if (!_inPip && !_screenLocked && _drawer != _DrawerKind.none)
+                  _buildSideDrawer(),
+
+                // 12. 锁屏状态仅保留紧凑解锁按钮（自动淡出，轻触或按键重新唤出）
+                if (!_inPip && _screenLocked)
+                  _buildUnlockOverlay(),
               ],
             ),
           ),
@@ -1830,6 +1936,48 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
   }
 
+  Widget _buildUnlockOverlay() {
+    return Positioned.fill(
+      child: SafeArea(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 16),
+            child: IgnorePointer(
+              ignoring: !_unlockBtnVisible,
+              child: AnimatedOpacity(
+                opacity: _unlockBtnVisible ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 200),
+                child: GlassSurface(
+                  borderRadius: BorderRadius.circular(999),
+                  padding: EdgeInsets.zero,
+                  tint: Colors.black.withValues(alpha: 0.56),
+                  borderColor: Colors.white.withValues(alpha: 0.24),
+                  child: SizedBox(
+                    width: 42,
+                    height: 42,
+                    child: IconButton(
+                      key: const ValueKey('player_unlock_btn'),
+                      focusNode: _unlockFocusNode,
+                      tooltip: '解锁屏幕',
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(
+                        Icons.lock_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      onPressed: _unlockScreen,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildHudOverlay(bool isDongwen) {
     final totalMs =
         _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1.0;
@@ -1932,6 +2080,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('player_lock_btn'),
+                    tooltip: '锁定屏幕',
+                    icon: const Icon(
+                      Icons.lock_open_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    onPressed: _lockScreen,
                   ),
                   if (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
                     IconButton(
