@@ -17,6 +17,15 @@ class MainActivity : FlutterActivity() {
     private var pipAspectWidth: Int = 16
     private var pipAspectHeight: Int = 9
 
+    /**
+     * 刷新率策略：
+     * - 浏览 / 列表等非播放界面：同分辨率下的最高刷新率（原有行为）
+     * - 播放页（含画中画）：由 Dart 侧按视频帧率选出的播放模式；未选出前回落到 60Hz
+     * 用计数而不是布尔值，避免切集 / 重建播放页时旧页面的 dispose 把新页面的播放模式覆盖掉。
+     */
+    private var playbackRefreshHolders: Int = 0
+    private var playbackModeId: Int = 0
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -63,16 +72,48 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        // 播放页刷新率通道
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dongwen/display"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "enterPlayback" -> {
+                    playbackRefreshHolders++
+                    playbackModeId = 0
+                    applyRefreshRatePolicy()
+                    result.success(displayModesInfo())
+                }
+                "setPlaybackMode" -> {
+                    val modeId = call.argument<Int>("modeId") ?: 0
+                    if (playbackRefreshHolders > 0) {
+                        playbackModeId = modeId
+                        applyRefreshRatePolicy()
+                    }
+                    result.success(true)
+                }
+                "getDisplayModes" -> result.success(displayModesInfo())
+                "exitPlayback" -> {
+                    if (playbackRefreshHolders > 0) playbackRefreshHolders--
+                    if (playbackRefreshHolders == 0) playbackModeId = 0
+                    applyRefreshRatePolicy()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableHighRefreshRate()
+        applyRefreshRatePolicy()
     }
 
     override fun onResume() {
         super.onResume()
-        enableHighRefreshRate()
+        // 仍在播放页（含从画中画返回）时保持播放刷新率，不被最高刷新率覆盖
+        applyRefreshRatePolicy()
     }
 
     override fun onUserLeaveHint() {
@@ -135,14 +176,77 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun activeDisplayOrNull(): Display? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display ?: windowManager.defaultDisplay
+        } else {
+            windowManager.defaultDisplay
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 当前分辨率下的可用显示模式，供 Dart 侧按视频帧率挑选 */
+    @Suppress("DEPRECATION")
+    private fun displayModesInfo(): Map<String, Any> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyMap()
+        return try {
+            val d = activeDisplayOrNull() ?: return emptyMap()
+            val current = d.mode
+            val modes = d.supportedModes
+                .filter {
+                    it.physicalWidth == current.physicalWidth &&
+                        it.physicalHeight == current.physicalHeight
+                }
+                .map {
+                    mapOf(
+                        "modeId" to it.modeId,
+                        "refreshRate" to it.refreshRate.toDouble()
+                    )
+                }
+            mapOf("currentModeId" to current.modeId, "modes" to modes)
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    private fun applyRefreshRatePolicy() {
+        if (playbackRefreshHolders > 0) {
+            applyPlaybackRefreshRate()
+        } else {
+            enableHighRefreshRate()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyPlaybackRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val d = activeDisplayOrNull() ?: return
+            val current = d.mode
+            val sameRes = d.supportedModes.filter {
+                it.physicalWidth == current.physicalWidth &&
+                    it.physicalHeight == current.physicalHeight
+            }
+            val target = sameRes.firstOrNull { playbackModeId != 0 && it.modeId == playbackModeId }
+                // 尚未拿到视频帧率 / 模式失效：回落到最接近 60Hz 且不低于 60Hz 的模式
+                ?: sameRes.filter { it.refreshRate >= 59.5f }.minByOrNull { it.refreshRate }
+                ?: sameRes.maxByOrNull { it.refreshRate }
+            if (target != null && target.modeId != window.attributes.preferredDisplayModeId) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = target.modeId
+                window.attributes = lp
+            }
+        } catch (_: Throwable) {
+            // Fallback gracefully on devices that restrict display mode switching.
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun enableHighRefreshRate() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         try {
-            val activeDisplay: Display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display ?: windowManager.defaultDisplay
-            } else {
-                windowManager.defaultDisplay
-            }
+            val activeDisplay: Display = activeDisplayOrNull() ?: return
             val current = activeDisplay.mode
             val bestMode = activeDisplay.supportedModes
                 .filter {
@@ -151,7 +255,10 @@ class MainActivity : FlutterActivity() {
                 }
                 .maxByOrNull { it.refreshRate }
 
-            if (bestMode != null && bestMode.modeId != current.modeId) {
+            if (bestMode != null &&
+                (bestMode.modeId != current.modeId ||
+                    bestMode.modeId != window.attributes.preferredDisplayModeId)
+            ) {
                 val lp = window.attributes
                 lp.preferredDisplayModeId = bestMode.modeId
                 window.attributes = lp

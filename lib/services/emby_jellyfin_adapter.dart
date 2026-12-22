@@ -720,6 +720,9 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         colorTransfer: (st['ColorTransfer'] ?? '').toString(),
         colorPrimaries: (st['ColorPrimaries'] ?? '').toString(),
         dvProfile: (st['DvProfile'] as num?)?.toInt(),
+        frameRate: stType == 'video'
+            ? _parseFrameRate(st['RealFrameRate'] ?? st['AverageFrameRate'])
+            : null,
       );
       if (stType == 'video') {
         videoTracks.add(track);
@@ -762,4 +765,23 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         .join('&');
     return '${_url('/Items/$itemId/Images/$imageType')}?$q';
   }
+}
+
+/// 解析服务端给出的帧率：数字、"23.976"、Plex 的 "24p" / "NTSC" / "PAL" 等；无法识别返回 null
+double? _parseFrameRate(dynamic raw) {
+  if (raw == null) return null;
+  double? v;
+  if (raw is num) {
+    v = raw.toDouble();
+  } else {
+    final s = raw.toString().trim().toLowerCase();
+    if (s.isEmpty) return null;
+    if (s == 'ntsc') return 29.97;
+    if (s == 'pal' || s == 'secam') return 25.0;
+    final m = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(s);
+    if (m == null) return null;
+    v = double.tryParse(m.group(1)!);
+  }
+  if (v == null || !v.isFinite || v < 10 || v > 240) return null;
+  return v;
 }

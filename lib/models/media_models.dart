@@ -58,6 +58,7 @@ class MediaTrack {
     this.colorTransfer = '',
     this.colorPrimaries = '',
     this.dvProfile,
+    this.frameRate,
   });
 
   final int index;
@@ -78,6 +79,9 @@ class MediaTrack {
   final String colorTransfer;
   final String colorPrimaries;
   final int? dvProfile;
+
+  /// 视频帧率（服务端元数据，如 23.976 / 24 / 25 / 30 / 50 / 60），未知时为 null
+  final double? frameRate;
 
   String get displayLabel {
     final parts = <String>[];

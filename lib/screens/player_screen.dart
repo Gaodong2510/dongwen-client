@@ -14,6 +14,7 @@ import '../player/player_engine.dart';
 import '../providers/app_state.dart';
 import '../services/danmaku_service.dart';
 import '../services/pip_service.dart';
+import '../services/playback_refresh_rate.dart';
 import '../services/stream_proxy.dart';
 import '../services/subtitle_helper.dart';
 import '../theme/dongwen_theme.dart';
@@ -184,6 +185,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
     _applyOrientation(landscape: true);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    // 播放页降刷新率：三引擎共用，先回落 60Hz，拿到视频帧率后再匹配
+    unawaited(PlaybackRefreshRate.enterPlayback());
     _startProgressReporter();
     _startStatsTimer();
     _scheduleAutoHide();
@@ -218,6 +221,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void dispose() {
     _openGeneration++;
     WidgetsBinding.instance.removeObserver(this);
+    // 退出播放页恢复界面最高刷新率
+    unawaited(PlaybackRefreshRate.exitPlayback());
     PipService.instance.isInPip.removeListener(_onPipChanged);
     unawaited(PipService.instance.setAutoEnter(enabled: false));
 
@@ -320,6 +325,20 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (mounted) {
       Navigator.of(context).pop();
     }
+  }
+
+  /// 按当前片源的视频帧率匹配播放刷新率；拿不到帧率时由策略回落到 60Hz
+  void _syncPlaybackRefreshRate() {
+    double? fps = _activeSource?.videoTracks
+        .map((t) => t.frameRate)
+        .whereType<double>()
+        .firstOrNull;
+    fps ??= _currentItem.mediaSources
+        .expand((s) => s.videoTracks)
+        .map((t) => t.frameRate)
+        .whereType<double>()
+        .firstOrNull;
+    unawaited(PlaybackRefreshRate.updateVideoFps(fps));
   }
 
   void _onPipChanged() {
@@ -698,6 +717,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _activeSource = prepared.source;
       _loading = false;
     });
+    _syncPlaybackRefreshRate();
 
     await eng.open(
       url: prepared.playUrl,
@@ -737,6 +757,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             _activeSource = matched;
           }
         });
+        _syncPlaybackRefreshRate();
         unawaited(_tryAutoSelectSubtitle(gen));
         await adapter.reportPlaybackStart(
           itemId: _currentItem.id,
