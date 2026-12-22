@@ -221,6 +221,114 @@ class SubtitleHelper {
   }
 }
 
+class TimedSubtitleCue {
+  const TimedSubtitleCue({
+    required this.startSec,
+    required this.endSec,
+    required this.lines,
+  });
+
+  final double startSec;
+  final double endSec;
+  final List<String> lines;
+}
+
+/// 影院级精确时间轴字幕调度器（彻底修复 libmdk `onSubtitleText` 在解复用预读阶段提前 3–16s 推送导致的字幕抢跑不同步）：
+/// - `libmdk` 会在后台缓冲解复用时提前数秒至数十秒通过 `onSubtitleText(start, end, lines)` 回调吐出字幕；
+/// - 本调度器按真实时间戳 `(startSec, endSec)` 缓存排队，按当前播放时钟 `posSec - delaySec` 精确到 50ms 级按时呈现与清除，
+///   同时天然支持双人重叠字幕与手动正负偏移微调（如 ±0.5s）。
+class TimedSubtitleScheduler {
+  static const int _maxQueuedCues = 512;
+  final List<TimedSubtitleCue> _cues = [];
+
+  bool get isNotEmpty => _cues.isNotEmpty;
+  int get length => _cues.length;
+
+  void clear() => _cues.clear();
+
+  void addCue({
+    required double startSec,
+    required double endSec,
+    required List<String> rawLines,
+    required double currentPosSec,
+  }) {
+    final cleaned = SubtitleHelper.cleanCueLines(rawLines);
+    if (cleaned.isEmpty) return;
+
+    final double safeStart =
+        (startSec.isFinite && startSec >= 0) ? startSec : (currentPosSec >= 0 ? currentPosSec : 0.0);
+    final double safeEnd =
+        (endSec.isFinite && endSec > safeStart) ? endSec : (safeStart + 4.0);
+
+    // 清理已经过期的陈旧字幕（保留最近 15s 以支持向后微调偏移）
+    if (currentPosSec > 0) {
+      _cues.removeWhere((c) => c.endSec < currentPosSec - 15.0);
+    }
+
+    // 去重（防止短拖或重放同一包导致重复叠行）
+    for (final existing in _cues) {
+      if ((existing.startSec - safeStart).abs() < 0.02 &&
+          (existing.endSec - safeEnd).abs() < 0.02 &&
+          _sameLines(existing.lines, cleaned)) {
+        return;
+      }
+    }
+
+    final cue = TimedSubtitleCue(
+      startSec: safeStart,
+      endSec: safeEnd,
+      lines: List<String>.unmodifiable(cleaned),
+    );
+
+    // 保持按 startSec 有序插入
+    int insertAt = _cues.length;
+    while (insertAt > 0 && _cues[insertAt - 1].startSec > safeStart) {
+      insertAt--;
+    }
+    _cues.insert(insertAt, cue);
+
+    if (_cues.length > _maxQueuedCues) {
+      _cues.removeRange(0, _cues.length - _maxQueuedCues);
+    }
+  }
+
+  /// 查询播放时钟在 [posSec]（叠加用户手动偏移 [delaySec]，正数表示延后显示）时应显示的字幕行
+  List<String> activeLinesAt(double posSec, {double delaySec = 0.0}) {
+    if (_cues.isEmpty || !posSec.isFinite || posSec < 0) {
+      return const [];
+    }
+    final t = posSec - delaySec;
+    final out = <String>[];
+    for (final c in _cues) {
+      if (c.startSec > t + 0.04) break; // 有序列表，后续全部在未来
+      if (t <= c.endSec) {
+        for (final line in c.lines) {
+          if (!out.contains(line)) out.add(line);
+        }
+      }
+    }
+    return out;
+  }
+
+  void pruneAroundSeek(double targetSec) {
+    if (!targetSec.isFinite || targetSec < 0) {
+      _cues.clear();
+      return;
+    }
+    _cues.removeWhere(
+      (c) => c.endSec < targetSec - 15.0 || c.startSec > targetSec + 120.0,
+    );
+  }
+
+  static bool _sameLines(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+}
+
 /// 负责触发并下载冬温服务端 DeepSeek AI 双语翻译字幕，落盘到本地缓存文件供 MDK / EXO / MPV 统一加载。
 /// （服务端首次翻译需要 10–45 秒，必须使用长超时下载，避免播放器直接请求 URL 在 15 秒超时失败。）
 class AiSubtitleService {

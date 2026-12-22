@@ -168,6 +168,7 @@ abstract class DongwenPlayerEngine {
 
   Future<void> setToneMapping(String mode) async {}
   Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {}
+  Future<void> setSubtitleDelay(double delaySec) async {}
 
   Future<void> onAppBackground({required bool inPip});
   Future<void> onAppResume({
@@ -259,6 +260,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   PlayerSettings _settings = const PlayerSettings();
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _pollTimer;
+  Timer? _subSyncTimer;
   bool _disposed = false;
   bool _playing = false;
   bool _hasLoadedVideo = false;
@@ -270,8 +272,9 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
   String _decoderName = 'AMediaCodec';
-  double _subExpireSec = -1;
-  bool _hasActiveSubCue = false;
+  final TimedSubtitleScheduler _subScheduler = TimedSubtitleScheduler();
+  List<String> _lastEmittedSubLines = const [];
+  double _subtitleDelaySec = 0.0;
   int _seekSerial = 0;
 
   @override
@@ -331,12 +334,14 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
     p.onSubtitleText((double start, double end, List<String> lines) {
       if (_disposed || _drawsSubtitles) return;
-      final cleaned = SubtitleHelper.cleanCueLines(lines);
-      _subExpireSec = end > start ? end : -1;
-      _hasActiveSubCue = cleaned.isNotEmpty;
-      if (!_subtitleLinesCtrl.isClosed) {
-        _subtitleLinesCtrl.add(cleaned);
-      }
+      final curPosSec = p.position >= 0 ? (p.position / 1000.0) : 0.0;
+      _subScheduler.addCue(
+        startSec: start,
+        endSec: end,
+        rawLines: lines,
+        currentPosSec: curPosSec,
+      );
+      _syncSubtitles(p);
     });
 
     _subs.add(
@@ -408,17 +413,42 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           }
         } catch (_) {}
         _bufferedCtrl.add(Duration(milliseconds: bufEndMs));
-        // 自动清除已过期的文本字幕
-        if (_hasActiveSubCue &&
-            _subExpireSec > 0 &&
-            (posMs / 1000.0) > _subExpireSec + 0.25) {
-          _hasActiveSubCue = false;
-          _subtitleLinesCtrl.add(const []);
-        }
+        _syncSubtitles(p);
       }
     });
 
+    // 60ms 轻量级字幕时间轴同步节拍（仅在队列非空且有文本字幕时触发，精度 ±30ms，零多余重建）
+    _subSyncTimer = Timer.periodic(const Duration(milliseconds: 60), (_) {
+      if (_disposed || _drawsSubtitles) return;
+      if (!_subScheduler.isNotEmpty && _lastEmittedSubLines.isEmpty) return;
+      _syncSubtitles(p);
+    });
+
     _emitVideoInfo(p);
+  }
+
+  void _syncSubtitles(mdk.Player p) {
+    if (_disposed || _drawsSubtitles || _subtitleLinesCtrl.isClosed) return;
+    final posMs = p.position;
+    if (posMs < 0) return;
+    final active = _subScheduler.activeLinesAt(
+      posMs / 1000.0,
+      delaySec: _subtitleDelaySec,
+    );
+    if (!listEquals(active, _lastEmittedSubLines)) {
+      _lastEmittedSubLines = active;
+      _subtitleLinesCtrl.add(active);
+    }
+  }
+
+  void _clearSubtitles() {
+    _subScheduler.clear();
+    if (_lastEmittedSubLines.isNotEmpty) {
+      _lastEmittedSubLines = const [];
+    }
+    if (!_subtitleLinesCtrl.isClosed) {
+      _subtitleLinesCtrl.add(const []);
+    }
   }
 
   void _onTextureChanged() {
@@ -498,7 +528,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       _drawsSubtitles = bitmap;
       p.setProperty('subtitle', bitmap ? '1' : '0');
       if (bitmap) {
-        _subtitleLinesCtrl.add(const []);
+        _clearSubtitles();
       }
       _surfaceCtrl.add(null);
     }
@@ -547,8 +577,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _lastHeaders = headers;
     _lastSource = source;
     _hasLoadedVideo = false;
-    _hasActiveSubCue = false;
-    _subtitleLinesCtrl.add(const []);
+    _clearSubtitles();
     _bufferingCtrl.add(true);
 
     if (headers.isNotEmpty) {
@@ -752,8 +781,11 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (p == null || _disposed) return;
     final serial = ++_seekSerial;
     final targetMs = position.inMilliseconds.clamp(0, 1 << 30);
-    _hasActiveSubCue = false;
-    _subtitleLinesCtrl.add(const []);
+    _subScheduler.pruneAroundSeek(targetMs / 1000.0);
+    _lastEmittedSubLines = const [];
+    if (!_subtitleLinesCtrl.isClosed) {
+      _subtitleLinesCtrl.add(const []);
+    }
 
     // 若 libmdk 上一次寻址仍在执行中，先短暂等待其脱离 seeking 状态，防止 libmdk 直接丢弃本次寻址！
     final preDeadline = DateTime.now().add(const Duration(milliseconds: 1200));
@@ -830,8 +862,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> selectSubtitle(EngineTrack? track) async {
     final p = _player;
     if (p == null || _disposed) return;
-    _hasActiveSubCue = false;
-    _subtitleLinesCtrl.add(const []);
+    _clearSubtitles();
     if (track == null) {
       p.activeSubtitleTracks = const [-1];
       _syncSubtitleDrawMode(false);
@@ -857,13 +888,21 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   }) async {
     final p = _player;
     if (p == null || _disposed) return;
-    _hasActiveSubCue = false;
-    _subtitleLinesCtrl.add(const []);
+    _clearSubtitles();
     _syncSubtitleDrawMode(false);
     p.setMedia(uriOrPath, mdk.MediaType.subtitle);
     // 清除内封字幕选中，让外挂字幕立即生效
     p.activeSubtitleTracks = const [0];
     _activeSubCtrl.add('ext:$uriOrPath');
+  }
+
+  @override
+  Future<void> setSubtitleDelay(double delaySec) async {
+    _subtitleDelaySec = delaySec.clamp(-10.0, 10.0);
+    final p = _player;
+    if (p != null && !_disposed) {
+      _syncSubtitles(p);
+    }
   }
 
   @override
@@ -966,6 +1005,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     if (_disposed) return;
     _disposed = true;
     _pollTimer?.cancel();
+    _subSyncTimer?.cancel();
+    _subScheduler.clear();
     for (final s in _subs) {
       await s.cancel();
     }
@@ -2016,6 +2057,19 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         (source?.isDolbyVisionProfile5 ?? false);
     _hwdecRuntime = hwdec;
     _emitVideoInfo();
+  }
+
+  @override
+  Future<void> setSubtitleDelay(double delaySec) async {
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty(
+          'sub-delay',
+          delaySec.clamp(-10.0, 10.0).toStringAsFixed(2),
+        );
+      } catch (_) {}
+    }
   }
 
   @override

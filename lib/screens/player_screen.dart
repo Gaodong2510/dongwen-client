@@ -118,6 +118,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   bool _aiSubTranslating = false;
   CancelToken? _aiSubCancel;
   String? _cachedAiSubPath;
+  double _subtitleDelaySec = 0.0;
 
   // 画质 / 遥测
   late String _activeToneMapping;
@@ -757,6 +758,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _autoSubAppliedGen = -1;
       _aiSubTranslating = false;
       _cachedAiSubPath = null;
+      _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
       _pendingSeekTarget = null;
       _seekLockUntil = null;
@@ -863,6 +865,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       await _engine?.setRate(_rate);
       await _engine?.setVolume(_volume);
       await _engine?.setFit(_videoFit);
+      if (_subtitleDelaySec.abs() > 0.01) {
+        await _engine?.setSubtitleDelay(_subtitleDelaySec);
+      }
       _showToast('已切换至 ${target.shortTag} 内核');
     } else {
       setState(() => _loading = false);
@@ -894,6 +899,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _autoSubAppliedGen = -1;
       _aiSubTranslating = false;
       _cachedAiSubPath = null;
+      _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
       _pendingSeekTarget = null;
       _seekLockUntil = null;
@@ -2300,6 +2306,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             _buildAiSubtitleCard(aiTrack),
             const SizedBox(height: 10),
           ],
+          if (_engineKind != EngineKind.exo) ...[
+            _buildSubtitleDelayControl(),
+            const SizedBox(height: 10),
+          ],
           _drawerTile(
             '关闭字幕',
             selected: _activeSubtitleId == 'no',
@@ -2358,6 +2368,104 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       case _DrawerKind.none:
         return const [];
     }
+  }
+
+  void _adjustSubtitleDelay(double nextSec) {
+    final clamped = (nextSec.clamp(-10.0, 10.0) * 10).round() / 10.0;
+    setState(() => _subtitleDelaySec = clamped);
+    unawaited(_engine?.setSubtitleDelay(clamped));
+  }
+
+  Widget _buildSubtitleDelayControl() {
+    final sign = _subtitleDelaySec > 0 ? '+' : '';
+    final label = _subtitleDelaySec.abs() < 0.05
+        ? '同步 0.0s'
+        : '$sign${_subtitleDelaySec.toStringAsFixed(1)}s';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+      ),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '字幕同步微调',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(height: 2),
+                Text(
+                  '负值提前 · 正值延后',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: DongwenColors.textMutedDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _delayStepBtn('-0.5s', () => _adjustSubtitleDelay(_subtitleDelaySec - 0.5)),
+          const SizedBox(width: 6),
+          InkWell(
+            onTap: () => _adjustSubtitleDelay(0.0),
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: _subtitleDelaySec.abs() < 0.05
+                    ? Colors.white.withValues(alpha: 0.07)
+                    : DongwenColors.accent.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: _subtitleDelaySec.abs() < 0.05
+                      ? Colors.white70
+                      : DongwenColors.accent,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          _delayStepBtn('+0.5s', () => _adjustSubtitleDelay(_subtitleDelaySec + 0.5)),
+        ],
+      ),
+    );
+  }
+
+  Widget _delayStepBtn(String text, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildAiSubtitleCard(MediaTrack aiTrack) {

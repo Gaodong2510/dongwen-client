@@ -231,6 +231,58 @@ void main() {
         isEmpty,
       );
     });
+
+    test('TimedSubtitleScheduler syncs early-demuxed MDK cues to exact playback clock & supports delay offset', () {
+      final sched = TimedSubtitleScheduler();
+      // Exact early-buffered cues emitted by libmdk at pos=122.3s on Asteroid City (3.4s..16s ahead!)
+      sched.addCue(
+        startSec: 125.808,
+        endSec: 130.187,
+        rawLines: const ['0,0,Default,,0,0,0,,然而看个男人打字是挺无趣的'],
+        currentPosSec: 122.372,
+      );
+      sched.addCue(
+        startSec: 130.271,
+        endSec: 134.692,
+        rawLines: const ['1,0,Default,,0,0,0,,快转跳过几个月痛苦的创作过程'],
+        currentPosSec: 123.039,
+      );
+      sched.addCue(
+        startSec: 140.573,
+        endSec: 143.033,
+        rawLines: const ['4,0,Default,,0,0,0,,接着剧团来到了舞台上'],
+        currentPosSec: 124.624,
+      );
+      // Overlapping second speaker cue during 127..129s
+      sched.addCue(
+        startSec: 127.0,
+        endSec: 129.0,
+        rawLines: const ['（旁白补充）'],
+        currentPosSec: 122.5,
+      );
+
+      // Must NOT display future cues early at pos=124.7s!
+      expect(sched.activeLinesAt(124.7), isEmpty);
+      // Displays exact cue #1 at 126.0s
+      expect(sched.activeLinesAt(126.0), ['然而看个男人打字是挺无趣的']);
+      // Displays both overlapping cues at 128.0s
+      expect(sched.activeLinesAt(128.0), ['然而看个男人打字是挺无趣的', '（旁白补充）']);
+      // Transitions cleanly to cue #2 at 131.0s
+      expect(sched.activeLinesAt(131.0), ['快转跳过几个月痛苦的创作过程']);
+      // Clears cleanly in gap between cue #2 (134.692) and cue #3 (140.573)
+      expect(sched.activeLinesAt(136.0), isEmpty);
+      // Displays cue #3 at 141.0s
+      expect(sched.activeLinesAt(141.0), ['接着剧团来到了舞台上']);
+      // Positive +1.5s delay postpones cue #1 (125.808 -> 127.308)
+      expect(sched.activeLinesAt(126.5, delaySec: 1.5), isEmpty);
+      expect(sched.activeLinesAt(127.5, delaySec: 1.5), ['然而看个男人打字是挺无趣的']);
+      // Negative -1.0s delay advances cue #1 (125.808 -> 124.808)
+      expect(sched.activeLinesAt(125.0, delaySec: -1.0), ['然而看个男人打字是挺无趣的']);
+
+      // Seeking far away prunes stale cues cleanly
+      sched.pruneAroundSeek(1800.0);
+      expect(sched.isNotEmpty, isFalse);
+    });
   });
 
   group('DanmakuService payload parsing', () {
