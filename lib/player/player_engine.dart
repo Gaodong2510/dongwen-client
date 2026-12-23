@@ -296,6 +296,51 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   double _subtitleDelaySec = 0.0;
   bool _usingExternalSubtitle = false;
   int _seekSerial = 0;
+  bool _isBuffering = false;
+  int _lastPolledPosMs = -1;
+  int _posAdvanceTicks = 0;
+  double _playbackRate = 1.0;
+
+  /// 判断目标寻址时间是否真实落在 MDK 已缓存的时间段内（留 1.5s 安全余量），
+  /// 仅当命中缓存段时才启用 SeekFlag.inCache，避免跨段/未缓存短跳命中残缺缓存导致卡顿。
+  @visibleForTesting
+  static mdk.SeekFlag resolveSeekFlags({
+    required int targetMs,
+    required List<({int startMs, int endMs})> bufferedRanges,
+  }) {
+    for (final r in bufferedRanges) {
+      if (targetMs >= r.startMs && targetMs <= r.endMs - 1500) {
+        return const mdk.SeekFlag(mdk.SeekFlag.defaultFlags);
+      }
+    }
+    return const mdk.SeekFlag(mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame);
+  }
+
+  /// 判断是否需要补发二次关键帧寻址：
+  /// 若首次寻址已成功（ret >= 0）且已离开旧位置，即使因长 GOP 关键帧间隔与目标差 15–25s 也不重复冲刷解码器。
+  @visibleForTesting
+  static bool shouldRetrySeek({
+    required int ret,
+    required int targetMs,
+    required int prevPosMs,
+    required int currentPosMs,
+  }) {
+    if (ret < 0) {
+      return currentPosMs < 0 || (currentPosMs - targetMs).abs() > 15000;
+    }
+    if ((ret - targetMs).abs() > 25000) {
+      final stuckAtPrev = prevPosMs >= 0 && (ret - prevPosMs).abs() < 3000;
+      return stuckAtPrev;
+    }
+    return false;
+  }
+
+  void _emitBuffering(bool v) {
+    if (_disposed || _bufferingCtrl.isClosed) return;
+    if (_isBuffering == v) return;
+    _isBuffering = v;
+    _bufferingCtrl.add(v);
+  }
 
   @override
   bool get engineDrawsSubtitles => _drawsSubtitles;
@@ -326,7 +371,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     p.setProperty('video.decoder', 'shader_resource=0');
     p.setProperty('avformat.strict', 'experimental');
     p.setProperty('avformat.safe', '0');
-    p.setProperty('avformat.fflags', '+fastseek');
+    // 不强制 avformat.fflags=+fastseek：部分 VBR MKV/TS 在 fastseek 下会跳到非对齐字节偏移，引起寻址后音画失步与一帧一帧卡顿
     // 4MB 探测窗与 StreamProxy 首块完美对齐（0ms 命中），彻底杜绝多音轨/30+ 字幕 4K MKV 探测失败
     p.setProperty('avformat.probesize', '4194304');
     p.setProperty('avformat.analyzeduration', '2000000');
@@ -353,7 +398,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     );
     // 默认文本字幕通过 onSubtitleText 回调给 Flutter 统一渲染高清中文；图形字幕时切为 '1'
     p.setProperty('subtitle', '0');
-    p.setBufferRange(min: 500, max: 15000);
+    // 起播/寻址最小缓冲保持 1000ms（libmdk 默认值），确保 4K REMUX 至少攒够关键帧与 B 帧重排窗口再恢复解码，避免 500ms 反复欠载一帧一帧卡顿
+    p.setBufferRange(min: 1000, max: 15000);
 
     final decoders = _resolveVideoDecoders(settings);
     p.videoDecoders = decoders;
@@ -390,7 +436,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         final isBuf = st.test(mdk.MediaStatus.buffering) ||
             st.test(mdk.MediaStatus.loading) ||
             st.test(mdk.MediaStatus.stalled);
-        _bufferingCtrl.add(isBuf && !st.test(mdk.MediaStatus.buffered));
+        _emitBuffering(isBuf && !st.test(mdk.MediaStatus.buffered));
 
         if (!ev.oldValue.test(mdk.MediaStatus.loaded) &&
             st.test(mdk.MediaStatus.loaded)) {
@@ -413,7 +459,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           _decoderName = ev.detail;
           _emitVideoInfo(p);
         } else if (ev.category == 'reader.buffering') {
-          _bufferingCtrl.add(ev.error < 100);
+          _emitBuffering(ev.error < 100);
         }
       }),
     );
@@ -424,6 +470,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       if (_disposed) return;
       final posMs = p.position;
       if (posMs >= 0) {
+        if (_playing && _lastPolledPosMs >= 0 && posMs - _lastPolledPosMs >= 120) {
+          _posAdvanceTicks++;
+          if (_isBuffering && _posAdvanceTicks >= 2) {
+            _emitBuffering(false);
+          }
+        } else if (posMs != _lastPolledPosMs) {
+          _posAdvanceTicks = 0;
+        }
+        _lastPolledPosMs = posMs;
         _positionCtrl.add(Duration(milliseconds: posMs));
         int bufEndMs = posMs;
         final bufMs = p.buffered();
@@ -615,7 +670,17 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _lastUrl = url;
     _lastHeaders = headers;
     _lastSource = source;
+    // 复用同一 mdk.Player 切集（尤其上一集 MediaStatus.end 结束连播）前先显式停稳旧解复用/解码管线，
+    // 避免 prepare() 竞态返回 -1 或 updateTexture() 等旧状态超时 1.2s
+    if (_hasLoadedVideo || p.state != mdk.PlaybackState.stopped) {
+      try {
+        p.state = mdk.PlaybackState.stopped;
+        p.waitFor(mdk.PlaybackState.stopped, timeout: 1000);
+      } catch (_) {}
+    }
     _hasLoadedVideo = false;
+    _lastPolledPosMs = -1;
+    _posAdvanceTicks = 0;
     _userPausedAfterOpen = !play;
     _subtitleDelaySec = 0.0;
     p.setProperty('subtitle.delay', '0');
@@ -624,7 +689,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       p.setMedia('', mdk.MediaType.subtitle);
     }
     _clearSubtitles();
-    _bufferingCtrl.add(true);
+    _emitBuffering(true);
 
     if (headers.isNotEmpty) {
       final buf = StringBuffer();
@@ -722,7 +787,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     _surfaceCtrl.add(null);
 
     if (needsFallbackSeek && startMs > 0) {
-      _bufferingCtrl.add(true);
+      _emitBuffering(true);
       try {
         await p
             .seek(
@@ -736,10 +801,13 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       if (_disposed) return;
     }
 
+    if ((_playbackRate - 1.0).abs() > 0.001) {
+      p.playbackRate = _playbackRate;
+    }
     p.state = play ? mdk.PlaybackState.playing : mdk.PlaybackState.paused;
     _playing = play;
     _playingCtrl.add(play);
-    _bufferingCtrl.add(false);
+    _emitBuffering(false);
     _surfaceCtrl.add(null);
 
     if (play) {
@@ -858,13 +926,20 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
     if (_disposed || serial != _seekSerial) return;
 
-    // 短距离（±60s 内）启用 SeekFlag.defaultFlags (fromStart | keyFrame | inCache) 0ms 命中内存缓存；
-    // 远距离跨段拖拽（如 11:59 -> 43:22）绕过 inCache 直接走关键帧寻址，且超时放宽至 15s 兼容大文件冷寻址
-    final curPosMs = p.position;
-    final isShortSeek = curPosMs >= 0 && (targetMs - curPosMs).abs() <= 60000;
-    final seekFlags = isShortSeek
-        ? const mdk.SeekFlag(mdk.SeekFlag.defaultFlags)
-        : const mdk.SeekFlag(mdk.SeekFlag.fromStart | mdk.SeekFlag.keyFrame);
+    final prevPosMs = p.position;
+    final bufferedRanges = <({int startMs, int endMs})>[];
+    try {
+      for (final r in p.bufferedTimeRanges()) {
+        bufferedRanges.add((
+          startMs: r.start.inMilliseconds,
+          endMs: r.end.inMilliseconds,
+        ));
+      }
+    } catch (_) {}
+    final seekFlags = resolveSeekFlags(
+      targetMs: targetMs,
+      bufferedRanges: bufferedRanges,
+    );
 
     final ret = await p
         .seek(
@@ -874,11 +949,12 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         .timeout(const Duration(seconds: 15), onTimeout: () => -1);
     if (_disposed || serial != _seekSerial) return;
 
-    // 校验 fvp 单 Completer 竞态与寻址偏离/超时：若返回位置偏离 > 15s 或返回 < 0 且当前位未到达目标，补发一次关键帧寻址
-    final needsRetry =
-        (ret >= 0 && (ret - targetMs).abs() > 15000) ||
-        (ret < 0 &&
-            (p.position < 0 || (p.position - targetMs).abs() > 15000));
+    final needsRetry = shouldRetrySeek(
+      ret: ret,
+      targetMs: targetMs,
+      prevPosMs: prevPosMs,
+      currentPosMs: p.position,
+    );
     if (needsRetry) {
       final settleDeadline =
           DateTime.now().add(const Duration(milliseconds: 2000));
@@ -900,13 +976,25 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
             .timeout(const Duration(seconds: 15), onTimeout: () => -1);
       }
     }
+    if (_disposed || serial != _seekSerial) return;
+    // 寻址后恢复倍速与播放态，防止解码器冲刷后停留在慢放/单帧步进态
+    if ((p.playbackRate - _playbackRate).abs() > 0.01) {
+      p.playbackRate = _playbackRate;
+    }
+    if (!_userPausedAfterOpen &&
+        _playing &&
+        p.state != mdk.PlaybackState.playing) {
+      p.state = mdk.PlaybackState.playing;
+    }
   }
 
   @override
   Future<void> setRate(double rate) async {
+    final clamped = rate.clamp(0.25, 4.0);
+    _playbackRate = clamped;
     final p = _player;
     if (p == null || _disposed) return;
-    p.playbackRate = rate.clamp(0.25, 4.0);
+    p.playbackRate = clamped;
   }
 
   @override

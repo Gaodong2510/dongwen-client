@@ -3,6 +3,7 @@ enum MediaItemType {
   series,
   season,
   episode,
+  boxSet,
   unknown;
 
   bool get isPlayable => this == movie || this == episode;
@@ -17,6 +18,8 @@ enum MediaItemType {
         return '季';
       case MediaItemType.episode:
         return '集';
+      case MediaItemType.boxSet:
+        return '合集';
       case MediaItemType.unknown:
         return '媒体';
     }
@@ -38,6 +41,8 @@ class MediaLibrary {
 
   bool get isRemuxLibrary =>
       name.toUpperCase().contains('REMUX') || name.contains('原盘');
+
+  bool get isBoxSetLibrary => collectionType.trim().toLowerCase() == 'boxsets';
 }
 
 class MediaTrack {

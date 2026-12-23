@@ -8,6 +8,7 @@ import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/poster_card.dart';
+import 'collection_screen.dart';
 import 'detail_screen.dart';
 
 /// 原生 iOS / Apple TV 搜索页（完整深浅双模式 + 精确网格行距 + 电影转场）
@@ -286,10 +287,16 @@ class _SearchScreenState extends State<SearchScreen> {
                                 onTap: () {
                                   Navigator.of(context).push(
                                     CinemaPageRoute<void>(
-                                      builder: (_) => DetailScreen(
-                                        appState: widget.appState,
-                                        item: item,
-                                      ),
+                                      builder: (_) =>
+                                          item.type == MediaItemType.boxSet
+                                              ? CollectionScreen(
+                                                  appState: widget.appState,
+                                                  collection: item,
+                                                )
+                                              : DetailScreen(
+                                                  appState: widget.appState,
+                                                  item: item,
+                                                ),
                                     ),
                                   );
                                 },

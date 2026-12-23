@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/media_models.dart';
 import '../models/server_profile.dart';
+import '../player/auto_next_watchdog.dart';
 import '../player/player_engine.dart';
 import '../providers/app_state.dart';
 import '../services/danmaku_service.dart';
@@ -75,6 +76,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   PlaybackInfoResult? _playbackInfo;
   MediaSourceInfo? _activeSource;
   String? _activeProxySessionId;
+  String? _prewarmedEpId;
+  _PreparedPlayable? _prewarmedPlayable;
+  bool _prewarmingNext = false;
   int _openGeneration = 0;
   int _completedGen = -1;
   final GlobalKey _videoViewKey = GlobalKey();
@@ -236,12 +240,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _progressTimer?.cancel();
     _statsTimer?.cancel();
     _toastTimer?.cancel();
+    _autoNextWatchTimer?.cancel();
     _reportStoppedSync();
 
     if (_activeProxySessionId != null) {
       StreamProxy.instance.closeSession(_activeProxySessionId!);
       _activeProxySessionId = null;
     }
+    _clearPrewarmedNextEpisode();
 
     for (final s in _engineSubs) {
       s.cancel();
@@ -505,6 +511,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 DateTime.now().difference(_openStartedAt!).inMilliseconds;
           }
           _position = d;
+          _maybePrewarmNextEpisode(d);
           // 隐藏 HUD、参数浮窗且无活跃弹幕时零 setState 重建，彻底释放 120Hz 主线程
           final needUi = _controlsVisible ||
               _showStats ||
@@ -621,8 +628,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   bool get _isOfflinePlayback =>
       _activeSource != null && _isLocalFileUrl(_activeSource!.streamUrl);
 
-  int? _estimateByteForPosition(Duration? pos, {MediaSourceInfo? source}) {
-    if (pos == null || pos.inSeconds <= 10) return null;
+  int? _estimateByteForPosition(
+    Duration? pos, {
+    MediaSourceInfo? source,
+    bool allowZero = false,
+  }) {
+    if (pos == null) return null;
+    if (pos.inSeconds <= 10) return allowZero ? 0 : null;
     final src = source ?? _activeSource;
     final sizeBytes = src?.sizeBytes;
     if (sizeBytes == null || sizeBytes <= 4 * 1024 * 1024) return null;
@@ -634,6 +646,104 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (totalDurMs <= 0) return null;
     final ratio = (pos.inMilliseconds / totalDurMs).clamp(0.0, 0.98);
     return (sizeBytes * ratio).round();
+  }
+
+  void _clearPrewarmedNextEpisode({String? exceptSessionId}) {
+    final prev = _prewarmedPlayable;
+    _prewarmedPlayable = null;
+    _prewarmedEpId = null;
+    if (prev?.proxySessionId != null &&
+        prev!.proxySessionId != exceptSessionId) {
+      StreamProxy.instance.closeSession(prev.proxySessionId!);
+    }
+  }
+
+  MediaItem? _findNextEpisode() {
+    final eps = widget.playlist;
+    if (eps == null || eps.length <= 1) return null;
+    final next = resolveNextEpisodeIndex(
+      currentId: _currentItem.id,
+      episodes: [
+        for (final e in eps)
+          (id: e.id, season: e.seasonNumber, episode: e.episodeNumber),
+      ],
+    );
+    if (next == null || next < 0 || next >= eps.length) return null;
+    return eps[next];
+  }
+
+  /// 当前集接近片尾（剩余 <= 45s 或已播 >= 90%）时，提前预热下一集的 PlaybackInfo 与 StreamProxy 首块/尾索引，
+  /// 让自动连播切集直接命中本地 127.0.0.1 缓存，彻底消除冷启动缓冲。
+  void _maybePrewarmNextEpisode(Duration pos) {
+    if (_exiting || _prewarmingNext || _duration <= Duration.zero) return;
+    final nextEp = _findNextEpisode();
+    if (nextEp == null || _prewarmedEpId == nextEp.id) return;
+    final remainingSec = (_duration - pos).inSeconds;
+    final durSec = _duration.inSeconds;
+    final nearEnd =
+        remainingSec <= 45 || (durSec >= 60 && pos.inSeconds * 10 >= durSec * 9);
+    if (!nearEnd) return;
+
+    _prewarmingNext = true;
+    final gen = _openGeneration;
+    unawaited(() async {
+      try {
+        MediaSourceInfo? source = _findSourceInList(nextEp.mediaSources, null);
+        PlaybackInfoResult? info;
+        if (source == null || source.streamUrl.isEmpty) {
+          final adapter = widget.appState.adapter;
+          if (adapter == null) return;
+          info = await adapter.getPlaybackInfo(nextEp.id);
+          if (!mounted || _exiting || gen != _openGeneration) return;
+          source = _findSourceInList(info.sources, null);
+        }
+        if (source == null || source.streamUrl.isEmpty) return;
+        final isLocal = _isLocalFileUrl(source.streamUrl);
+        String playUrl = source.streamUrl;
+        Map<String, String> playHeaders = isLocal ? const {} : source.headers;
+        String? proxySessionId;
+        final nextStartAt = nextEp.playbackPosition.inSeconds > 10
+            ? nextEp.playbackPosition
+            : null;
+        if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
+          final estStartByte = _estimateByteForPosition(
+            nextStartAt,
+            source: source,
+          );
+          final cacheRoot = await _resolveTempCacheDir();
+          final handle = await StreamProxy.instance.openSession(
+            upstreamUrl: source.streamUrl,
+            headers: source.headers,
+            container: source.container,
+            knownSizeBytes: source.sizeBytes,
+            estimatedStartByte: estStartByte,
+            cacheDirPath: cacheRoot,
+            diskCacheMb: _proxyDiskCacheMb,
+          );
+          if (!mounted || _exiting || gen != _openGeneration) {
+            StreamProxy.instance.closeSession(handle.id);
+            return;
+          }
+          proxySessionId = handle.id;
+          playUrl = handle.localUrl;
+          playHeaders = const {};
+        }
+        _clearPrewarmedNextEpisode(exceptSessionId: proxySessionId);
+        _prewarmedEpId = nextEp.id;
+        _prewarmedPlayable = _PreparedPlayable(
+          source: source,
+          playUrl: playUrl,
+          playHeaders: playHeaders,
+          isLocal: isLocal,
+          info: info,
+          proxySessionId: proxySessionId,
+        );
+      } catch (_) {
+        // 预热失败静默回退到切集时常规加载
+      } finally {
+        _prewarmingNext = false;
+      }
+    }());
   }
 
   Future<_PreparedPlayable?> _prepareSourceAndProxy({
@@ -750,6 +860,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       play: true,
     );
     if (!mounted || gen != _openGeneration) return;
+    if ((_rate - 1.0).abs() > 0.001) {
+      unawaited(eng.setRate(_rate));
+    }
+    if ((_volume - 100.0).abs() > 0.5) {
+      unawaited(eng.setVolume(_volume));
+    }
 
     if (prepared.isLocal) {
       _showToast('离线缓存播放中');
@@ -976,12 +1092,22 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     unawaited(_loadDanmakuForCurrentItem(gen));
 
     try {
-      final prepared = await _prepareSourceAndProxy(
-        gen: gen,
-        mediaSourceId: mediaSourceId,
-        startAt: startAt,
-        allowCachedSource: allowCachedSource,
-      );
+      _PreparedPlayable? prepared;
+      if (mediaSourceId == null &&
+          _prewarmedEpId == _currentItem.id &&
+          _prewarmedPlayable != null) {
+        prepared = _prewarmedPlayable;
+        _prewarmedPlayable = null;
+        _prewarmedEpId = null;
+      } else {
+        _clearPrewarmedNextEpisode();
+        prepared = await _prepareSourceAndProxy(
+          gen: gen,
+          mediaSourceId: mediaSourceId,
+          startAt: startAt,
+          allowCachedSource: allowCachedSource,
+        );
+      }
       if (prepared == null) return;
       await _finishOpenPrepared(prepared, gen: gen, startAt: startAt);
     } catch (e) {
@@ -1352,11 +1478,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _reportStoppedSync(completed: true);
     final eps = widget.playlist;
     if (eps != null && eps.length > 1) {
-      final idx = eps.indexWhere((e) => e.id == _currentItem.id);
-      if (idx >= 0 && idx + 1 < eps.length) {
-        final nextEp = eps[idx + 1];
+      final nextEp = _findNextEpisode();
+      if (nextEp != null && nextEp.id != _currentItem.id) {
         _showToast('播放结束，正在连播下一集：${nextEp.displayTitle}');
-        unawaited(_switchEpisode(nextEp));
+        unawaited(_switchEpisode(nextEp, fromAutoNext: true));
         return;
       }
     }
@@ -1463,7 +1588,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (sid != null && sid.isNotEmpty) {
       StreamProxy.instance.prepareForSeek(
         sid,
-        estimatedTargetByte: _estimateByteForPosition(clamped),
+        estimatedTargetByte: _estimateByteForPosition(clamped, allowZero: true),
       );
     }
     _queuedSeekTarget = clamped;
@@ -1492,8 +1617,27 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _revealControls();
   }
 
-  Future<void> _switchEpisode(MediaItem nextEp) async {
-    _reportStoppedSync();
+  Future<void> _switchEpisode(
+    MediaItem nextEp, {
+    bool fromAutoNext = false,
+  }) async {
+    _autoNextWatchTimer?.cancel();
+    if (!fromAutoNext) {
+      _reportStoppedSync();
+    }
+    // MDK 在上一集自然播完（MediaStatus.end）后复用同一播放器打开下一集，安卓硬解下
+    // 可能出现界面显示播放、持续下载但进度停在 00:00、画面黑屏。自动连播时直接重建
+    // MDK 播放器，让下一集在全新的解码器与纹理上从干净状态起播。
+    if (fromAutoNext && _engineKind == EngineKind.mdk) {
+      _autoNextWatchdog.resetForNewAutoNext();
+      await _mountEngine(EngineKind.mdk, initialSource: null);
+      if (!mounted || _exiting) return;
+    }
+    // 切集时先把显示进度归零（或归到续播点），避免新一集尚未回报进度时
+    // 仍沿用上一集的进度，导致起播看门狗误判为“已推进”。
+    _position = nextEp.playbackPosition.inSeconds > 10
+        ? nextEp.playbackPosition
+        : Duration.zero;
     setState(() {
       _currentItem = nextEp;
       _drawer = _DrawerKind.none;
@@ -1502,12 +1646,72 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               ? nextEp.seriesName!
               : nextEp.name;
     });
+    final startAt = nextEp.playbackPosition.inSeconds > 10
+        ? nextEp.playbackPosition
+        : null;
     await _openCurrentItem(
-      startAt: nextEp.playbackPosition.inSeconds > 10
-          ? nextEp.playbackPosition
-          : null,
+      startAt: startAt,
       allowCachedSource: true,
     );
+    if (fromAutoNext && _engineKind == EngineKind.mdk && mounted && !_exiting) {
+      _armAutoNextWatchdog(nextEp.id, startAt ?? Duration.zero);
+    }
+  }
+
+  final AutoNextStartWatchdog _autoNextWatchdog = AutoNextStartWatchdog();
+  Timer? _autoNextWatchTimer;
+
+  /// 自动连播打开下一集后，观察进度是否真正推进；若在窗口内几乎不动且界面认为在播放，
+  /// 重建 MDK 播放器并从原起点重新打开该集。每次自动连播最多恢复一次，避免循环重载。
+  void _armAutoNextWatchdog(String epId, Duration startPos) {
+    _autoNextWatchTimer?.cancel();
+    final gen = _openGeneration;
+    final startedAt = DateTime.now();
+    var maxPos = _position > startPos ? _position : startPos;
+    _autoNextWatchTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (timer) {
+      if (!mounted || _exiting || gen != _openGeneration || _currentItem.id != epId) {
+        timer.cancel();
+        return;
+      }
+      if (_position > maxPos) maxPos = _position;
+      final advanced = maxPos - startPos;
+      if (advanced >= _autoNextWatchdog.minAdvance) {
+        timer.cancel();
+        return;
+      }
+      if (DateTime.now().difference(startedAt) < _autoNextWatchdog.window) {
+        return;
+      }
+      timer.cancel();
+      final stalled = _autoNextWatchdog.isStalled(
+        startPos: startPos,
+        maxPos: maxPos,
+        playing: _playing,
+        userPaused: !_playing,
+      );
+      if (!stalled || !_autoNextWatchdog.canRecover || _loading) return;
+      _autoNextWatchdog.markRecovery();
+      unawaited(_recoverAutoNextStall(epId, gen, startPos));
+    });
+  }
+
+  Future<void> _recoverAutoNextStall(
+    String epId,
+    int gen,
+    Duration startPos,
+  ) async {
+    if (!mounted || _exiting || gen != _openGeneration || _currentItem.id != epId) {
+      return;
+    }
+    debugPrint('[auto-next] 下一集起播后进度未推进，重建 MDK 播放器恢复');
+    await _mountEngine(EngineKind.mdk, initialSource: _activeSource);
+    if (!mounted || _exiting || _currentItem.id != epId) return;
+    await _openCurrentItem(
+      startAt: startPos > Duration.zero ? startPos : null,
+      allowCachedSource: true,
+    );
+    // 恢复后不再重新布防：maxRecoveries=1，防止反复重载
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {

@@ -15,6 +15,7 @@ import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/line_switcher_sheet.dart';
+import 'changelog_screen.dart';
 import 'downloads_screen.dart';
 import 'login_screen.dart';
 
@@ -691,9 +692,6 @@ class AccountScreen extends StatelessWidget {
                             _ => '当前版本 v${AppVersion.version} · 点击检查更新',
                           };
                           return InkWell(
-                            borderRadius: const BorderRadius.vertical(
-                              bottom: Radius.circular(16),
-                            ),
                             onTap: () => _handleManualUpdateCheck(context),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -750,6 +748,59 @@ class AccountScreen extends StatelessWidget {
                             ),
                           );
                         },
+                      ),
+                      _sep(dw),
+                      InkWell(
+                        key: const ValueKey('account_changelog'),
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(16),
+                        ),
+                        onTap: () => openChangelogScreen(context),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                CupertinoIcons.doc_text,
+                                color: dw.textSecondary,
+                                size: 21,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '更新日志',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                        color: dw.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      '查看各版本的更新与修复内容',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: dw.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                CupertinoIcons.chevron_right,
+                                size: 16,
+                                color: dw.textMuted,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ],
                   ),

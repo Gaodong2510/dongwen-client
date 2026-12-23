@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../models/qp_models.dart';
 import '../services/qp_service.dart';
 import '../theme/dongwen_theme.dart';
+import 'dongwen_pull_refresh.dart';
 import 'cinema_motion.dart';
 
 /// 管理员专属：原生磨砂 PT 搜片下载工作台（站点筛选 / 分辨率与免费过滤 / 自动匹配 TMDB / 一键推送下载 / 实时下载队列）
@@ -978,10 +979,9 @@ class QpAdminTorrentViewState extends State<QpAdminTorrentView> {
         child: CupertinoActivityIndicator(radius: 13),
       );
     }
-    return RefreshIndicator(
+    return DongwenPullRefresh(
       key: const ValueKey('dl_list'),
       onRefresh: _loadDownloads,
-      color: dw.accent,
       child: ListView(
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),

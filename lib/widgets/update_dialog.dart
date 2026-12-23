@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../app_version.dart';
+import '../screens/changelog_screen.dart';
 import '../services/update_service.dart';
 import '../theme/dongwen_theme.dart';
 
@@ -252,7 +253,24 @@ class _UpdateDialog extends StatelessWidget {
                               ),
                             ),
                           ],
-                          const SizedBox(height: 18),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton(
+                              key: const ValueKey('update_dialog_changelog'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: dw.accent,
+                                minimumSize: const Size(0, 30),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                              ),
+                              onPressed: () => openChangelogScreen(context),
+                              child: const Text(
+                                '查看完整更新日志',
+                                style: TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
                           _buildActions(context, dw, svc, status),
                         ],
                       ),

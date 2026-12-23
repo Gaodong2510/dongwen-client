@@ -208,13 +208,18 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     String sortOrder = 'Descending',
     String? searchTerm,
     bool? onlyFavorites,
+    String? includeItemTypes,
   }) async {
+    final effectiveTypes =
+        (includeItemTypes != null && includeItemTypes.trim().isNotEmpty)
+            ? includeItemTypes.trim()
+            : 'Movie,Series';
     final resp = await _dio.get<Map<String, dynamic>>(
       _url('/Users/${profile.userId}/Items'),
       queryParameters: {
         if (parentId != null && parentId.isNotEmpty) 'ParentId': parentId,
         'Recursive': true,
-        'IncludeItemTypes': 'Movie,Series',
+        'IncludeItemTypes': effectiveTypes,
         'StartIndex': startIndex,
         'Limit': limit,
         'SortBy': sortBy,
@@ -499,6 +504,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       'series' => MediaItemType.series,
       'season' => MediaItemType.season,
       'episode' => MediaItemType.episode,
+      'boxset' => MediaItemType.boxSet,
       _ => MediaItemType.unknown,
     };
 

@@ -814,6 +814,10 @@ class _ProxySession {
       final targetChunk = (estimatedTargetByte ~/ StreamProxy.chunkSizeBytes)
           .clamp(0, max(0, _totalChunks - 1))
           .toInt();
+      if (targetChunk == 0) {
+        // 用户拖回片头（0–4MB）时重置游标，避免随后真实 Range 被误判为「续播头部探针」而无法启动主长流
+        _activeCursorChunk = 0;
+      }
       // 若拖拽目标落在当前播放游标 ±64MB（16 块）近距范围或已在缓存窗口内（如 ±10s 或浅冰青缓冲段，
       // 含 VBR 码率线性估算误差），绝不提前杀掉正在 25MB/s 满速运行的主长流！等精确 Range 到达后 0ms 直命中缓存！
       final minCached = max(0, _activeCursorChunk - _keepBehindChunks);
@@ -858,6 +862,7 @@ class _ProxySession {
         );
       });
     } else {
+      _activeCursorChunk = 0;
       _latestMainReaderId = ++_readerSeq;
       _seekHintSeq++;
       _stopHelperPumps();
@@ -1886,8 +1891,12 @@ class _ProxySession {
     final bool canBeMain = !isTailProbe && totalLen >= 512 * 1024;
     // 中间续播/拖拽时 FFmpeg/MDK 会多次发送 bytes=0- / bytes=8722- / bytes=31943- 读 MKV 头，
     // 绝不可让这些头部探针劫持 _primaryPump 或阻止随后的真正主播放流晋升！
+    // 若主长流已停且收到从片头开始的开放长流（如用户拖回片头），绝不能按头部探针忽略！
+    final bool primaryStopped = _primaryPump == null || _primaryPump!.cancelled;
     final bool isHeadProbeDuringMidResume =
-        _activeCursorChunk >= 1 && start < StreamProxy.chunkSizeBytes;
+        _activeCursorChunk >= 1 &&
+        start < StreamProxy.chunkSizeBytes &&
+        !(isOpenEndedPlayback && primaryStopped);
     bool promotedToMain = false;
 
     if (canBeMain && !isHeadProbeDuringMidResume) {

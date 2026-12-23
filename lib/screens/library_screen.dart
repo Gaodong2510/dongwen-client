@@ -6,7 +6,9 @@ import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/editorial_wordmark.dart';
+import '../widgets/dongwen_pull_refresh.dart';
 import '../widgets/poster_card.dart';
+import 'collection_screen.dart';
 import 'detail_screen.dart';
 
 /// 极简杂志感片库页：
@@ -109,6 +111,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _totalCount = 0;
     });
     try {
+      final isBoxSetLib =
+          !_onlyFavorites && (_activeLibrary?.isBoxSetLibrary ?? false);
       final page = await adapter.getItems(
         parentId: _selectedLibId,
         startIndex: 0,
@@ -116,6 +120,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         sortBy: _sortBy,
         sortOrder: _sortBy == 'SortName' ? 'Ascending' : 'Descending',
         onlyFavorites: _onlyFavorites ? true : null,
+        includeItemTypes: isBoxSetLib ? 'BoxSet' : null,
       );
       if (!mounted) return;
       setState(() {
@@ -133,6 +138,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (adapter == null) return;
     setState(() => _loadingMore = true);
     try {
+      final isBoxSetLib =
+          !_onlyFavorites && (_activeLibrary?.isBoxSetLibrary ?? false);
       final page = await adapter.getItems(
         parentId: _selectedLibId,
         startIndex: _items.length,
@@ -140,6 +147,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         sortBy: _sortBy,
         sortOrder: _sortBy == 'SortName' ? 'Ascending' : 'Descending',
         onlyFavorites: _onlyFavorites ? true : null,
+        includeItemTypes: isBoxSetLib ? 'BoxSet' : null,
       );
       if (!mounted) return;
       setState(() {
@@ -315,9 +323,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           style: TextStyle(color: dw.textMuted),
                         ),
                       )
-                    : RefreshIndicator(
+                    : DongwenPullRefresh(
                         onRefresh: _reloadItems,
-                        color: dw.accent,
                         child: GridView.builder(
                           controller: _scrollCtrl,
                           physics: const BouncingScrollPhysics(
@@ -346,10 +353,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               onTap: () {
                                 Navigator.of(context).push(
                                   CinemaPageRoute<void>(
-                                    builder: (_) => DetailScreen(
-                                      appState: widget.appState,
-                                      item: item,
-                                    ),
+                                    builder: (_) =>
+                                        item.type == MediaItemType.boxSet
+                                            ? CollectionScreen(
+                                                appState: widget.appState,
+                                                collection: item,
+                                              )
+                                            : DetailScreen(
+                                                appState: widget.appState,
+                                                item: item,
+                                              ),
                                   ),
                                 );
                               },

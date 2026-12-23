@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/qp_models.dart';
 import '../services/qp_service.dart';
 import '../theme/dongwen_theme.dart';
+import 'dongwen_pull_refresh.dart';
 import 'cinema_motion.dart';
 
 /// 管理员专属：原生磨砂求片审批与资源推送队列（与冬温网页管理队列功能 100% 同步）
@@ -395,9 +396,8 @@ class _QpAdminQueueViewState extends State<QpAdminQueueView> {
                         style: TextStyle(color: dw.textMuted, fontSize: 13.5),
                       ),
                     )
-                  : RefreshIndicator(
+                  : DongwenPullRefresh(
                       onRefresh: _reload,
-                      color: dw.accent,
                       child: ListView.builder(
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),

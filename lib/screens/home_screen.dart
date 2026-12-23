@@ -1,7 +1,6 @@
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
@@ -13,6 +12,8 @@ import '../widgets/continue_card.dart';
 import '../widgets/hero_banner.dart';
 import '../widgets/line_switcher_sheet.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/dongwen_pull_refresh.dart';
+import 'collection_screen.dart';
 import 'detail_screen.dart';
 import 'player_screen.dart';
 
@@ -160,10 +161,15 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openDetail(MediaItem item) {
     Navigator.of(context).push(
       CinemaPageRoute<void>(
-        builder: (_) => DetailScreen(
-          appState: widget.appState,
-          item: item,
-        ),
+        builder: (_) => item.type == MediaItemType.boxSet
+            ? CollectionScreen(
+                appState: widget.appState,
+                collection: item,
+              )
+            : DetailScreen(
+                appState: widget.appState,
+                item: item,
+              ),
       ),
     );
   }
@@ -210,10 +216,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ? _buildCinemaSkeleton(isWide, hPad, cardW, dw)
               : (_error != null && _latestAll.isEmpty)
                   ? _buildErrorView(dw)
-                  : RefreshIndicator(
+                  : DongwenPullRefresh(
                       key: const ValueKey('home_feed'),
                       onRefresh: _load,
-                      color: dw.accent,
+                      topPadding: MediaQuery.paddingOf(context).top,
                       child: CustomScrollView(
                         controller: _scrollCtrl,
                         physics: const BouncingScrollPhysics(

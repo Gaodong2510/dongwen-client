@@ -11,6 +11,7 @@ import '../services/dongwen_api.dart';
 import '../services/qp_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
+import '../widgets/dongwen_pull_refresh.dart';
 import '../widgets/qp_admin_queue_view.dart';
 import '../widgets/qp_admin_torrent_sheet.dart';
 import '../widgets/qp_media_sheet.dart';
@@ -963,9 +964,8 @@ class RequestHubScreenState extends State<RequestHubScreen> {
                             style: TextStyle(color: dw.textMuted, fontSize: 13),
                           ),
                         )
-                      : RefreshIndicator(
+                      : DongwenPullRefresh(
                           onRefresh: () => _loadGrid(1, append: false),
-                          color: dw.accent,
                           child: CustomScrollView(
                             physics: const BouncingScrollPhysics(
                               parent: AlwaysScrollableScrollPhysics(),
@@ -1308,9 +1308,8 @@ class RequestHubScreenState extends State<RequestHubScreen> {
       );
     }
 
-    return RefreshIndicator(
+    return DongwenPullRefresh(
       onRefresh: () => _loadUserList(isMine ? 'mine' : 'pool', page: 1),
-      color: dw.accent,
       child: ListView.builder(
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),
@@ -1523,9 +1522,8 @@ class RequestHubScreenState extends State<RequestHubScreen> {
       );
     }
 
-    return RefreshIndicator(
+    return DongwenPullRefresh(
       onRefresh: () => _loadUserList('follow'),
-      color: dw.accent,
       child: ListView.builder(
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),

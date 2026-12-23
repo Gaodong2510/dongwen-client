@@ -197,6 +197,7 @@ class PlexAdapter implements MediaServerAdapter {
     String sortOrder = 'Descending',
     String? searchTerm,
     bool? onlyFavorites,
+    String? includeItemTypes,
   }) async {
     if (searchTerm != null && searchTerm.trim().isNotEmpty) {
       final resp = await _dio.get<Map<String, dynamic>>(
@@ -446,6 +447,7 @@ class PlexAdapter implements MediaServerAdapter {
       'show' => MediaItemType.series,
       'season' => MediaItemType.season,
       'episode' => MediaItemType.episode,
+      'collection' => MediaItemType.boxSet,
       _ => MediaItemType.unknown,
     };
 

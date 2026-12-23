@@ -33,6 +33,7 @@ abstract class MediaServerAdapter {
     String sortOrder = 'Descending',
     String? searchTerm,
     bool? onlyFavorites,
+    String? includeItemTypes,
   });
 
   Future<MediaItem> getItemDetail(String itemId);
