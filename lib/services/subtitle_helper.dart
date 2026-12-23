@@ -16,6 +16,7 @@ class SubtitleCandidate {
     required this.isExternal,
     this.deliveryUrl,
     this.isAiTranslation = false,
+    this.isBitmap = false,
   });
 
   final String id;
@@ -25,6 +26,7 @@ class SubtitleCandidate {
   final bool isExternal;
   final String? deliveryUrl;
   final bool isAiTranslation;
+  final bool isBitmap;
 }
 
 class SubtitleHelper {
@@ -165,6 +167,119 @@ class SubtitleHelper {
       }
     }
     return null;
+  }
+
+  static bool isBitmapCodec(String codec) {
+    final c = codec.toLowerCase().trim();
+    return c.contains('pgs') ||
+        c.contains('dvd') ||
+        c.contains('vob') ||
+        c.contains('dvb') ||
+        c.contains('xsub') ||
+        c.contains('bitmap');
+  }
+
+  static int _aiSourceLangRank(String language, String title) {
+    final l = language.toLowerCase().trim();
+    final t = title.toLowerCase().trim();
+    if (l == 'en' ||
+        l == 'eng' ||
+        l.startsWith('en-') ||
+        l.startsWith('en_') ||
+        t.contains('english')) {
+      return 0;
+    }
+    if (l == 'ja' ||
+        l == 'jpn' ||
+        l.startsWith('ja-') ||
+        t.contains('japanese') ||
+        t.contains('日')) {
+      return 1;
+    }
+    if (l == 'ko' ||
+        l == 'kor' ||
+        l.startsWith('ko-') ||
+        t.contains('korean') ||
+        t.contains('韩')) {
+      return 2;
+    }
+    return 3;
+  }
+
+  /// 为未在服务端预探测 MediaStreams 的冬温影片构造 AI 翻译字幕轨（对齐网页端 Play.vue + lumen-server `?ord=<n>`）。
+  /// 仅在冬温官方服务器、非离线播放、当前无中文字幕且内核已探测到可提取的内封文本字幕时返回。
+  static MediaTrack? buildClientFallbackAiTrack({
+    required bool isDongwen,
+    required bool isOffline,
+    required String serverBaseUrl,
+    required String accessToken,
+    required String itemId,
+    required MediaSourceInfo? source,
+    required List<SubtitleCandidate> engineSubtitles,
+  }) {
+    if (!isDongwen || isOffline || source == null) return null;
+    final base = serverBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty || itemId.trim().isEmpty) return null;
+
+    // 服务端或内核任一侧已存在中文字幕，则不注入 AI 翻译轨
+    for (final s in source.subtitleTracks) {
+      if (isAiTrack(s)) continue;
+      if (scoreTrack(
+            title: s.title,
+            language: s.language,
+            codec: s.codec,
+            isAi: false,
+          ) >
+          0) {
+        return null;
+      }
+    }
+
+    int embeddedOrd = 0;
+    int? bestOrd;
+    int bestRank = 99;
+    for (final t in engineSubtitles) {
+      if (t.isAiTranslation) continue;
+      if (scoreTrack(
+            title: t.title,
+            language: t.language,
+            codec: t.codec,
+            isAi: false,
+          ) >
+          0) {
+        return null;
+      }
+      final id = t.id.trim().toLowerCase();
+      if (t.isExternal || id == 'no' || id == 'auto' || id.startsWith('ext:')) {
+        continue;
+      }
+      final ord = embeddedOrd++;
+      if (t.isBitmap || isBitmapCodec(t.codec)) continue;
+      final rank = _aiSourceLangRank(t.language, t.title);
+      if (bestOrd == null || rank < bestRank) {
+        bestOrd = ord;
+        bestRank = rank;
+      }
+    }
+
+    if (bestOrd == null) return null;
+    final sid = source.id.trim().isNotEmpty ? source.id.trim() : itemId.trim();
+    final vIdx = aiSubIndexOffset + bestOrd;
+    final query = StringBuffer('ord=$bestOrd');
+    if (accessToken.trim().isNotEmpty) {
+      query.write('&api_key=${Uri.encodeQueryComponent(accessToken.trim())}');
+    }
+    final deliveryUrl =
+        '$base/emby/Videos/${Uri.encodeComponent(itemId.trim())}/${Uri.encodeComponent(sid)}/Subtitles/$vIdx/0/Stream.vtt?$query';
+    return MediaTrack(
+      index: vIdx,
+      type: 'subtitle',
+      title: 'AI 双语翻译 (点击生成)',
+      language: 'und',
+      codec: 'vtt',
+      isExternal: true,
+      deliveryUrl: deliveryUrl,
+    );
   }
 
   // MKV S_TEXT/ASS 裸包头：ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text

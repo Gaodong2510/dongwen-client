@@ -205,7 +205,8 @@ class DongwenExoPlayerView(
                         mapOf(
                             "type" to "videoSize",
                             "width" to videoSize.width,
-                            "height" to videoSize.height
+                            "height" to videoSize.height,
+                            "frameRate" to currentVideoFrameRate()
                         )
                     )
                 }
@@ -451,6 +452,21 @@ class DongwenExoPlayerView(
         exo.trackSelectionParameters = params
     }
 
+    /** 当前视频轨帧率（Media3 Format.frameRate），未知时返回 -1 */
+    private fun currentVideoFrameRate(): Float {
+        val exo = player ?: return -1f
+        val direct = exo.videoFormat?.frameRate ?: -1f
+        if (direct > 0f) return direct
+        for (g in exo.currentTracks.groups) {
+            if (g.type != C.TRACK_TYPE_VIDEO) continue
+            for (ti in 0 until g.length) {
+                val fr = g.getTrackFormat(ti).frameRate
+                if (fr > 0f && (g.isTrackSelected(ti) || g.length == 1)) return fr
+            }
+        }
+        return -1f
+    }
+
     private fun emitTracks(tracks: Tracks) {
         val audios = mutableListOf<Map<String, Any?>>()
         val subs = mutableListOf<Map<String, Any?>>()
@@ -514,7 +530,8 @@ class DongwenExoPlayerView(
                 "activeAudioId" to activeAudioId,
                 "activeSubtitleId" to activeSubId,
                 "videoMime" to videoMime,
-                "videoCodec" to videoCodec
+                "videoCodec" to videoCodec,
+                "frameRate" to currentVideoFrameRate()
             )
         )
     }

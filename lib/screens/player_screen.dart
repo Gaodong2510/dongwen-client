@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -336,9 +337,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  /// 按当前片源的视频帧率匹配播放刷新率；拿不到帧率时由策略回落到 60Hz
+  /// 引擎读到的视频帧率（优先于服务端元数据）
+  double? _engineVideoFps;
+
+  /// 按视频帧率匹配播放刷新率：优先引擎读到的帧率，其次服务端元数据；
+  /// 两边都拿不到时由策略按 23.976fps 处理
   void _syncPlaybackRefreshRate() {
-    double? fps = _activeSource?.videoTracks
+    double? fps = _engineVideoFps;
+    fps ??= _activeSource?.videoTracks
         .map((t) => t.frameRate)
         .whereType<double>()
         .firstOrNull;
@@ -406,6 +412,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             wasPlaying: _wasPlayingBeforeBg,
           ),
         );
+        // 回到前台仍在播放页：重新应用播放刷新率策略
+        unawaited(PlaybackRefreshRate.reapply());
         _syncPipAutoEnter();
       }
     }
@@ -447,6 +455,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       setState(() {
         _engineReady = false;
         _engineKind = kind;
+        _engineVideoFps = null;
         _audioTracks = const [];
         _subtitleTracks = const [];
         _subtitleLines = const [];
@@ -550,6 +559,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 DateTime.now().difference(_openStartedAt!).inMilliseconds;
           }
           setState(() => _videoInfo = vi);
+          final fr = vi.frameRate;
+          if (fr != null && fr.isFinite && fr > 0 && fr != _engineVideoFps) {
+            _engineVideoFps = fr;
+            _syncPlaybackRefreshRate();
+          }
           _syncPipAutoEnter();
         }
       }),
@@ -934,6 +948,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }) async {
     final eng = _engine;
     if (eng == null) return;
+    // 新片源：清掉上一片源的引擎帧率，等引擎重新回报
+    _engineVideoFps = null;
     final gen = ++_openGeneration;
 
     _aiSubCancel?.cancel();
@@ -1813,6 +1829,73 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
   }
 
+  Widget _buildPlayerTitleOrLogo() {
+    final fallback = Text(
+      _currentItem.displayTitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w700,
+        color: Colors.white,
+      ),
+    );
+
+    final logoUrl = _currentItem.logoUrl;
+    if (logoUrl == null || logoUrl.isEmpty) {
+      return fallback;
+    }
+
+    final headers = widget.appState.adapter?.imageHeaders ?? const <String, String>{};
+    final epCode = _currentItem.type == MediaItemType.episode
+        ? _currentItem.episodeCode
+        : '';
+
+    return CachedNetworkImage(
+      imageUrl: logoUrl,
+      httpHeaders: headers,
+      imageBuilder: (context, imageProvider) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 34, maxWidth: 190),
+            child: Image(
+              image: imageProvider,
+              fit: BoxFit.contain,
+              alignment: Alignment.centerLeft,
+              filterQuality: FilterQuality.medium,
+            ),
+          ),
+          if (epCode.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  width: 0.5,
+                ),
+              ),
+              child: Text(
+                epCode,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      placeholder: (_, __) => fallback,
+      errorWidget: (_, __, ___) => fallback,
+    );
+  }
+
   Widget _buildTopPill(String text, {Color color = Colors.white}) {
     return Positioned(
       top: 66,
@@ -2047,16 +2130,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          _currentItem.displayTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
+                        _buildPlayerTitleOrLogo(),
                         const SizedBox(height: 2),
                         Text(
                           [
@@ -2515,7 +2589,28 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         }).toList();
 
       case _DrawerKind.subtitle:
-        final aiTrack = SubtitleHelper.findServerAiTrack(_activeSource);
+        final profile = widget.appState.activeProfile;
+        final aiTrack = SubtitleHelper.findServerAiTrack(_activeSource) ??
+            SubtitleHelper.buildClientFallbackAiTrack(
+              isDongwen: profile?.type == ServerType.dongwen,
+              isOffline: _isOfflinePlayback,
+              serverBaseUrl: profile?.normalizedUrl ?? '',
+              accessToken: profile?.accessToken ?? '',
+              itemId: _currentItem.id,
+              source: _activeSource,
+              engineSubtitles: _subtitleTracks
+                  .map(
+                    (t) => SubtitleCandidate(
+                      id: t.id,
+                      title: t.title,
+                      language: t.language,
+                      codec: t.codec,
+                      isExternal: t.id.startsWith('ext:'),
+                      isBitmap: t.isBitmap,
+                    ),
+                  )
+                  .toList(),
+            );
         // 仅列出真实外置字幕文件（内封 MKV 字幕已由上方「内封字幕」零延迟直出，不再重复列出）
         final external = (_activeSource?.subtitleTracks ?? const <MediaTrack>[])
             .where((s) =>
@@ -2827,8 +2922,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _drawerSlider(
         label: '不透明度',
         valueText: '${(_danmakuOpacity * 100).round()}%',
-        value: _danmakuOpacity,
-        min: 0.25,
+        value: _danmakuOpacity.clamp(0.1, 1.0),
+        min: 0.1,
         max: 1.0,
         onChanged: (v) {
           setState(() => _danmakuOpacity = v);

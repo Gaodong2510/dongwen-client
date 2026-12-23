@@ -577,6 +577,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         tag: m['ParentLogoImageTag'].toString(),
         maxWidth: 640,
       );
+    } else if (seriesId != null && seriesId.isNotEmpty) {
+      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 640);
     }
 
     final taglines = (m['Taglines'] as List?) ?? const [];

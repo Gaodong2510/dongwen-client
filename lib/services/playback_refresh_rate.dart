@@ -12,7 +12,8 @@ class DisplayModeOption {
 }
 
 /// 播放页刷新率策略：
-/// 浏览界面保持最高刷新率；进入播放页后降到与视频帧率匹配的模式，退出播放页恢复最高刷新率。
+/// 浏览界面保持最高刷新率；进入播放页后切到与视频帧率匹配的模式（优先帧率整数倍，如 24/48，
+/// 否则在 60/90/120 中选 120），退出播放页恢复最高刷新率。
 class PlaybackRefreshRate {
   PlaybackRefreshRate._();
 
@@ -25,31 +26,65 @@ class PlaybackRefreshRate {
 
   static bool get _supported => !kIsWeb && Platform.isAndroid;
 
-  /// 播放时的目标刷新率：视频帧率已知时取帧率，否则 60Hz
-  static const double fallbackFps = 60.0;
+  /// 视频帧率未知时按 23.976fps（电影 / 原盘最常见帧率）处理，不按 60fps
+  static const double fallbackFps = 23.976;
+
+  /// 判定「刷新率是帧率整数倍」的相对误差：兼容 23.976↔24、47.95↔48、119.88↔120
+  static const double multipleTolerance = 0.01;
 
   /// 选出播放时应使用的显示模式。
   ///
-  /// 规则：在不低于目标帧率（容差 0.5Hz，兼容 59.94）的模式中取刷新率最低的一个，
-  /// 因此 24fps 会优先选 24Hz（若有），否则 48Hz，再否则 60Hz，不会选 90/120Hz；
-  /// 若没有任何不低于目标的模式，则取可用的最高刷新率。
+  /// 规则：
+  /// 1. 优先选刷新率是视频帧率整数倍的模式（相对误差 1% 以内），有多个时取刷新率最低的，
+  ///    例如 23.976fps：有 23.976/24 选它，否则 47.95/48，否则 119.88/120；
+  /// 2. 没有整数倍模式时，选「刷新率 ÷ 帧率」最接近整数的模式，同样接近时取刷新率更高的；
+  /// 3. 刷新率低于帧率的模式只在没有其它模式时才考虑。
+  /// 因此在只有 60/90/120Hz 的屏幕上，23.976fps 选 120Hz（5 次刷新/帧），不选 60Hz（2.5 次）。
   static DisplayModeOption? choosePlaybackMode(
     List<DisplayModeOption> modes, {
     double? videoFps,
   }) {
     if (modes.isEmpty) return null;
-    final target =
+    final fps =
         (videoFps != null &&
             videoFps.isFinite &&
             videoFps >= 10 &&
             videoFps <= 240)
         ? videoFps
         : fallbackFps;
-    final eligible = modes.where((m) => m.refreshRate >= target - 0.5).toList();
-    if (eligible.isEmpty) {
-      return modes.reduce((a, b) => b.refreshRate > a.refreshRate ? b : a);
+    final usable = modes.where((m) => m.refreshRate >= fps * 0.99).toList();
+    final pool = usable.isNotEmpty ? usable : modes;
+
+    double ratioOf(DisplayModeOption m) => m.refreshRate / fps;
+    bool isMultiple(DisplayModeOption m) {
+      final ratio = ratioOf(m);
+      final k = ratio.round();
+      if (k < 1) return false;
+      return (ratio - k).abs() <= k * multipleTolerance;
     }
-    return eligible.reduce((a, b) => b.refreshRate < a.refreshRate ? b : a);
+
+    final multiples = pool.where(isMultiple).toList();
+    if (multiples.isNotEmpty) {
+      return multiples.reduce((a, b) => b.refreshRate < a.refreshRate ? b : a);
+    }
+
+    double distance(DisplayModeOption m) {
+      final ratio = ratioOf(m);
+      final k = ratio.round() < 1 ? 1 : ratio.round();
+      return (ratio - k).abs();
+    }
+
+    DisplayModeOption best = pool.first;
+    double bestDist = distance(best);
+    for (final m in pool.skip(1)) {
+      final d = distance(m);
+      if (d < bestDist - 1e-6 ||
+          ((d - bestDist).abs() <= 1e-6 && m.refreshRate > best.refreshRate)) {
+        best = m;
+        bestDist = d;
+      }
+    }
+    return best;
   }
 
   /// 进入播放页
@@ -66,12 +101,18 @@ class PlaybackRefreshRate {
     } catch (_) {}
   }
 
-  /// 更新当前视频帧率（拿不到时传 null，按 60Hz 处理）
+  /// 更新当前视频帧率（拿不到时传 null，按 23.976fps 处理）
   static Future<void> updateVideoFps(double? fps) async {
     if (!_supported || _holders == 0) return;
     final normalized = (fps != null && fps.isFinite && fps > 0) ? fps : null;
     if (normalized == _videoFps) return;
     _videoFps = normalized;
+    await _applyChoice();
+  }
+
+  /// 从后台回到前台：仍在播放页时按当前帧率重新应用播放模式
+  static Future<void> reapply() async {
+    if (!_supported || _holders == 0) return;
     await _applyChoice();
   }
 

@@ -107,10 +107,14 @@ class EngineVideoInfo {
     this.pipelineLabel = '',
     this.isSoftwareDecode = false,
     this.dvP5AutoSw = false,
+    this.frameRate,
   });
 
   final int width;
   final int height;
+
+  /// 引擎读到的视频帧率（如 23.976），未知时为 null
+  final double? frameRate;
   final String colorInfo;
   final String decoderLabel;
   final String pipelineLabel;
@@ -576,6 +580,13 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     } catch (_) {}
     final isSw = _decoderName.toLowerCase().contains('ffmpeg') ||
         _decoderName.toLowerCase().contains('dav1d');
+    double? fps;
+    try {
+      final v = p.mediaInfo.video;
+      if (v != null && v.isNotEmpty && v.first.codec.frameRate > 0) {
+        fps = v.first.codec.frameRate;
+      }
+    } catch (_) {}
     if (!_videoInfoCtrl.isClosed) {
       _videoInfoCtrl.add(
         EngineVideoInfo(
@@ -585,6 +596,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           decoderLabel: _decoderName,
           pipelineLabel: 'MDK ($_decoderName)',
           isSoftwareDecode: isSw,
+          frameRate: fps,
         ),
       );
     }
@@ -1186,6 +1198,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   int _videoWidth = 0;
   int _videoHeight = 0;
   String _videoCodec = '';
+  double? _videoFrameRate;
   String _lastUrl = '';
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
@@ -1274,12 +1287,19 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         break;
 
       case 'videoSize':
+        final fr = (m['frameRate'] as num?)?.toDouble();
+        if (fr != null && fr > 0) _videoFrameRate = fr;
         _videoWidth = (m['width'] as num?)?.toInt() ?? 0;
         _videoHeight = (m['height'] as num?)?.toInt() ?? 0;
         _emitVideoInfo();
         break;
 
       case 'tracks':
+        final fr = (m['frameRate'] as num?)?.toDouble();
+        if (fr != null && fr > 0) {
+          _videoFrameRate = fr;
+          _emitVideoInfo();
+        }
         _videoCodec = (m['videoCodec'] ?? m['videoMime'] ?? '').toString();
         _audioMap.clear();
         _subMap.clear();
@@ -1370,6 +1390,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         decoderLabel: 'MediaCodec 硬件直通',
         pipelineLabel: 'EXO (Media3 SurfaceView)',
         isSoftwareDecode: false,
+        frameRate: _videoFrameRate,
       ),
     );
   }
@@ -1831,8 +1852,31 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         pipelineLabel: 'MPV · $_voLabel',
         isSoftwareDecode: _usingSoftwareDecode,
         dvP5AutoSw: _androidDvP5AutoSw,
+        frameRate: _videoFrameRate,
       ),
     );
+  }
+
+  double? _videoFrameRate;
+
+  /// 从 libmpv 读取视频帧率：优先 container-fps，其次 estimated-vf-fps
+  Future<void> _refreshVideoFrameRate() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer || _disposed) return;
+    for (final prop in const ['container-fps', 'estimated-vf-fps']) {
+      try {
+        final raw = await platform.getProperty(prop);
+        final v = double.tryParse(raw.trim());
+        if (v != null && v.isFinite && v > 0) {
+          if (_disposed) return;
+          if (v != _videoFrameRate) {
+            _videoFrameRate = v;
+            _emitVideoInfo();
+          }
+          return;
+        }
+      } catch (_) {}
+    }
   }
 
   @override
@@ -1930,6 +1974,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         if ((vp.dw ?? 0) > 0) _hasStartedVideo = true;
         _videoParams = vp;
         _emitVideoInfo();
+        unawaited(_refreshVideoFrameRate());
       }),
       _player.stream.error.listen((err) {
         if (_disposed || err.isEmpty || _suppressErrors) return;

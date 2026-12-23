@@ -207,7 +207,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
         style: TextStyle(
           fontSize: widget.fontSize,
           fontWeight: FontWeight.w600,
-          color: c.color.withValues(alpha: widget.opacity.clamp(0.2, 1.0)),
+          color: c.color,
           shadows: const [
             Shadow(color: Colors.black, blurRadius: 3, offset: Offset(1, 1)),
             Shadow(color: Colors.black87, blurRadius: 2, offset: Offset(-1, -1)),
@@ -333,13 +333,16 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       child: LayoutBuilder(
         builder: (context, constraints) {
           _canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
-          return CustomPaint(
-            size: _canvasSize,
-            painter: _DanmakuPainter(
-              scrollBullets: _scrollBullets,
-              topBullets: _topBullets,
-              bottomBullets: _bottomBullets,
-              laneHeight: widget.fontSize * 1.42,
+          return Opacity(
+            opacity: widget.opacity.clamp(0.0, 1.0),
+            child: CustomPaint(
+              size: _canvasSize,
+              painter: _DanmakuPainter(
+                scrollBullets: _scrollBullets,
+                topBullets: _topBullets,
+                bottomBullets: _bottomBullets,
+                laneHeight: widget.fontSize * 1.42,
+              ),
             ),
           );
         },

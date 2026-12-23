@@ -1095,140 +1095,179 @@ class _DetailScreenState extends State<DetailScreen> {
             : '加载剧集中...')
         : (hasResume ? '继续播放 ${_fmt(_item.playbackPosition)}' : '立即播放');
 
-    final versionBtn = sources.length > 1
-        ? Padding(
-            padding: const EdgeInsets.only(left: 10),
-            child: CinemaPressScale(
-              onTap: () => _showVersionPicker(sources),
-              child: Container(
-                height: isWide ? 44 : 48,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(isWide ? 11 : 14),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    width: 0.6,
+    Widget buildVersionBtn({bool fullWidth = false}) {
+      if (sources.length <= 1) return const SizedBox.shrink();
+      final label = currentSource?.resolutionTag.isNotEmpty == true
+          ? '${currentSource!.resolutionTag} 版本'
+          : '${sources.length} 版本';
+      return CinemaPressScale(
+        onTap: () => _showVersionPicker(sources),
+        child: Container(
+          height: isWide ? 44 : 46,
+          width: fullWidth ? double.infinity : null,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(isWide ? 11 : 14),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.18),
+              width: 0.6,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  fullWidth ? '切换片源 · $label' : label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  softWrap: false,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
                   ),
                 ),
-                alignment: Alignment.center,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      currentSource?.resolutionTag.isNotEmpty == true
-                          ? '${currentSource!.resolutionTag} 版本'
-                          : '${sources.length} 版本',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    const Icon(
-                      CupertinoIcons.chevron_up_chevron_down,
-                      size: 12,
-                      color: Colors.white70,
-                    ),
-                  ],
-                ),
               ),
-            ),
-          )
-        : const SizedBox.shrink();
-
-    if (!isWide) {
-      return Row(
-        children: [
-          Expanded(
-            child: CinemaPressScale(
-              onTap: targetToPlay == null
-                  ? null
-                  : () => _startPlay(
-                        targetToPlay,
-                        mediaSourceId: isSeries ? null : currentSource?.id,
-                      ),
-              child: Container(
-                height: 48,
-                decoration: BoxDecoration(
-                  color: targetToPlay == null ? Colors.white38 : Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.3),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      CupertinoIcons.play_fill,
-                      size: 16,
-                      color: Colors.black,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      playLabel,
-                      style: const TextStyle(
-                        color: Colors.black,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
+              const SizedBox(width: 4),
+              const Icon(
+                CupertinoIcons.chevron_up_chevron_down,
+                size: 12,
+                color: Colors.white70,
               ),
-            ),
+            ],
           ),
-          versionBtn,
-          if (!isSeries && !kIsWeb) ...[
-            const SizedBox(width: 10),
-            _buildDownloadActionButton(
-              target: _item,
-              source: currentSource,
-              isWide: false,
-            ),
-          ],
-          const SizedBox(width: 10),
-          CinemaPressScale(
-            onTap: _toggleFav,
-            child: Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  width: 0.6,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (child, anim) =>
-                    ScaleTransition(scale: anim, child: child),
-                child: Icon(
-                  _isFavorite
-                      ? CupertinoIcons.heart_fill
-                      : CupertinoIcons.heart,
-                  key: ValueKey(_isFavorite),
-                  size: 20,
-                  color: _isFavorite ? DongwenColors.danger : Colors.white,
-                ),
-              ),
-            ),
-          ),
-        ],
+        ),
       );
     }
 
-    return Row(
+    if (!isWide) {
+      final playButton = CinemaPressScale(
+        onTap: targetToPlay == null
+            ? null
+            : () => _startPlay(
+                  targetToPlay,
+                  mediaSourceId: isSeries ? null : currentSource?.id,
+                ),
+        child: Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: targetToPlay == null ? Colors.white38 : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.3),
+                blurRadius: 14,
+                offset: const Offset(0, 5),
+              ),
+            ],
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                CupertinoIcons.play_fill,
+                size: 16,
+                color: Colors.black,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  playLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  softWrap: false,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      final favButton = CinemaPressScale(
+        onTap: _toggleFav,
+        child: Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.18),
+              width: 0.6,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            transitionBuilder: (child, anim) =>
+                ScaleTransition(scale: anim, child: child),
+            child: Icon(
+              _isFavorite
+                  ? CupertinoIcons.heart_fill
+                  : CupertinoIcons.heart,
+              key: ValueKey(_isFavorite),
+              size: 20,
+              color: _isFavorite ? DongwenColors.danger : Colors.white,
+            ),
+          ),
+        ),
+      );
+
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final hasVersion = sources.length > 1;
+          final hasDownload = !isSeries && !kIsWeb;
+          // 窄屏竖屏有多版本时，若强行排成一行会挤压主播放按钮导致「继续播放 08:24」与「4K 版本」重叠；
+          // 宽度不足时将多版本按钮自然折到第二行，保证任意宽度均不重叠、不截断。
+          final stackVersionRow = hasVersion && constraints.maxWidth < 430;
+          final primaryRow = Row(
+            children: [
+              Expanded(child: playButton),
+              if (hasVersion && !stackVersionRow) ...[
+                const SizedBox(width: 10),
+                buildVersionBtn(),
+              ],
+              if (hasDownload) ...[
+                const SizedBox(width: 10),
+                _buildDownloadActionButton(
+                  target: _item,
+                  source: currentSource,
+                  isWide: false,
+                ),
+              ],
+              const SizedBox(width: 10),
+              favButton,
+            ],
+          );
+          if (!stackVersionRow) return primaryRow;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              primaryRow,
+              const SizedBox(height: 10),
+              buildVersionBtn(fullWidth: true),
+            ],
+          );
+        },
+      );
+    }
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         CinemaPressScale(
           onTap: targetToPlay == null
@@ -1256,6 +1295,8 @@ class _DetailScreenState extends State<DetailScreen> {
                 const SizedBox(width: 8),
                 Text(
                   playLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.black,
                     fontSize: 15,
@@ -1266,16 +1307,13 @@ class _DetailScreenState extends State<DetailScreen> {
             ),
           ),
         ),
-        versionBtn,
-        if (!isSeries && !kIsWeb) ...[
-          const SizedBox(width: 10),
+        if (sources.length > 1) buildVersionBtn(),
+        if (!isSeries && !kIsWeb)
           _buildDownloadActionButton(
             target: _item,
             source: currentSource,
             isWide: true,
           ),
-        ],
-        const SizedBox(width: 10),
         CinemaPressScale(
           onTap: _toggleFav,
           child: Container(
@@ -1713,6 +1751,7 @@ class _DetailScreenState extends State<DetailScreen> {
           SizedBox(
             height: 36,
             child: ListView.separated(
+              padding: EdgeInsets.zero,
               physics: const BouncingScrollPhysics(),
               scrollDirection: Axis.horizontal,
               itemCount: _seasons.length,
@@ -1751,7 +1790,7 @@ class _DetailScreenState extends State<DetailScreen> {
               },
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 4),
         ],
         if (_loadingEpisodes)
           const Padding(
@@ -1760,6 +1799,7 @@ class _DetailScreenState extends State<DetailScreen> {
           )
         else
           ListView.separated(
+            padding: EdgeInsets.zero,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: _episodes.length,
