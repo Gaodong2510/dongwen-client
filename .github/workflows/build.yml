@@ -154,9 +154,25 @@ jobs:
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist-android/Dongwen-Player-android-armv7.apk
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist-android/Dongwen-Player-android-x86_64.apk
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: dongwen-player-android-apk
           path: dist-android/*.apk
+      - name: Upload packages to GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "" >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist-android/*.apk
 
   build-windows:
     needs: analyze-and-test
@@ -185,9 +201,25 @@ jobs:
       - shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Dongwen-Player-windows-x64.zip
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: dongwen-player-windows-x64
           path: Dongwen-Player-windows-x64.zip
+      - name: Upload packages to GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "" >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-windows-x64.zip
 
   build-linux:
     needs: analyze-and-test
@@ -207,9 +239,25 @@ jobs:
       - run: flutter build linux --release
       - run: tar -czf Dongwen-Player-linux-x64.tar.gz -C build/linux/x64/release/bundle .
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: dongwen-player-linux-x64
           path: Dongwen-Player-linux-x64.tar.gz
+      - name: Upload packages to GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "" >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-linux-x64.tar.gz
 
   build-macos:
     if: github.event_name == 'workflow_dispatch'
@@ -229,9 +277,25 @@ jobs:
           APP_DIR=$(ls -d *.app | head -n 1)
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" ../../../../../Dongwen-Player-macos.zip
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: dongwen-player-macos
           path: Dongwen-Player-macos.zip
+      - name: Upload packages to GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "" >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-macos.zip
 
   build-ios-unsigned:
     if: github.event_name == 'workflow_dispatch'
@@ -251,9 +315,25 @@ jobs:
           cp -r build/ios/iphoneos/Runner.app Payload/
           zip -r Dongwen-Player-ios-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
           name: dongwen-player-ios-unsigned
           path: Dongwen-Player-ios-unsigned.ipa
+      - name: Upload packages to GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            if gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "" >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-ios-unsigned.ipa
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -263,11 +343,16 @@ jobs:
       - build-linux
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
-          generate_release_notes: true
+      - name: Verify release assets and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+          echo "$assets"
+          for f in Dongwen-Player-android-arm64.apk Dongwen-Player-android-armv7.apk Dongwen-Player-android-x86_64.apk Dongwen-Player-windows-x64.zip Dongwen-Player-linux-x64.tar.gz; do
+            echo "$assets" | grep -qx "$f" || { echo "Missing release asset: $f" >&2; exit 1; }
+          done
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
