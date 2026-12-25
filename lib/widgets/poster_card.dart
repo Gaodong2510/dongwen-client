@@ -192,6 +192,7 @@ class _PosterCardState extends State<PosterCard> {
     return CachedNetworkImage(
       imageUrl: url,
       httpHeaders: widget.imageHeaders,
+      memCacheWidth: (widget.width * 2.2).round().clamp(200, 480),
       fit: BoxFit.cover,
       fadeInDuration: const Duration(milliseconds: 240),
       placeholder: (_, __) => const CinemaShimmer(),

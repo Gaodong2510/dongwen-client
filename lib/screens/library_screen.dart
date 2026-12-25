@@ -1,15 +1,19 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
-import '../widgets/editorial_wordmark.dart';
 import '../widgets/dongwen_pull_refresh.dart';
+import '../widgets/editorial_wordmark.dart';
+import '../widgets/library_starfield_wall.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/starfield_poster_galaxy.dart';
 import 'collection_screen.dart';
 import 'detail_screen.dart';
+import 'player_screen.dart';
 
 /// 极简杂志感片库页：
 /// - 取消每个分类都套框与全员彩虹的视觉疲劳，改为通透无框横向排印导航条（底部细指示条）
@@ -21,23 +25,32 @@ class LibraryScreen extends StatefulWidget {
     required this.appState,
     this.initialLibrary,
     this.initialFavoritesOnly = false,
+    this.isActive = true,
   });
 
   final AppState appState;
   final MediaLibrary? initialLibrary;
   final bool initialFavoritesOnly;
 
+  /// 当前片库 Tab 是否处于前台可见状态，用于控制星海漫游功耗与入场动效时机
+  final bool isActive;
+
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> {
+class _LibraryScreenState extends State<LibraryScreen>
+    with SingleTickerProviderStateMixin {
   final _scrollCtrl = ScrollController();
+  late final AnimationController _convergenceCtrl;
 
   List<MediaLibrary> _libraries = [];
   String? _selectedLibId;
   String _sortBy = 'DateCreated';
   bool _onlyFavorites = false;
+  bool _galaxyMode = false;
+  int _convergenceSeed = 0;
+  bool _pendingConvergence = false;
 
   final List<MediaItem> _items = [];
   int _totalCount = 0;
@@ -48,6 +61,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    _convergenceCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 780),
+      value: 1.0,
+    );
     _selectedLibId = widget.initialLibrary?.id;
     _onlyFavorites = widget.initialFavoritesOnly;
     _scrollCtrl.addListener(_onScroll);
@@ -65,6 +83,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _selectedLibId = widget.initialLibrary?.id;
       _onlyFavorites = widget.initialFavoritesOnly;
       _reloadItems();
+    } else if (!oldWidget.isActive &&
+        widget.isActive &&
+        _pendingConvergence &&
+        !_galaxyMode &&
+        _items.isNotEmpty) {
+      _playConvergence();
     }
   }
 
@@ -72,7 +96,50 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void dispose() {
     widget.appState.removeListener(_onStateChanged);
     _scrollCtrl.dispose();
+    _convergenceCtrl.dispose();
     super.dispose();
+  }
+
+  void _playConvergence() {
+    if (!mounted) return;
+    if (!widget.isActive) {
+      _pendingConvergence = true;
+      return;
+    }
+    _pendingConvergence = false;
+    _convergenceSeed++;
+    _convergenceCtrl.forward(from: 0.0);
+  }
+
+  void _openItemDetail(MediaItem item) {
+    Navigator.of(context).push(
+      CinemaPageRoute<void>(
+        builder: (_) => item.type == MediaItemType.boxSet
+            ? CollectionScreen(
+                appState: widget.appState,
+                collection: item,
+              )
+            : DetailScreen(
+                appState: widget.appState,
+                item: item,
+              ),
+      ),
+    );
+  }
+
+  void _quickPlayItem(MediaItem item) {
+    if (!item.type.isPlayable) {
+      _openItemDetail(item);
+      return;
+    }
+    Navigator.of(context).push(
+      PlayerPageRoute<void>(
+        builder: (_) => PlayerScreen(
+          appState: widget.appState,
+          item: item,
+        ),
+      ),
+    );
   }
 
   void _onStateChanged() {
@@ -128,6 +195,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _totalCount = page.totalCount;
         _loading = false;
       });
+      if (_items.isNotEmpty && !_galaxyMode) {
+        _playConvergence();
+      }
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -190,189 +260,341 @@ class _LibraryScreenState extends State<LibraryScreen> {
             .clamp(80.0, 260.0);
     final cellExtent = cellW * 1.5 + 34;
 
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 10),
-            child: Row(
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 360),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (child, animation) {
+        final scale = Tween<double>(begin: 0.965, end: 1.0).animate(animation);
+        return FadeTransition(
+          opacity: animation,
+          child: ScaleTransition(scale: scale, child: child),
+        );
+      },
+      child: _galaxyMode
+          ? StarfieldPosterGalaxy(
+              key: const ValueKey('library_galaxy_view'),
+              items: _items,
+              imageHeaders: headers,
+              title: _pageTitle,
+              totalCount: _totalCount,
+              isActive: widget.isActive,
+              onExitGalaxy: () {
+                HapticFeedback.selectionClick();
+                setState(() => _galaxyMode = false);
+                if (_items.isNotEmpty) {
+                  _playConvergence();
+                }
+              },
+              onOpenDetail: _openItemDetail,
+              onQuickPlay: _quickPlayItem,
+              onRequestMore: () {
+                if (!_loadingMore && _items.length < _totalCount) {
+                  _loadMore();
+                }
+              },
+            )
+          : Stack(
+              key: const ValueKey('library_grid_view'),
+              fit: StackFit.expand,
               children: [
-                Expanded(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
+                if (dw.isDark)
+                  AnimatedBuilder(
+                    animation: _convergenceCtrl,
+                    builder: (_, __) => StarfieldBackdrop(
+                      drift: _convergenceCtrl.value * 0.14,
+                      twinklePhase: _convergenceCtrl.value * 1.6,
+                      opacity: 0.34,
+                      starCount: 54,
+                    ),
+                  ),
+                SafeArea(
+                  bottom: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Flexible(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 240),
-                          switchInCurve: Curves.easeOutCubic,
-                          child: EditorialLibraryWordmark(
-                            key: ValueKey(_pageTitle),
-                            name: _pageTitle,
-                            isRemux: _activeLibrary?.isRemuxLibrary ?? false,
-                            active: true,
-                            fontSize: isWide ? 30 : 26,
-                          ),
+                      Padding(
+                        padding:
+                            EdgeInsets.fromLTRB(hPad, isWide ? 24 : 14, hPad, 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.baseline,
+                                textBaseline: TextBaseline.alphabetic,
+                                children: [
+                                  Flexible(
+                                    child: AnimatedSwitcher(
+                                      duration:
+                                          const Duration(milliseconds: 240),
+                                      switchInCurve: Curves.easeOutCubic,
+                                      child: EditorialLibraryWordmark(
+                                        key: ValueKey(_pageTitle),
+                                        name: _pageTitle,
+                                        isRemux: _activeLibrary?.isRemuxLibrary ??
+                                            false,
+                                        active: true,
+                                        fontSize: isWide ? 30 : 26,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_totalCount > 0) ...[
+                                    const SizedBox(width: 9),
+                                    Text(
+                                      '$_totalCount',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: dw.textFaint,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            if (_items.isNotEmpty)
+                              Tooltip(
+                                message: '星海漫游',
+                                child: CupertinoButton(
+                                  key: const ValueKey('library_galaxy_toggle'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  onPressed: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _galaxyMode = true);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: dw.isDark
+                                          ? Colors.white.withValues(alpha: 0.08)
+                                          : Colors.black.withValues(alpha: 0.05),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: dw.hairline,
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          CupertinoIcons.sparkles,
+                                          size: 14,
+                                          color: dw.isDark
+                                              ? const Color(0xFF93C5FD)
+                                              : dw.accent,
+                                        ),
+                                        if (isWide) ...[
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            '星海',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: dw.textSecondary,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (!isWide)
+                              CupertinoButton(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                minimumSize: Size.zero,
+                                onPressed: () {
+                                  setState(
+                                      () => _onlyFavorites = !_onlyFavorites);
+                                  _reloadItems();
+                                },
+                                child: Icon(
+                                  _onlyFavorites
+                                      ? CupertinoIcons.heart_fill
+                                      : CupertinoIcons.heart,
+                                  size: 19,
+                                  color: _onlyFavorites
+                                      ? DongwenColors.danger
+                                      : dw.textMuted,
+                                ),
+                              ),
+                            DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: _sortBy,
+                                isDense: true,
+                                borderRadius: BorderRadius.circular(12),
+                                dropdownColor: dw.surface,
+                                iconEnabledColor: dw.textMuted,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: dw.textSecondary,
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'DateCreated',
+                                    child: Text('最新入库'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'PremiereDate',
+                                    child: Text('上映年份'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'CommunityRating',
+                                    child: Text('最高评分'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'SortName',
+                                    child: Text('名称排序'),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v == null) return;
+                                  setState(() => _sortBy = v);
+                                  _reloadItems();
+                                },
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (_totalCount > 0) ...[
-                        const SizedBox(width: 9),
-                        Text(
-                          '$_totalCount',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: dw.textFaint,
+
+                      // 手机端：通透无框横向排印分类栏（仅特色分类以原创艺术字点睛，零累赘底框）
+                      if (!isWide && _libraries.isNotEmpty) ...[
+                        SizedBox(
+                          height: 40,
+                          child: ListView(
+                            physics: const BouncingScrollPhysics(),
+                            padding: EdgeInsets.symmetric(horizontal: hPad),
+                            scrollDirection: Axis.horizontal,
+                            children: [
+                              _editorialTab('全部', null, false, dw),
+                              const SizedBox(width: 22),
+                              for (final lib in _libraries) ...[
+                                _editorialTab(
+                                    lib.name, lib.id, lib.isRemuxLibrary, dw),
+                                const SizedBox(width: 22),
+                              ],
+                            ],
                           ),
                         ),
+                        Divider(
+                            height: 0.5, thickness: 0.5, color: dw.separator),
+                        const SizedBox(height: 12),
                       ],
+
+                      Expanded(
+                        child: _loading
+                            ? const Center(
+                                child: CupertinoActivityIndicator(radius: 13))
+                            : _items.isEmpty
+                                ? Center(
+                                    child: Text(
+                                      '当前分类暂无影片',
+                                      style: TextStyle(color: dw.textMuted),
+                                    ),
+                                  )
+                                : LayoutBuilder(
+                                    builder: (_, gridConstraints) {
+                                      final viewportH =
+                                          gridConstraints.maxHeight;
+                                      return Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          DongwenPullRefresh(
+                                            onRefresh: _reloadItems,
+                                            child: GridView.builder(
+                                              controller: _scrollCtrl,
+                                              physics:
+                                                  const BouncingScrollPhysics(
+                                                parent:
+                                                    AlwaysScrollableScrollPhysics(),
+                                              ),
+                                              padding: EdgeInsets.fromLTRB(
+                                                  hPad, 4, hPad, 108),
+                                              gridDelegate:
+                                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                                crossAxisCount: cols,
+                                                crossAxisSpacing: crossSpacing,
+                                                mainAxisSpacing: 16,
+                                                mainAxisExtent: cellExtent,
+                                              ),
+                                              itemCount: _items.length +
+                                                  (_loadingMore ? 1 : 0),
+                                              itemBuilder: (_, i) {
+                                                if (i >= _items.length) {
+                                                  return const Center(
+                                                    child:
+                                                        CupertinoActivityIndicator(),
+                                                  );
+                                                }
+                                                final item = _items[i];
+                                                return LibraryAnimatedPosterTile(
+                                                  index: i,
+                                                  columns: cols,
+                                                  convergence: _convergenceCtrl,
+                                                  convergenceSeed:
+                                                      _convergenceSeed,
+                                                  scrollController: _scrollCtrl,
+                                                  mainAxisExtent: cellExtent,
+                                                  mainAxisSpacing: 16,
+                                                  topPadding: 4,
+                                                  viewportHeight: viewportH,
+                                                  child: PosterCard(
+                                                    item: item,
+                                                    width: cellW,
+                                                    imageHeaders: headers,
+                                                    onTap: () =>
+                                                        _openItemDetail(item),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                          if (dw.isDark)
+                                            Positioned(
+                                              left: 0,
+                                              right: 0,
+                                              bottom: 0,
+                                              height: 44,
+                                              child: IgnorePointer(
+                                                child: DecoratedBox(
+                                                  decoration: BoxDecoration(
+                                                    gradient: LinearGradient(
+                                                      begin:
+                                                          Alignment.bottomCenter,
+                                                      end: Alignment.topCenter,
+                                                      colors: [
+                                                        const Color(0xFF0A0F1E)
+                                                            .withValues(
+                                                                alpha: 0.72),
+                                                        Colors.transparent,
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                      ),
                     ],
-                  ),
-                ),
-                if (!isWide)
-                  CupertinoButton(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: Size.zero,
-                    onPressed: () {
-                      setState(() => _onlyFavorites = !_onlyFavorites);
-                      _reloadItems();
-                    },
-                    child: Icon(
-                      _onlyFavorites
-                          ? CupertinoIcons.heart_fill
-                          : CupertinoIcons.heart,
-                      size: 19,
-                      color: _onlyFavorites
-                          ? DongwenColors.danger
-                          : dw.textMuted,
-                    ),
-                  ),
-                DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: _sortBy,
-                    isDense: true,
-                    borderRadius: BorderRadius.circular(12),
-                    dropdownColor: dw.surface,
-                    iconEnabledColor: dw.textMuted,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: dw.textSecondary,
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'DateCreated',
-                        child: Text('最新入库'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'PremiereDate',
-                        child: Text('上映年份'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'CommunityRating',
-                        child: Text('最高评分'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'SortName',
-                        child: Text('名称排序'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setState(() => _sortBy = v);
-                      _reloadItems();
-                    },
                   ),
                 ),
               ],
             ),
-          ),
-
-          // 手机端：通透无框横向排印分类栏（仅特色分类以原创艺术字点睛，零累赘底框）
-          if (!isWide && _libraries.isNotEmpty) ...[
-            SizedBox(
-              height: 40,
-              child: ListView(
-                physics: const BouncingScrollPhysics(),
-                padding: EdgeInsets.symmetric(horizontal: hPad),
-                scrollDirection: Axis.horizontal,
-                children: [
-                  _editorialTab('全部', null, false, dw),
-                  const SizedBox(width: 22),
-                  for (final lib in _libraries) ...[
-                    _editorialTab(lib.name, lib.id, lib.isRemuxLibrary, dw),
-                    const SizedBox(width: 22),
-                  ],
-                ],
-              ),
-            ),
-            Divider(height: 0.5, thickness: 0.5, color: dw.separator),
-            const SizedBox(height: 12),
-          ],
-
-          Expanded(
-            child: _loading
-                ? const Center(child: CupertinoActivityIndicator(radius: 13))
-                : _items.isEmpty
-                    ? Center(
-                        child: Text(
-                          '当前分类暂无影片',
-                          style: TextStyle(color: dw.textMuted),
-                        ),
-                      )
-                    : DongwenPullRefresh(
-                        onRefresh: _reloadItems,
-                        child: GridView.builder(
-                          controller: _scrollCtrl,
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 108),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: cols,
-                            crossAxisSpacing: crossSpacing,
-                            mainAxisSpacing: 16,
-                            mainAxisExtent: cellExtent,
-                          ),
-                          itemCount: _items.length + (_loadingMore ? 1 : 0),
-                          itemBuilder: (_, i) {
-                            if (i >= _items.length) {
-                              return const Center(
-                                child: CupertinoActivityIndicator(),
-                              );
-                            }
-                            final item = _items[i];
-                            return PosterCard(
-                              item: item,
-                              width: cellW,
-                              imageHeaders: headers,
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  CinemaPageRoute<void>(
-                                    builder: (_) =>
-                                        item.type == MediaItemType.boxSet
-                                            ? CollectionScreen(
-                                                appState: widget.appState,
-                                                collection: item,
-                                              )
-                                            : DetailScreen(
-                                                appState: widget.appState,
-                                                item: item,
-                                              ),
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        ),
-                      ),
-          ),
-        ],
-      ),
     );
   }
 

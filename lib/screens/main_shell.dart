@@ -180,6 +180,7 @@ class _MainShellState extends State<MainShell> {
         appState: widget.appState,
         initialLibrary: _jumpLibrary,
         initialFavoritesOnly: _jumpFavoritesOnly,
+        isActive: _index == 1,
       ),
       if (_hasDongwenPortal)
         RequestHubScreen(

@@ -10,7 +10,7 @@ void main() {
     final versions = AppChangelog.entries.map((e) => e.version).toList();
     expect(versions.toSet().length, versions.length);
     expect(versions, contains(AppVersion.version));
-    expect(versions.first, '2.2.18');
+    expect(versions.first, '2.2.19');
     expect(AppChangelog.entries.first.unreleased, isFalse);
     List<int> parse(String v) => v.split('.').map(int.parse).toList();
     for (var i = 1; i < versions.length; i++) {

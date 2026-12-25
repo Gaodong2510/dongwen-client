@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.19',
+      date: '2026-12-25',
+      items: [
+        '片库新增 3D 星空汇聚入场动效与轻景深边缘滚动，进入、切分类与刷新时首屏海报错峰磁吸落位，动效结束后即停帧不增加日常耗电',
+        '片库右上角新增「星海漫游」3D 海报空间模式：中心留白双螺旋景深轨道、跟手阻尼前后穿梭、点击海报弹出磨砂快览卡（支持查看详情与直达播放）',
+        '星海模式切换 Tab、退到后台或打开快览卡时自动静默停帧，海报解码增加内存尺寸上限以控制功耗与内存占用',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.18',
       date: '2026-12-24',
       items: [
