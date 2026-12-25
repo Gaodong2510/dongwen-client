@@ -353,9 +353,9 @@ void main() {
           metrics: large,
           tiltOffset: const Offset(1.0, 0.0),
         );
-        expect(fgTilted.centerX - fgRest.centerX, greaterThan(5.0));
-        expect(bgTilted.centerX - bgRest.centerX, lessThan(-2.0));
-        expect(fgTilted.tiltX, greaterThan(0.01));
+        expect(fgTilted.centerX - fgRest.centerX, greaterThan(35.0));
+        expect(bgTilted.centerX - bgRest.centerX, lessThan(-20.0));
+        expect(fgTilted.tiltX, greaterThan(0.15));
       },
     );
   });

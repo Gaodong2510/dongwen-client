@@ -38,22 +38,23 @@ class CinemaPageRoute<T> extends PageRouteBuilder<T> {
         );
 }
 
-/// 播放器专用路由：纯黑淡入淡出，彻底杜绝退出横屏切竖屏时下层页面被缩放拉伸/重影撕裂
+/// 播放器专用路由：纯黑影院幕布淡入淡出，配合进退场全黑态旋转，彻底杜绝横竖屏切换半屏快照撕裂
 class PlayerPageRoute<T> extends PageRouteBuilder<T> {
   PlayerPageRoute({
     required WidgetBuilder builder,
     super.settings,
   }) : super(
           opaque: true,
-          transitionDuration: const Duration(milliseconds: 220),
-          reverseTransitionDuration: const Duration(milliseconds: 160),
+          barrierColor: Colors.black,
+          transitionDuration: const Duration(milliseconds: 130),
+          reverseTransitionDuration: const Duration(milliseconds: 150),
           pageBuilder: (context, animation, secondaryAnimation) =>
               builder(context),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
             final fade = CurvedAnimation(
               parent: animation,
               curve: Curves.easeOutCubic,
-              reverseCurve: Curves.easeInCubic,
+              reverseCurve: Curves.easeOutCubic,
             );
             return FadeTransition(opacity: fade, child: child);
           },

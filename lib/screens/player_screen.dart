@@ -192,7 +192,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             ? _currentItem.seriesName!
             : _currentItem.name;
 
-    _applyOrientation(landscape: true);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 播放页降刷新率：三引擎共用，先回落 60Hz，拿到视频帧率后再匹配
     unawaited(PlaybackRefreshRate.enterPlayback());
@@ -211,11 +210,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       final anim = ModalRoute.of(context)?.animation;
       if (anim == null || anim.isCompleted) {
         setState(() => _routeTransitionDone = true);
+        _applyOrientation(landscape: true);
       } else {
         void onStatus(AnimationStatus status) {
           if (status == AnimationStatus.completed) {
             anim.removeStatusListener(onStatus);
-            if (mounted) setState(() => _routeTransitionDone = true);
+            if (mounted) {
+              setState(() => _routeTransitionDone = true);
+              // 待 130ms 纯黑入场幕布完全盖住竖屏详情页后再切横屏，避免进场半屏旋转残影
+              _applyOrientation(landscape: true);
+            }
           }
         }
 
@@ -293,8 +297,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  /// 优雅退场：先拉起纯黑遮幕、暂停播放器并在手机端先旋回竖屏，待屏幕转正后再 pop，
-  /// 彻底消除退出时下层详情页横屏拉伸/重影鬼影撕裂！
+  /// 优雅退场：
+  /// 1. 先切纯黑全屏遮幕并等待 2 个完整 GPU 帧落盘，确保系统旋转快照绝不拍到视频画面与控件（根治半屏 HBO 残影）；
+  /// 2. 触发横转竖，并在全屏纯黑态下等待系统 ~320ms 窗口旋转动画完全结束（黑叠黑 100% 无缝隐形，根治半屏斜黑块）；
+  /// 3. 最后 pop 路由，由 PlayerPageRoute 在竖屏稳态下平滑淡出揭开详情页。
   Future<void> _exitPlayer() async {
     if (_exiting) return;
     _unlockHideTimer?.cancel();
@@ -312,25 +318,34 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
 
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      // 关键：等待两帧让纯黑遮幕真正提交到 GPU 合成器，避免 WindowManager 截到旧的播放帧
+      await WidgetsBinding.instance.endOfFrame;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+
       final size = MediaQuery.sizeOf(context);
       final isPhone = size.shortestSide < 600;
+      final wasLandscape = size.width > size.height;
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
       if (isPhone) {
         await SystemChrome.setPreferredOrientations(const [
           DeviceOrientation.portraitUp,
         ]);
-        // 等待系统完成横转竖（通常 80–160ms，上限 240ms），确保 pop 瞬间详情页已是完美竖屏
-        if (size.width > size.height) {
-          final deadline = DateTime.now().add(const Duration(milliseconds: 240));
+        if (wasLandscape) {
+          final deadline =
+              DateTime.now().add(const Duration(milliseconds: 420));
           while (mounted && DateTime.now().isBefore(deadline)) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await Future<void>.delayed(const Duration(milliseconds: 16));
             if (!mounted) return;
             final cur = MediaQuery.sizeOf(context);
             if (cur.height > cur.width) {
-              // 再留一帧给系统合成器稳定
-              await Future<void>.delayed(const Duration(milliseconds: 24));
               break;
             }
+          }
+          // MagicOS / HyperOS / ColorOS 在尺寸翻转后仍有约 260ms 系统旋转叠加动画；
+          // 保持全屏纯黑直至系统旋转层彻底消散（黑叠黑零接缝），随后再平滑淡出到竖屏详情页
+          if (mounted) {
+            await Future<void>.delayed(const Duration(milliseconds: 260));
           }
         }
       } else {

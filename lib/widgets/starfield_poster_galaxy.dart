@@ -296,21 +296,25 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     );
   }
 
-  // 已完全聚合成错落海报墙：直接返回海报墙精确格位（0 虚化、0 压暗、0 倾角）
+  // 已完全聚合成错落海报墙：返回海报墙格位（高阶陀螺仪倾斜时附带细腻微视差与 3D 玻璃流光倾角）
   const maxStarfieldCards = 45;
   if (morphP >= 0.999) {
+    final hasWallTilt = enhancedEffects &&
+        (tiltOffset.dx.abs() > 0.002 || tiltOffset.dy.abs() > 0.002);
+    final colDepth =
+        _kColVelocityWeights[col % _kColVelocityWeights.length] * 4.2;
     return StarfieldWallCardPose(
       index: index,
-      centerX: targetX,
-      centerY: targetY,
+      centerX: targetX + (hasWallTilt ? tiltOffset.dx * 3.2 : 0.0),
+      centerY: targetY + (hasWallTilt ? tiltOffset.dy * colDepth : 0.0),
       scale: 1.0,
       opacity: 1.0,
       dimAmount: 0.0,
       zOrder: 0.2,
       interactive: true,
       blurSigma: 0.0,
-      tiltX: 0.0,
-      tiltY: 0.0,
+      tiltX: hasWallTilt ? tiltOffset.dx * 0.085 : 0.0,
+      tiltY: hasWallTilt ? tiltOffset.dy * 0.070 : 0.0,
       isEcho: false,
       itemIndex: itemIndex,
     );
@@ -414,18 +418,18 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     }
   }
 
-  // 陀螺仪 / 悬停裸眼 3D 景深视差：以中景焦平面 (z ≈ 0.52) 为支点，前景与远景反向分层位移
+  // 陀螺仪 + 加速度计裸眼 3D 景深视差：以中景焦平面 (z ≈ 0.50) 为支点，前景与深空大幅反向分层滑移
   double cardTiltX = 0.0;
   double cardTiltY = 0.0;
   if (enhancedEffects &&
-      morphFloatGate > 0.001 &&
       (tiltOffset.dx.abs() > 0.001 || tiltOffset.dy.abs() > 0.001)) {
-    final depthLever = (0.52 - spaceZ); // 前景 > 0，远景 < 0
-    spaceX += tiltOffset.dx * depthLever * 42.0 * morphFloatGate;
-    spaceY += tiltOffset.dy * depthLever * 34.0 * morphFloatGate;
-    final rotStrength = (1.0 - spaceZ * 0.45) * morphFloatGate;
-    cardTiltX = tiltOffset.dx * 0.085 * rotStrength;
-    cardTiltY = tiltOffset.dy * 0.072 * rotStrength;
+    final depthLever = (0.50 - spaceZ); // 前景 +0.38，远景 -0.42
+    spaceX += tiltOffset.dx * depthLever * 115.0 * morphFloatGate;
+    spaceY += tiltOffset.dy * depthLever * 88.0 * morphFloatGate;
+    final rotStrength =
+        (1.0 - spaceZ * 0.42) * (0.38 + 0.62 * morphFloatGate);
+    cardTiltX = tiltOffset.dx * 0.22 * rotStrength;
+    cardTiltY = tiltOffset.dy * 0.18 * rotStrength;
   }
 
   // 阶段 1 (morphP 0.0 -> 0.45)：深空推进涌出感（深层微缩海报先向上浮起并提亮放大）
@@ -578,9 +582,14 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   bool _pickerOpen = false;
   double _lastMorphDistance = 540.0;
 
-  // 陀螺仪 / 悬停裸眼 3D 视差状态（-1..1）
+  // 加速度计（持续重力倾角，自适应任意躺/坐握持基准）+ 陀螺仪（手腕轻晃瞬时响应）双传感器融合（-1..1）
+  StreamSubscription<AccelerometerEvent>? _accelSub;
   StreamSubscription<GyroscopeEvent>? _gyroSub;
+  DateTime? _lastAccelTime;
   DateTime? _lastGyroTime;
+  Offset? _accelBase;
+  Offset _gravTilt = Offset.zero;
+  Offset _gyroKick = Offset.zero;
   Offset _targetTilt = Offset.zero;
   Offset _smoothTilt = Offset.zero;
 
@@ -627,8 +636,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       widget.isActive &&
       widget.items.isNotEmpty &&
       _previewItem == null &&
-      !_pickerOpen &&
-      _currentMorphP < 0.85;
+      !_pickerOpen;
 
   void _syncAmbientTicker() {
     if (!mounted) return;
@@ -647,27 +655,51 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   void _syncGyroSubscription() {
     if (!mounted) return;
     if (_shouldListenGyro) {
+      if (_accelSub == null) {
+        _lastAccelTime = null;
+        _accelBase = null;
+        try {
+          _accelSub = accelerometerEventStream(
+            samplingPeriod: SensorInterval.gameInterval,
+          ).listen(
+            _onAccelEvent,
+            onError: (_) {
+              _accelSub?.cancel();
+              _accelSub = null;
+            },
+            cancelOnError: false,
+          );
+        } catch (_) {
+          _accelSub = null;
+        }
+      }
       if (_gyroSub == null) {
         _lastGyroTime = null;
         try {
           _gyroSub = gyroscopeEventStream(
-            samplingPeriod: const Duration(milliseconds: 25),
+            samplingPeriod: SensorInterval.gameInterval,
           ).listen(
             _onGyroEvent,
             onError: (_) {
               _gyroSub?.cancel();
               _gyroSub = null;
             },
-            cancelOnError: true,
+            cancelOnError: false,
           );
         } catch (_) {
           _gyroSub = null;
         }
       }
     } else {
+      _accelSub?.cancel();
+      _accelSub = null;
       _gyroSub?.cancel();
       _gyroSub = null;
+      _lastAccelTime = null;
       _lastGyroTime = null;
+      _accelBase = null;
+      _gravTilt = Offset.zero;
+      _gyroKick = Offset.zero;
       if (_targetTilt != Offset.zero || _smoothTilt != Offset.zero) {
         _targetTilt = Offset.zero;
         _smoothTilt = Offset.zero;
@@ -675,19 +707,60 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     }
   }
 
+  void _updateCombinedSensorTilt() {
+    final next = Offset(
+      (_gravTilt.dx + _gyroKick.dx).clamp(-1.0, 1.0),
+      (_gravTilt.dy + _gyroKick.dy).clamp(-1.0, 1.0),
+    );
+    // 死区滤波：手机平放静止时过滤微弱底噪，避免无效唤醒高刷帧
+    if ((next - _targetTilt).distance > 0.004 ||
+        (_smoothTilt - next).distance > 0.006) {
+      _targetTilt = next;
+      _ensureSpringRunning();
+    }
+  }
+
+  void _onAccelEvent(AccelerometerEvent e) {
+    if (!mounted || !_shouldListenGyro) return;
+    if (!e.x.isFinite || !e.y.isFinite) return;
+    final now = DateTime.now();
+    final dt = _lastAccelTime == null
+        ? 0.020
+        : (now.difference(_lastAccelTime!).inMicroseconds / 1e6)
+            .clamp(0.005, 0.12);
+    _lastAccelTime = now;
+
+    final raw = Offset(e.x, e.y);
+    if (_accelBase == null) {
+      _accelBase = raw;
+      return;
+    }
+    // 慢速自适应握持姿态基准（约 4.5s 时间常数）：无论躺着、斜靠还是直立握持都自动居中，
+    // 而歪转手机 12°~18° (~2.1 m/s²) 时可持续保持饱满的裸眼 3D 偏移
+    final baseAlpha = (1.0 - math.exp(-dt * 0.22)).clamp(0.001, 0.06);
+    _accelBase = Offset.lerp(_accelBase!, raw, baseAlpha);
+
+    final dx = (-(raw.dx - _accelBase!.dx) / 2.15).clamp(-1.0, 1.0);
+    final dy = ((raw.dy - _accelBase!.dy) / 2.35).clamp(-1.0, 1.0);
+    _gravTilt = Offset(dx, dy);
+    _updateCombinedSensorTilt();
+  }
+
   void _onGyroEvent(GyroscopeEvent e) {
     if (!mounted || !_shouldListenGyro) return;
+    if (!e.x.isFinite || !e.y.isFinite) return;
     final now = DateTime.now();
     final dt = _lastGyroTime == null
-        ? 0.025
+        ? 0.020
         : (now.difference(_lastGyroTime!).inMicroseconds / 1e6)
             .clamp(0.005, 0.08);
     _lastGyroTime = now;
-    // 弹簧阻尼积分角速度：无论躺着还是坐着拿手机都免校准自然跟随
-    final nx = (_targetTilt.dx + e.y * dt * 0.72).clamp(-1.0, 1.0);
-    final ny = (_targetTilt.dy + e.x * dt * 0.72).clamp(-1.0, 1.0);
-    _targetTilt = Offset(nx, ny);
-    _ensureSpringRunning();
+    // 陀螺仪负责手腕轻晃瞬间的灵敏推进感，与加速度计持续重力倾角互补融合
+    _gyroKick = Offset(
+      (_gyroKick.dx + e.y * dt * 2.35).clamp(-0.75, 0.75),
+      (_gyroKick.dy + e.x * dt * 2.35).clamp(-0.75, 0.75),
+    );
+    _updateCombinedSensorTilt();
   }
 
   void _ensureSpringRunning() {
@@ -722,17 +795,22 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       dirty = true;
     }
 
-    // 2. 陀螺仪 / 悬停倾角平滑插值与轻柔回中
+    // 2. 双传感器融合 / 桌面悬停倾角平滑插值
     if (widget.enhancedEffects && widget.gyroParallaxEnabled) {
-      // 移动端陀螺仪缓慢回中，桌面悬停由指针位置直接决定
-      if (_gyroSub != null) {
-        final decay = math.exp(-dt * 2.1);
-        _targetTilt = Offset(_targetTilt.dx * decay, _targetTilt.dy * decay);
-        if (_targetTilt.distance < 0.003) _targetTilt = Offset.zero;
+      if (_gyroKick != Offset.zero) {
+        final kickDecay = math.exp(-dt * 3.2);
+        _gyroKick = Offset(_gyroKick.dx * kickDecay, _gyroKick.dy * kickDecay);
+        if (_gyroKick.distance < 0.003) _gyroKick = Offset.zero;
+        if (_accelSub != null || _gyroSub != null) {
+          _targetTilt = Offset(
+            (_gravTilt.dx + _gyroKick.dx).clamp(-1.0, 1.0),
+            (_gravTilt.dy + _gyroKick.dy).clamp(-1.0, 1.0),
+          );
+        }
       }
-      final lerpFactor = (1.0 - math.exp(-dt * 10.0)).clamp(0.05, 0.65);
+      final lerpFactor = (1.0 - math.exp(-dt * 14.0)).clamp(0.06, 0.72);
       final nextTilt = Offset.lerp(_smoothTilt, _targetTilt, lerpFactor)!;
-      if ((nextTilt - _smoothTilt).distance > 0.001) {
+      if ((nextTilt - _smoothTilt).distance > 0.0015) {
         _smoothTilt = nextTilt;
         dirty = true;
       } else if (_targetTilt == Offset.zero && _smoothTilt != Offset.zero) {
@@ -742,6 +820,8 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     } else if (_smoothTilt != Offset.zero) {
       _smoothTilt = Offset.zero;
       _targetTilt = Offset.zero;
+      _gravTilt = Offset.zero;
+      _gyroKick = Offset.zero;
       dirty = true;
     }
 
@@ -846,6 +926,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
 
   @override
   void dispose() {
+    _accelSub?.cancel();
     _gyroSub?.cancel();
     _hintFadeTimer?.cancel();
     _springTicker?.dispose();
@@ -1118,7 +1199,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                                 : 0.0),
                         opacity: starOpacity,
                         clusterIntensity: clusterGlow,
-                        panOffset: tilt * 0.65,
+                        panOffset: -tilt * 1.15,
                         starCount: widget.enhancedEffects ? 124 : 96,
                         nebulaIntensity: nebulaStrength,
                         nebulaPhase: ambientPhase,
@@ -1356,6 +1437,31 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
             if (!selected && pose.dimAmount > 0.02)
               ColoredBox(
                 color: Colors.black.withValues(alpha: pose.dimAmount),
+              ),
+            if (widget.enhancedEffects &&
+                (pose.tiltX.abs() + pose.tiltY.abs()) > 0.012)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment(
+                      (-1.1 - pose.tiltX * 3.8).clamp(-1.8, 0.2),
+                      (-1.1 - pose.tiltY * 3.8).clamp(-1.8, 0.2),
+                    ),
+                    end: Alignment(
+                      (1.1 - pose.tiltX * 3.8).clamp(-0.2, 1.8),
+                      (1.1 - pose.tiltY * 3.8).clamp(-0.2, 1.8),
+                    ),
+                    colors: [
+                      Colors.transparent,
+                      Colors.white.withValues(
+                        alpha: ((pose.tiltX.abs() + pose.tiltY.abs()) * 0.52)
+                            .clamp(0.0, 0.16),
+                      ),
+                      Colors.transparent,
+                    ],
+                    stops: const [0.18, 0.50, 0.82],
+                  ),
+                ),
               ),
           ],
         ),
