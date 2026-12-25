@@ -20,9 +20,10 @@ class _StarSeed {
   final Color tint;
 }
 
-/// 极低功耗纯黑深空针尖星尘背景：
+/// 极低功耗纯黑深空针尖星尘背景（高阶模式下叠加缓慢呼吸极光星云与微弱流星流光）：
 /// - 静止态下配合 RepaintBoundary 仅光栅化一次，零后台 Ticker 耗电；
-/// - [clusterIntensity] (0..1) 用于还原由深空星海向 5 列海报墙收拢过程中底部的梦幻星团微粒感。
+/// - [clusterIntensity] (0..1) 用于还原由深空星海向多列海报墙收拢过程中底部的梦幻星团微粒感；
+/// - [nebulaIntensity] (0..1) 启用 OLED 级极暗影院星云极光底幕。
 class StarfieldBackdrop extends StatelessWidget {
   const StarfieldBackdrop({
     super.key,
@@ -32,6 +33,11 @@ class StarfieldBackdrop extends StatelessWidget {
     this.clusterIntensity = 0.0,
     this.panOffset = Offset.zero,
     this.starCount = 108,
+    this.nebulaIntensity = 0.0,
+    this.nebulaPhase = 0.0,
+    this.nebulaPrimary = const Color(0xFF1D4ED8),
+    this.nebulaSecondary = const Color(0xFF4338CA),
+    this.showShootingStars = false,
   });
 
   final double drift;
@@ -42,6 +48,13 @@ class StarfieldBackdrop extends StatelessWidget {
   final double clusterIntensity;
   final Offset panOffset;
   final int starCount;
+
+  /// 高阶模式动态深空极光星云强度（0.0 = 纯黑省电，1.0 = 完整极光呼吸）
+  final double nebulaIntensity;
+  final double nebulaPhase;
+  final Color nebulaPrimary;
+  final Color nebulaSecondary;
+  final bool showShootingStars;
 
   static final List<_StarSeed> _seeds = _generateSeeds(128);
   static final List<_StarSeed> _clusterSeeds = _generateClusterSeeds(96);
@@ -92,7 +105,9 @@ class StarfieldBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (opacity <= 0.01 && clusterIntensity <= 0.01) {
+    if (opacity <= 0.01 &&
+        clusterIntensity <= 0.01 &&
+        nebulaIntensity <= 0.01) {
       return const SizedBox.shrink();
     }
     return RepaintBoundary(
@@ -107,6 +122,11 @@ class StarfieldBackdrop extends StatelessWidget {
             opacity: opacity,
             clusterIntensity: clusterIntensity.clamp(0.0, 1.0),
             panOffset: panOffset,
+            nebulaIntensity: nebulaIntensity.clamp(0.0, 1.0),
+            nebulaPhase: nebulaPhase,
+            nebulaPrimary: nebulaPrimary,
+            nebulaSecondary: nebulaSecondary,
+            showShootingStars: showShootingStars,
           ),
           size: Size.infinite,
         ),
@@ -125,6 +145,11 @@ class _StarfieldPainter extends CustomPainter {
     required this.opacity,
     required this.clusterIntensity,
     required this.panOffset,
+    required this.nebulaIntensity,
+    required this.nebulaPhase,
+    required this.nebulaPrimary,
+    required this.nebulaSecondary,
+    required this.showShootingStars,
   });
 
   final List<_StarSeed> seeds;
@@ -135,12 +160,72 @@ class _StarfieldPainter extends CustomPainter {
   final double opacity;
   final double clusterIntensity;
   final Offset panOffset;
+  final double nebulaIntensity;
+  final double nebulaPhase;
+  final Color nebulaPrimary;
+  final Color nebulaSecondary;
+  final bool showShootingStars;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final cx = size.width * 0.5;
     final cy = size.height * 0.46;
+
+    // 1. 高阶模式动态深空极光星云底幕（极低明度 OLED 级氛围呼吸，随陀螺仪轻柔漂移）
+    if (nebulaIntensity > 0.015) {
+      final breath = 0.84 + 0.16 * math.sin(nebulaPhase * 2.0);
+      final maxSide = math.max(size.width, size.height);
+
+      final c1 = Offset(
+        cx +
+            (0.28 +
+                    math.cos(nebulaPhase) * 0.13 +
+                    panOffset.dx * 0.14) *
+                size.width,
+        cy +
+            (-0.24 +
+                    math.sin(nebulaPhase) * 0.09 +
+                    panOffset.dy * 0.10) *
+                size.height,
+      );
+      final r1 = maxSide * 0.58;
+      final p1 = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            nebulaPrimary.withValues(alpha: 0.22 * nebulaIntensity * breath),
+            nebulaPrimary.withValues(alpha: 0.07 * nebulaIntensity * breath),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.48, 1.0],
+        ).createShader(Rect.fromCircle(center: c1, radius: r1));
+      canvas.drawCircle(c1, r1, p1);
+
+      final c2 = Offset(
+        cx +
+            (-0.30 +
+                    math.sin(nebulaPhase) * 0.12 -
+                    panOffset.dx * 0.12) *
+                size.width,
+        cy +
+            (0.30 +
+                    math.cos(nebulaPhase) * 0.10 -
+                    panOffset.dy * 0.10) *
+                size.height,
+      );
+      final r2 = maxSide * 0.54;
+      final p2 = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            nebulaSecondary.withValues(alpha: 0.19 * nebulaIntensity * breath),
+            nebulaSecondary.withValues(alpha: 0.06 * nebulaIntensity * breath),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.50, 1.0],
+        ).createShader(Rect.fromCircle(center: c2, radius: r2));
+      canvas.drawCircle(c2, r2, p2);
+    }
+
     final paint = Paint()..style = PaintingStyle.fill;
 
     for (var i = 0; i < count; i++) {
@@ -150,8 +235,8 @@ class _StarfieldPainter extends CustomPainter {
       final effectiveZ = 0.12 + z * 0.88;
       final persp = 1.0 / (0.34 + effectiveZ * 1.15);
 
-      final px = cx + (s.x + panOffset.dx * 0.25) * size.width * 0.48 * persp;
-      final py = cy + (s.y + panOffset.dy * 0.25) * size.height * 0.48 * persp;
+      final px = cx + (s.x + panOffset.dx * 0.28) * size.width * 0.48 * persp;
+      final py = cy + (s.y + panOffset.dy * 0.28) * size.height * 0.48 * persp;
       if (px < -2 || px > size.width + 2 || py < -2 || py > size.height + 2) {
         continue;
       }
@@ -164,6 +249,27 @@ class _StarfieldPainter extends CustomPainter {
       paint.color = s.tint.withValues(alpha: alpha);
       final r = s.radius * (0.65 + depthFade * 0.48);
       canvas.drawCircle(Offset(px, py), r, paint);
+    }
+
+    // 2. 高阶模式偶发微弱流星微尘（克制短尾，2π 周期内仅闪现两次）
+    if (showShootingStars && opacity > 0.15) {
+      final norm = (nebulaPhase / (math.pi * 2.0)) % 1.0;
+      _paintShootingStar(
+        canvas,
+        size,
+        progress: (norm - 0.14) / 0.09,
+        start: Offset(size.width * 0.82, size.height * 0.14),
+        delta: Offset(-size.width * 0.36, size.height * 0.16),
+        alphaScale: opacity,
+      );
+      _paintShootingStar(
+        canvas,
+        size,
+        progress: (norm - 0.66) / 0.08,
+        start: Offset(size.width * 0.26, size.height * 0.09),
+        delta: Offset(size.width * 0.32, size.height * 0.18),
+        alphaScale: opacity * 0.85,
+      );
     }
 
     if (clusterIntensity > 0.02) {
@@ -186,6 +292,32 @@ class _StarfieldPainter extends CustomPainter {
     }
   }
 
+  void _paintShootingStar(
+    Canvas canvas,
+    Size size, {
+    required double progress,
+    required Offset start,
+    required Offset delta,
+    required double alphaScale,
+  }) {
+    if (progress <= 0.0 || progress >= 1.0) return;
+    final head = start + delta * progress;
+    final tail = start + delta * math.max(0.0, progress - 0.24);
+    final env = math.sin(progress * math.pi).clamp(0.0, 1.0);
+    final a = (env * 0.42 * alphaScale).clamp(0.0, 0.5);
+    if (a < 0.02) return;
+    final p = Paint()
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round
+      ..shader = LinearGradient(
+        colors: [
+          Colors.transparent,
+          const Color(0xFFE0F2FE).withValues(alpha: a),
+        ],
+      ).createShader(Rect.fromPoints(tail, head));
+    canvas.drawLine(tail, head, p);
+  }
+
   @override
   bool shouldRepaint(covariant _StarfieldPainter oldDelegate) {
     return oldDelegate.drift != drift ||
@@ -193,7 +325,12 @@ class _StarfieldPainter extends CustomPainter {
         oldDelegate.opacity != opacity ||
         oldDelegate.clusterIntensity != clusterIntensity ||
         oldDelegate.panOffset != panOffset ||
-        oldDelegate.count != count;
+        oldDelegate.count != count ||
+        oldDelegate.nebulaIntensity != nebulaIntensity ||
+        oldDelegate.nebulaPhase != nebulaPhase ||
+        oldDelegate.nebulaPrimary != nebulaPrimary ||
+        oldDelegate.nebulaSecondary != nebulaSecondary ||
+        oldDelegate.showShootingStars != showShootingStars;
   }
 }
 

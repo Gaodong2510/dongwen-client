@@ -10,7 +10,7 @@ void main() {
     final versions = AppChangelog.entries.map((e) => e.version).toList();
     expect(versions.toSet().length, versions.length);
     expect(versions, contains(AppVersion.version));
-    expect(versions.first, '2.2.21');
+    expect(versions.first, '2.2.22');
     expect(AppChangelog.entries.first.unreleased, isFalse);
     List<int> parse(String v) => v.split('.').map(int.parse).toList();
     for (var i = 1; i < versions.length; i++) {
@@ -37,15 +37,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('更新日志'), findsOneWidget);
+    expect(find.text('v2.2.22'), findsOneWidget);
     expect(find.text('v2.2.21'), findsOneWidget);
-    expect(find.text('v2.2.20'), findsOneWidget);
     expect(find.text('待发布'), findsNothing);
     expect(find.text('当前版本'), findsOneWidget);
 
-    await tester.drag(find.byType(ListView), const Offset(0, -420));
-    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('v2.2.18'), 300);
     expect(find.text('v2.2.18'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('v2.2.17'), 300);
     expect(find.text('v2.2.17'), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('AI 翻译目前因服务端'), 240);
     expect(find.textContaining('AI 翻译目前因服务端'), findsOneWidget);
   });
 }

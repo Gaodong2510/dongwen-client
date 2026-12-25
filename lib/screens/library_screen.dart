@@ -26,6 +26,7 @@ class LibraryScreen extends StatefulWidget {
     this.initialLibrary,
     this.initialFavoritesOnly = false,
     this.isActive = true,
+    this.entryToken = 0,
   });
 
   final AppState appState;
@@ -34,6 +35,9 @@ class LibraryScreen extends StatefulWidget {
 
   /// 当前片库 Tab 是否处于前台可见状态，用于控制星海漫游功耗与入场动效时机
   final bool isActive;
+
+  /// 首页点击媒体库或重置入口时递增，确保必触发星海深空入场动效
+  final int entryToken;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -46,11 +50,31 @@ class _LibraryScreenState extends State<LibraryScreen>
 
   List<MediaLibrary> _libraries = [];
   String? _selectedLibId;
-  String _sortBy = 'DateCreated';
+  String _sortBy = 'DateLastContentAdded';
+  bool _userPickedSort = false;
   bool _onlyFavorites = false;
-  bool _galaxyMode = false;
+  bool _galaxyMode = true;
+  int _galaxyEntryToken = 0;
   int _convergenceSeed = 0;
   bool _pendingConvergence = false;
+
+  String _defaultSortForLibrary(MediaLibrary? lib) {
+    if (!_onlyFavorites &&
+        lib != null &&
+        lib.collectionType.toLowerCase() == 'movies') {
+      return 'PremiereDate';
+    }
+    return 'DateLastContentAdded';
+  }
+
+  MediaLibrary? _findLibraryById(String? id) {
+    if (id == null) return null;
+    for (final l in _libraries) {
+      if (l.id == id) return l;
+    }
+    if (widget.initialLibrary?.id == id) return widget.initialLibrary;
+    return null;
+  }
 
   final List<MediaItem> _items = [];
   int _totalCount = 0;
@@ -68,6 +92,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
     _selectedLibId = widget.initialLibrary?.id;
     _onlyFavorites = widget.initialFavoritesOnly;
+    _sortBy = _defaultSortForLibrary(widget.initialLibrary);
     _scrollCtrl.addListener(_onScroll);
     widget.appState.addListener(_onStateChanged);
     _initLoad();
@@ -79,9 +104,20 @@ class _LibraryScreenState extends State<LibraryScreen>
     final libChanged = widget.initialLibrary?.id != oldWidget.initialLibrary?.id;
     final favChanged =
         widget.initialFavoritesOnly != oldWidget.initialFavoritesOnly;
-    if (libChanged || favChanged) {
+    final entryTriggered = widget.entryToken != oldWidget.entryToken;
+    if (entryTriggered || libChanged || favChanged) {
       _selectedLibId = widget.initialLibrary?.id;
       _onlyFavorites = widget.initialFavoritesOnly;
+      if (!_userPickedSort) {
+        _sortBy = _defaultSortForLibrary(
+          widget.initialLibrary ?? _findLibraryById(_selectedLibId),
+        );
+      }
+      if (entryTriggered) {
+        // 从首页点击媒体库进入时，默认切入星海影院视图并重播深空入场动效
+        _galaxyMode = true;
+        _galaxyEntryToken++;
+      }
       _reloadItems();
     } else if (!oldWidget.isActive &&
         widget.isActive &&
@@ -145,8 +181,12 @@ class _LibraryScreenState extends State<LibraryScreen>
   void _onStateChanged() {
     if (widget.appState.sessionEpoch != _loadedEpoch) {
       _selectedLibId = null;
+      _userPickedSort = false;
+      _sortBy = 'DateLastContentAdded';
       _initLoad();
+      return;
     }
+    if (mounted) setState(() {});
   }
 
   void _onScroll() {
@@ -164,7 +204,12 @@ class _LibraryScreenState extends State<LibraryScreen>
     try {
       final libs = await adapter.getLibraries();
       if (!mounted) return;
-      setState(() => _libraries = libs);
+      setState(() {
+        _libraries = libs;
+        if (!_userPickedSort) {
+          _sortBy = _defaultSortForLibrary(_activeLibrary);
+        }
+      });
     } catch (_) {}
     await _reloadItems();
   }
@@ -230,13 +275,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     }
   }
 
-  MediaLibrary? get _activeLibrary {
-    if (_selectedLibId == null) return null;
-    for (final l in _libraries) {
-      if (l.id == _selectedLibId) return l;
-    }
-    return null;
-  }
+  MediaLibrary? get _activeLibrary => _findLibraryById(_selectedLibId);
 
   String get _pageTitle {
     if (_onlyFavorites) return '我的收藏';
@@ -284,19 +323,34 @@ class _LibraryScreenState extends State<LibraryScreen>
               onlyFavorites: _onlyFavorites,
               sortBy: _sortBy,
               loading: _loading,
+              enhancedEffects: widget.appState.settings.starfieldCinemaEffects,
+              gyroParallaxEnabled:
+                  widget.appState.settings.starfieldGyroParallax,
+              entryToken: _galaxyEntryToken,
               onSelectLibrary: (id) {
                 setState(() {
                   _onlyFavorites = false;
                   _selectedLibId = id;
+                  if (!_userPickedSort) {
+                    _sortBy = _defaultSortForLibrary(_findLibraryById(id));
+                  }
                 });
                 _reloadItems();
               },
               onSelectFavorites: () {
-                setState(() => _onlyFavorites = true);
+                setState(() {
+                  _onlyFavorites = true;
+                  if (!_userPickedSort) {
+                    _sortBy = 'DateLastContentAdded';
+                  }
+                });
                 _reloadItems();
               },
               onChangeSort: (v) {
-                setState(() => _sortBy = v);
+                setState(() {
+                  _userPickedSort = true;
+                  _sortBy = v;
+                });
                 _reloadItems();
               },
               onExitGalaxy: () {
@@ -462,12 +516,16 @@ class _LibraryScreenState extends State<LibraryScreen>
                                 ),
                                 items: const [
                                   DropdownMenuItem(
-                                    value: 'DateCreated',
-                                    child: Text('最新入库'),
+                                    value: 'DateLastContentAdded',
+                                    child: Text('最新更新'),
                                   ),
                                   DropdownMenuItem(
                                     value: 'PremiereDate',
-                                    child: Text('上映年份'),
+                                    child: Text('上映时间'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'DateCreated',
+                                    child: Text('最新入库'),
                                   ),
                                   DropdownMenuItem(
                                     value: 'CommunityRating',
@@ -480,7 +538,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                                 ],
                                 onChanged: (v) {
                                   if (v == null) return;
-                                  setState(() => _sortBy = v);
+                                  setState(() {
+                                    _userPickedSort = true;
+                                    _sortBy = v;
+                                  });
                                   _reloadItems();
                                 },
                               ),
@@ -633,6 +694,9 @@ class _LibraryScreenState extends State<LibraryScreen>
         setState(() {
           _onlyFavorites = false;
           _selectedLibId = id;
+          if (!_userPickedSort) {
+            _sortBy = _defaultSortForLibrary(_findLibraryById(id));
+          }
         });
         _reloadItems();
       },

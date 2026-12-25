@@ -39,6 +39,7 @@ class _MainShellState extends State<MainShell> {
   int _index = 0;
   MediaLibrary? _jumpLibrary;
   bool _jumpFavoritesOnly = false;
+  int _libraryEntryToken = 0;
   List<MediaLibrary> _sidebarLibraries = [];
   int _loadedEpoch = -1;
   Timer? _updateCheckTimer;
@@ -120,6 +121,7 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _jumpLibrary = lib;
       _jumpFavoritesOnly = favoritesOnly;
+      _libraryEntryToken++;
       _index = 1;
     });
   }
@@ -181,6 +183,7 @@ class _MainShellState extends State<MainShell> {
         initialLibrary: _jumpLibrary,
         initialFavoritesOnly: _jumpFavoritesOnly,
         isActive: _index == 1,
+        entryToken: _libraryEntryToken,
       ),
       if (_hasDongwenPortal)
         RequestHubScreen(

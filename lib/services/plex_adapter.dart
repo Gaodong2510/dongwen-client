@@ -231,6 +231,8 @@ class PlexAdapter implements MediaServerAdapter {
         'audienceRating:${sortOrder == 'Ascending' ? 'asc' : 'desc'}',
       'PremiereDate' =>
         'originallyAvailableAt:${sortOrder == 'Ascending' ? 'asc' : 'desc'}',
+      'DateLastContentAdded' =>
+        'updatedAt:${sortOrder == 'Ascending' ? 'asc' : 'desc'}',
       _ => 'addedAt:${sortOrder == 'Ascending' ? 'asc' : 'desc'}',
     };
 

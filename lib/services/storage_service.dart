@@ -24,6 +24,8 @@ class PlayerSettings {
     this.danmakuSpeed = 1.0,
     this.danmakuCustomApi = '',
     this.autoPipOnBackground = true,
+    this.starfieldCinemaEffects = true,
+    this.starfieldGyroParallax = true,
   });
 
   final bool hardwareDecode;
@@ -60,6 +62,12 @@ class PlayerSettings {
   /// 切后台自动进入画中画（Android 8+）
   final bool autoPipOnBackground;
 
+  /// 星海 / 海报墙高阶影院视效（光学景深拉焦、动态星云极光、列差视差弹性；关闭为省电轻量模式）
+  final bool starfieldCinemaEffects;
+
+  /// 手机陀螺仪裸眼 3D 景深视差（仅在高阶视效开启时生效）
+  final bool starfieldGyroParallax;
+
   PlayerSettings copyWith({
     bool? hardwareDecode,
     int? bufferSizeMb,
@@ -78,6 +86,8 @@ class PlayerSettings {
     double? danmakuSpeed,
     String? danmakuCustomApi,
     bool? autoPipOnBackground,
+    bool? starfieldCinemaEffects,
+    bool? starfieldGyroParallax,
   }) {
     return PlayerSettings(
       hardwareDecode: hardwareDecode ?? this.hardwareDecode,
@@ -97,6 +107,10 @@ class PlayerSettings {
       danmakuSpeed: danmakuSpeed ?? this.danmakuSpeed,
       danmakuCustomApi: danmakuCustomApi ?? this.danmakuCustomApi,
       autoPipOnBackground: autoPipOnBackground ?? this.autoPipOnBackground,
+      starfieldCinemaEffects:
+          starfieldCinemaEffects ?? this.starfieldCinemaEffects,
+      starfieldGyroParallax:
+          starfieldGyroParallax ?? this.starfieldGyroParallax,
     );
   }
 
@@ -126,6 +140,8 @@ class PlayerSettings {
       danmakuSpeed: (json['danmakuSpeed'] as num?)?.toDouble() ?? 1.0,
       danmakuCustomApi: (json['danmakuCustomApi'] as String?) ?? '',
       autoPipOnBackground: json['autoPipOnBackground'] != false,
+      starfieldCinemaEffects: json['starfieldCinemaEffects'] != false,
+      starfieldGyroParallax: json['starfieldGyroParallax'] != false,
     );
   }
 
@@ -148,6 +164,8 @@ class PlayerSettings {
         'danmakuSpeed': danmakuSpeed,
         'danmakuCustomApi': danmakuCustomApi,
         'autoPipOnBackground': autoPipOnBackground,
+        'starfieldCinemaEffects': starfieldCinemaEffects,
+        'starfieldGyroParallax': starfieldGyroParallax,
       };
 }
 

@@ -282,11 +282,87 @@ void main() {
         expect(colTops.toSet().length, 5);
       },
     );
+
+    test(
+      'adaptive columns scale 3/4/5 for small/medium/large libraries, and optical rack-focus + 3D tilt parallax settle to 0 on wall',
+      () {
+        final small = StarfieldWallMetrics.forViewport(
+          const Size(390, 844),
+          itemCount: 8,
+        );
+        final medium = StarfieldWallMetrics.forViewport(
+          const Size(390, 844),
+          itemCount: 18,
+        );
+        final large = StarfieldWallMetrics.forViewport(
+          const Size(390, 844),
+          itemCount: 50,
+        );
+        expect(small.columns, 3);
+        expect(medium.columns, 4);
+        expect(large.columns, 5);
+        expect(small.cardWidth, greaterThan(medium.cardWidth));
+        expect(medium.cardWidth, greaterThan(large.cardWidth));
+
+        // Optical Rack Focus: deep midground card is blurred at scroll == 0 when enhancedEffects is on,
+        // sharp (0.0) when enhancedEffects is off, and sharp (0.0) once morphed into wall.
+        final deepEnhanced = computeStarfieldWallCardPose(
+          index: 20,
+          scrollPixels: 0.0,
+          metrics: large,
+          enhancedEffects: true,
+        );
+        final deepEco = computeStarfieldWallCardPose(
+          index: 20,
+          scrollPixels: 0.0,
+          metrics: large,
+          enhancedEffects: false,
+        );
+        final deepWall = computeStarfieldWallCardPose(
+          index: 20,
+          scrollPixels: large.morphScrollDistance,
+          metrics: large,
+          enhancedEffects: true,
+        );
+        expect(deepEnhanced.blurSigma, greaterThan(0.5));
+        expect(deepEco.blurSigma, 0.0);
+        expect(deepWall.blurSigma, 0.0);
+
+        // Gyroscope 3D parallax: foreground (z ~ 0.12) and deep space (z ~ 0.70) shift in opposite directions
+        final fgRest = computeStarfieldWallCardPose(
+          index: 0,
+          scrollPixels: 0.0,
+          metrics: large,
+          tiltOffset: Offset.zero,
+        );
+        final fgTilted = computeStarfieldWallCardPose(
+          index: 0,
+          scrollPixels: 0.0,
+          metrics: large,
+          tiltOffset: const Offset(1.0, 0.0),
+        );
+        final bgRest = computeStarfieldWallCardPose(
+          index: 22,
+          scrollPixels: 0.0,
+          metrics: large,
+          tiltOffset: Offset.zero,
+        );
+        final bgTilted = computeStarfieldWallCardPose(
+          index: 22,
+          scrollPixels: 0.0,
+          metrics: large,
+          tiltOffset: const Offset(1.0, 0.0),
+        );
+        expect(fgTilted.centerX - fgRest.centerX, greaterThan(5.0));
+        expect(bgTilted.centerX - bgRest.centerX, lessThan(-2.0));
+        expect(fgTilted.tiltX, greaterThan(0.01));
+      },
+    );
   });
 
   group('LibraryScreen & StarfieldPosterGalaxy scroll-morph flow', () {
     testWidgets(
-      'enters minimalist Starfield view, scrolls into 5-column poster wall, previews a poster on tap, and exits to grid',
+      'opens in Starfield mode by default, supports smart sort & library switching, morphs to wall, and toggles grid',
       (tester) async {
         final adapter = _FakeLibraryAdapter(_sampleItems(50));
         final appState = _FakeAppState(adapter);
@@ -300,17 +376,15 @@ void main() {
           ),
         );
 
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('library_grid_view')), findsOneWidget);
-
-        // Enter Starfield view (ambient floating runs on top starfield view)
-        await tester.tap(find.byKey(const ValueKey('library_galaxy_toggle')));
+        // LibraryScreen now defaults directly to Starfield view (no longer grid by default)
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 420));
+        await tester.pump(const Duration(milliseconds: 450));
         expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
           findsOneWidget,
         );
+        // Default sort for All/Series is DateLastContentAdded (最新更新)
+        expect(adapter.lastSortBy, 'DateLastContentAdded');
         // Symmetric top capsules: left library switcher + right grid exit
         expect(find.byKey(const ValueKey('galaxy_library_btn')), findsOneWidget);
         expect(find.byKey(const ValueKey('galaxy_exit_btn')), findsOneWidget);
@@ -337,7 +411,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.binding.hasScheduledFrame, isFalse);
 
-        // Switch to '电影' without leaving Starfield mode
+        // Switch to '电影' (collectionType: movies) -> smart default sort switches to PremiereDate (上映时间)!
         await tester.tap(
           find.byKey(const ValueKey('galaxy_lib_option_lib_movies')),
         );
@@ -352,6 +426,7 @@ void main() {
           findsOneWidget,
         );
         expect(adapter.lastParentId, 'lib_movies');
+        expect(adapter.lastSortBy, 'PremiereDate');
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('galaxy_library_btn')),
@@ -360,7 +435,7 @@ void main() {
           findsOneWidget,
         );
 
-        // Also test changing sort order via the glass picker
+        // Also test manually changing sort order via the glass picker
         await tester.tap(find.byKey(const ValueKey('galaxy_library_btn')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 260));
@@ -377,7 +452,7 @@ void main() {
           const Offset(0, -680),
         );
         await tester.pumpAndSettle();
-        // Once morphed into the 5-column poster wall, ambient ticker stops (0 FPS idle)
+        // Once morphed into the 5-column poster wall and column spring settles, 0 FPS idle
         expect(tester.binding.hasScheduledFrame, isFalse);
 
         // Tap a poster on the assembled 5-column wall -> opens quick preview card
@@ -419,15 +494,24 @@ void main() {
           findsNothing,
         );
 
-        // Exit back to standard 3-column grid
+        // Exit to optional standard 3-column grid
         await tester.tap(find.byKey(const ValueKey('galaxy_exit_btn')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('library_grid_view')), findsOneWidget);
+
+        // Re-enter Starfield from grid toggle
+        await tester.tap(find.byKey(const ValueKey('library_galaxy_toggle')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 420));
+        expect(
+          find.byKey(const ValueKey('starfield_poster_galaxy')),
+          findsOneWidget,
+        );
       },
     );
 
     testWidgets(
-      'StarfieldPosterGalaxy stops ambient ticker when inactive or morphed into wall (zero idle drain)',
+      'StarfieldPosterGalaxy power-saving mode (enhancedEffects: false) settles to 0 FPS even at top starfield',
       (tester) async {
         final items = _sampleItems(30);
         await tester.pumpWidget(
@@ -439,7 +523,9 @@ void main() {
                 imageHeaders: const {},
                 title: '全部片库',
                 totalCount: items.length,
-                isActive: false,
+                isActive: true,
+                enhancedEffects: false,
+                gyroParallaxEnabled: false,
                 onExitGalaxy: () {},
                 onOpenDetail: (_) {},
               ),
