@@ -110,28 +110,113 @@ class StarfieldBackdrop extends StatelessWidget {
         nebulaIntensity <= 0.01) {
       return const SizedBox.shrink();
     }
-    return RepaintBoundary(
-      child: IgnorePointer(
-        child: CustomPaint(
-          painter: _StarfieldPainter(
-            seeds: _seeds,
-            clusterSeeds: _clusterSeeds,
-            count: starCount.clamp(16, _seeds.length),
-            drift: drift,
-            twinklePhase: twinklePhase,
-            opacity: opacity,
-            clusterIntensity: clusterIntensity.clamp(0.0, 1.0),
-            panOffset: panOffset,
-            nebulaIntensity: nebulaIntensity.clamp(0.0, 1.0),
-            nebulaPhase: nebulaPhase,
-            nebulaPrimary: nebulaPrimary,
-            nebulaSecondary: nebulaSecondary,
-            showShootingStars: showShootingStars,
+
+    final hasStars = opacity > 0.01 || clusterIntensity > 0.01;
+    final hasNebula = nebulaIntensity > 0.015;
+    final Widget? starLayer = hasStars
+        ? RepaintBoundary(
+            child: CustomPaint(
+              painter: _StarfieldPainter(
+                seeds: _seeds,
+                clusterSeeds: _clusterSeeds,
+                count: starCount.clamp(16, _seeds.length),
+                drift: drift,
+                twinklePhase: twinklePhase,
+                opacity: opacity,
+                clusterIntensity: clusterIntensity.clamp(0.0, 1.0),
+                panOffset: panOffset,
+                nebulaPhase: nebulaPhase,
+                showShootingStars: showShootingStars,
+              ),
+              size: Size.infinite,
+            ),
+          )
+        : null;
+
+    if (!hasNebula) {
+      return starLayer != null
+          ? IgnorePointer(child: starLayer)
+          : const SizedBox.shrink();
+    }
+
+    // 极光星云静态光栅化一次（RepaintBoundary 缓存 GPU 纹理），每帧仅通过合成器平移与呼吸透明度驱动，
+    // 彻底消除每帧 800 万像素的全屏 RadialGradient 着色器重绘开销
+    final breath = 0.84 + 0.16 * math.sin(nebulaPhase * 2.0);
+    final nebAlpha = (nebulaIntensity * breath).clamp(0.0, 1.0);
+    final nebDx = math.cos(nebulaPhase) * 22.0 + panOffset.dx * 28.0;
+    final nebDy = math.sin(nebulaPhase) * 16.0 + panOffset.dy * 20.0;
+
+    return IgnorePointer(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Opacity(
+            opacity: nebAlpha,
+            child: Transform.translate(
+              offset: Offset(nebDx, nebDy),
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _StaticNebulaPainter(
+                    primary: nebulaPrimary,
+                    secondary: nebulaSecondary,
+                  ),
+                  size: Size.infinite,
+                ),
+              ),
+            ),
           ),
-          size: Size.infinite,
-        ),
+          if (starLayer != null) starLayer,
+        ],
       ),
     );
+  }
+}
+
+/// 仅在切换片库主题色时绘制一次的静态极光星云纹理层（0 每帧着色器开销）
+class _StaticNebulaPainter extends CustomPainter {
+  const _StaticNebulaPainter({
+    required this.primary,
+    required this.secondary,
+  });
+
+  final Color primary;
+  final Color secondary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final maxSide = math.max(size.width, size.height);
+
+    final c1 = Offset(size.width * 0.78, size.height * 0.24);
+    final r1 = maxSide * 0.58;
+    final p1 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          primary.withValues(alpha: 0.22),
+          primary.withValues(alpha: 0.07),
+          Colors.transparent,
+        ],
+        stops: const [0.0, 0.48, 1.0],
+      ).createShader(Rect.fromCircle(center: c1, radius: r1));
+    canvas.drawCircle(c1, r1, p1);
+
+    final c2 = Offset(size.width * 0.20, size.height * 0.76);
+    final r2 = maxSide * 0.54;
+    final p2 = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          secondary.withValues(alpha: 0.19),
+          secondary.withValues(alpha: 0.06),
+          Colors.transparent,
+        ],
+        stops: const [0.0, 0.50, 1.0],
+      ).createShader(Rect.fromCircle(center: c2, radius: r2));
+    canvas.drawCircle(c2, r2, p2);
+  }
+
+  @override
+  bool shouldRepaint(covariant _StaticNebulaPainter oldDelegate) {
+    return oldDelegate.primary != primary || oldDelegate.secondary != secondary;
   }
 }
 
@@ -145,10 +230,7 @@ class _StarfieldPainter extends CustomPainter {
     required this.opacity,
     required this.clusterIntensity,
     required this.panOffset,
-    required this.nebulaIntensity,
     required this.nebulaPhase,
-    required this.nebulaPrimary,
-    required this.nebulaSecondary,
     required this.showShootingStars,
   });
 
@@ -160,10 +242,7 @@ class _StarfieldPainter extends CustomPainter {
   final double opacity;
   final double clusterIntensity;
   final Offset panOffset;
-  final double nebulaIntensity;
   final double nebulaPhase;
-  final Color nebulaPrimary;
-  final Color nebulaSecondary;
   final bool showShootingStars;
 
   @override
@@ -171,60 +250,6 @@ class _StarfieldPainter extends CustomPainter {
     if (size.isEmpty) return;
     final cx = size.width * 0.5;
     final cy = size.height * 0.46;
-
-    // 1. 高阶模式动态深空极光星云底幕（极低明度 OLED 级氛围呼吸，随陀螺仪轻柔漂移）
-    if (nebulaIntensity > 0.015) {
-      final breath = 0.84 + 0.16 * math.sin(nebulaPhase * 2.0);
-      final maxSide = math.max(size.width, size.height);
-
-      final c1 = Offset(
-        cx +
-            (0.28 +
-                    math.cos(nebulaPhase) * 0.13 +
-                    panOffset.dx * 0.14) *
-                size.width,
-        cy +
-            (-0.24 +
-                    math.sin(nebulaPhase) * 0.09 +
-                    panOffset.dy * 0.10) *
-                size.height,
-      );
-      final r1 = maxSide * 0.58;
-      final p1 = Paint()
-        ..shader = RadialGradient(
-          colors: [
-            nebulaPrimary.withValues(alpha: 0.22 * nebulaIntensity * breath),
-            nebulaPrimary.withValues(alpha: 0.07 * nebulaIntensity * breath),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.48, 1.0],
-        ).createShader(Rect.fromCircle(center: c1, radius: r1));
-      canvas.drawCircle(c1, r1, p1);
-
-      final c2 = Offset(
-        cx +
-            (-0.30 +
-                    math.sin(nebulaPhase) * 0.12 -
-                    panOffset.dx * 0.12) *
-                size.width,
-        cy +
-            (0.30 +
-                    math.cos(nebulaPhase) * 0.10 -
-                    panOffset.dy * 0.10) *
-                size.height,
-      );
-      final r2 = maxSide * 0.54;
-      final p2 = Paint()
-        ..shader = RadialGradient(
-          colors: [
-            nebulaSecondary.withValues(alpha: 0.19 * nebulaIntensity * breath),
-            nebulaSecondary.withValues(alpha: 0.06 * nebulaIntensity * breath),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.50, 1.0],
-        ).createShader(Rect.fromCircle(center: c2, radius: r2));
-      canvas.drawCircle(c2, r2, p2);
-    }
 
     final paint = Paint()..style = PaintingStyle.fill;
 
@@ -251,7 +276,7 @@ class _StarfieldPainter extends CustomPainter {
       canvas.drawCircle(Offset(px, py), r, paint);
     }
 
-    // 2. 高阶模式偶发微弱流星微尘（克制短尾，2π 周期内仅闪现两次）
+    // 偶发微弱流星微尘（克制短尾，2π 周期内仅闪现两次）
     if (showShootingStars && opacity > 0.15) {
       final norm = (nebulaPhase / (math.pi * 2.0)) % 1.0;
       _paintShootingStar(
@@ -326,10 +351,7 @@ class _StarfieldPainter extends CustomPainter {
         oldDelegate.clusterIntensity != clusterIntensity ||
         oldDelegate.panOffset != panOffset ||
         oldDelegate.count != count ||
-        oldDelegate.nebulaIntensity != nebulaIntensity ||
         oldDelegate.nebulaPhase != nebulaPhase ||
-        oldDelegate.nebulaPrimary != nebulaPrimary ||
-        oldDelegate.nebulaSecondary != nebulaSecondary ||
         oldDelegate.showShootingStars != showShootingStars;
   }
 }

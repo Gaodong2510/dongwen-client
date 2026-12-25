@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.24',
+      date: '2026-12-25',
+      items: [
+        '大幅优化片库星海与海报墙 120Hz 满帧流畅度：将光学焦外散景模糊与圆角描边一次性预烘焙进 GPU 纹理缓存（动画与晃动过程中 0 次实时高斯模糊、0 次实时圆角裁剪），极光星云改为独立静态缓存纹理层仅做合成器平移，所有海报卡改为固定布局 + 纯 Matrix4 合成器变换（每帧 0 布局重排）',
+        '彻底根治陀螺仪晃动微卡与阶梯顿挫：改用硬件传感器微秒级时间戳消除事件突发尖峰，合并为单一主 vsync 时钟并采用解析解二阶临界阻尼弹簧平滑插值，72Hz 传感器输入无缝丝滑喂满 120Hz 高刷屏',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.23',
       date: '2026-12-25',
       items: [

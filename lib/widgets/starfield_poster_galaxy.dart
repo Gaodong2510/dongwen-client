@@ -202,18 +202,18 @@ class StarfieldWallCardPose {
 /// 严格分布在屏幕不同象限与左右出血边缘，彻底杜绝大海报在屏幕中间叠成一团。
 const List<({double nx, double ny, double scale, double alpha, double z})>
     _kForegroundAnchors = [
-  // 右上偏中主视觉卡（对标参考视频首帧《得闲谨制》位置与比例：仅约 1.34 倍单列宽 ≈ 92px）
-  (nx: 0.74, ny: 0.37, scale: 1.34, alpha: 0.98, z: 0.12),
+  // 右上偏中主视觉卡（alpha 1.0 免除前景大卡 Opacity saveLayer 离屏缓冲开销）
+  (nx: 0.74, ny: 0.37, scale: 1.34, alpha: 1.0, z: 0.12),
   // 左侧中段独立卡
-  (nx: 0.19, ny: 0.52, scale: 0.86, alpha: 0.94, z: 0.22),
+  (nx: 0.19, ny: 0.52, scale: 0.86, alpha: 1.0, z: 0.22),
   // 右下独立卡
-  (nx: 0.77, ny: 0.69, scale: 0.92, alpha: 0.95, z: 0.18),
+  (nx: 0.77, ny: 0.69, scale: 0.92, alpha: 1.0, z: 0.18),
   // 中下偏左卡
-  (nx: 0.40, ny: 0.84, scale: 0.78, alpha: 0.92, z: 0.26),
+  (nx: 0.40, ny: 0.84, scale: 0.78, alpha: 1.0, z: 0.26),
   // 左边缘半出血卡（营造全画幅无界空间感）
-  (nx: 0.01, ny: 0.36, scale: 0.70, alpha: 0.80, z: 0.30),
+  (nx: 0.01, ny: 0.36, scale: 0.70, alpha: 0.86, z: 0.30),
   // 右边缘半出血卡
-  (nx: 0.98, ny: 0.52, scale: 0.74, alpha: 0.82, z: 0.28),
+  (nx: 0.98, ny: 0.52, scale: 0.74, alpha: 0.88, z: 0.28),
 ];
 
 /// 12 个中景星座分区锚点，散落在前景之间的深空留白处（微缩精致尺寸 0.38x..0.56x）。
@@ -296,8 +296,8 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     );
   }
 
-  // 已完全聚合成错落海报墙：返回海报墙格位（高阶陀螺仪倾斜时附带细腻微视差与 3D 玻璃流光倾角）
-  const maxStarfieldCards = 45;
+  // 已完全聚合成错落海报墙：返回海报墙格位（高阶陀螺仪倾斜时附带细腻微视差与 3D 倾角）
+  const maxStarfieldCards = 30;
   if (morphP >= 0.999) {
     final hasWallTilt = enhancedEffects &&
         (tiltOffset.dx.abs() > 0.002 || tiltOffset.dy.abs() > 0.002);
@@ -313,22 +313,22 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
       zOrder: 0.2,
       interactive: true,
       blurSigma: 0.0,
-      tiltX: hasWallTilt ? tiltOffset.dx * 0.085 : 0.0,
-      tiltY: hasWallTilt ? tiltOffset.dy * 0.070 : 0.0,
+      tiltX: hasWallTilt ? tiltOffset.dx * 0.075 : 0.0,
+      tiltY: hasWallTilt ? tiltOffset.dy * 0.062 : 0.0,
       isEcho: false,
       itemIndex: itemIndex,
     );
   }
 
   if (index >= maxStarfieldCards) {
-    // 第 45 张之后的卡片在接近海报墙成型时从底部柔和补位进入网格
-    final lateT = ((morphP - 0.65) / 0.35).clamp(0.0, 1.0);
+    // 第 30 张之后的卡片在接近海报墙成型时从底部柔和补位进入网格
+    final lateT = ((morphP - 0.62) / 0.38).clamp(0.0, 1.0);
     final eased = Curves.easeOutCubic.transform(lateT);
     return StarfieldWallCardPose(
       index: index,
       centerX: targetX,
-      centerY: targetY + (1.0 - eased) * 64.0,
-      scale: 0.86 + 0.14 * eased,
+      centerY: targetY + (1.0 - eased) * 56.0,
+      scale: 0.88 + 0.12 * eased,
       opacity: eased,
       dimAmount: 0.0,
       zOrder: 0.5,
@@ -582,23 +582,30 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   bool _pickerOpen = false;
   double _lastMorphDistance = 540.0;
 
-  // 加速度计（持续重力倾角，自适应任意躺/坐握持基准）+ 陀螺仪（手腕轻晃瞬时响应）双传感器融合（-1..1）
+  // 加速度计（持续重力倾角）+ 陀螺仪（手腕瞬时响应）双传感器融合 + 二阶临界阻尼弹簧平滑器（120Hz 零拍频抖动）
   StreamSubscription<AccelerometerEvent>? _accelSub;
   StreamSubscription<GyroscopeEvent>? _gyroSub;
-  DateTime? _lastAccelTime;
-  DateTime? _lastGyroTime;
+  DateTime? _lastAccelHwTs;
+  DateTime? _lastGyroHwTs;
+  double _lastAmbientTickVal = 0.0;
   Offset? _accelBase;
   Offset _gravTilt = Offset.zero;
   Offset _gyroKick = Offset.zero;
   Offset _targetTilt = Offset.zero;
   Offset _smoothTilt = Offset.zero;
+  Offset _tiltVelocity = Offset.zero;
 
   // 海报墙胶片列差弹性状态（停下后指数衰减归零并自动停帧）
   double _lastScrollOffset = 0.0;
   double _columnVelOffset = 0.0;
 
   MediaItem? _previewItem;
+
+  /// 清晰圆角预烘焙 GPU 纹理缓存（RepaintBoundary 包裹在 ClipRRect 与细描边最外层，每帧 0 裁剪开销）
   final Map<String, Widget> _posterTileCache = <String, Widget>{};
+
+  /// 焦外散景预烘焙 GPU 纹理缓存（ImageFiltered.blur 仅首次光栅化 1 次，运动中 0 模糊着色器开销）
+  final Map<String, Widget> _softPosterTileCache = <String, Widget>{};
 
   /// 记录当前帧按由远到近排好序的可点击海报包围盒，用于视口点击精准命中
   List<_HitCandidate> _hitCandidates = const [];
@@ -642,25 +649,42 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     if (!mounted) return;
     if (_shouldAnimateAmbient) {
       if (!_ambientCtrl.isAnimating) {
+        _lastAmbientTickVal = _ambientCtrl.value;
         _ambientCtrl.repeat();
+      }
+      // _ambientCtrl 已在逐帧 vsync 驱动物理弹簧，停掉 _springTicker 杜绝双 Ticker 抢帧
+      if (_springTicker?.isActive ?? false) {
+        _springTicker!.stop();
       }
     } else {
       if (_ambientCtrl.isAnimating) {
         _ambientCtrl.stop();
       }
+      // 若在海报墙仍有残余列差速度或倾角未收敛，由单一 _springTicker 收尾后立即停帧
+      if (_hasPendingPhysics) {
+        _ensureSpringRunning();
+      }
     }
     _syncGyroSubscription();
   }
 
+  bool get _hasPendingPhysics =>
+      _columnVelOffset.abs() > 0.08 ||
+      _gyroKick.distance > 0.003 ||
+      (_smoothTilt - _targetTilt).distance > 0.0015 ||
+      _tiltVelocity.distance > 0.01;
+
   void _syncGyroSubscription() {
     if (!mounted) return;
     if (_shouldListenGyro) {
+      // ~72Hz 硬件采样配合二阶临界阻尼弹簧插值，完美喂满 120Hz 屏幕且不拥塞平台通道
+      const sensorPeriod = Duration(milliseconds: 14);
       if (_accelSub == null) {
-        _lastAccelTime = null;
+        _lastAccelHwTs = null;
         _accelBase = null;
         try {
           _accelSub = accelerometerEventStream(
-            samplingPeriod: SensorInterval.gameInterval,
+            samplingPeriod: sensorPeriod,
           ).listen(
             _onAccelEvent,
             onError: (_) {
@@ -674,10 +698,10 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
         }
       }
       if (_gyroSub == null) {
-        _lastGyroTime = null;
+        _lastGyroHwTs = null;
         try {
           _gyroSub = gyroscopeEventStream(
-            samplingPeriod: SensorInterval.gameInterval,
+            samplingPeriod: sensorPeriod,
           ).listen(
             _onGyroEvent,
             onError: (_) {
@@ -695,11 +719,12 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       _accelSub = null;
       _gyroSub?.cancel();
       _gyroSub = null;
-      _lastAccelTime = null;
-      _lastGyroTime = null;
+      _lastAccelHwTs = null;
+      _lastGyroHwTs = null;
       _accelBase = null;
       _gravTilt = Offset.zero;
       _gyroKick = Offset.zero;
+      _tiltVelocity = Offset.zero;
       if (_targetTilt != Offset.zero || _smoothTilt != Offset.zero) {
         _targetTilt = Offset.zero;
         _smoothTilt = Offset.zero;
@@ -713,8 +738,8 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       (_gravTilt.dy + _gyroKick.dy).clamp(-1.0, 1.0),
     );
     // 死区滤波：手机平放静止时过滤微弱底噪，避免无效唤醒高刷帧
-    if ((next - _targetTilt).distance > 0.004 ||
-        (_smoothTilt - next).distance > 0.006) {
+    if ((next - _targetTilt).distance > 0.003 ||
+        (_smoothTilt - next).distance > 0.005) {
       _targetTilt = next;
       _ensureSpringRunning();
     }
@@ -723,21 +748,20 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   void _onAccelEvent(AccelerometerEvent e) {
     if (!mounted || !_shouldListenGyro) return;
     if (!e.x.isFinite || !e.y.isFinite) return;
-    final now = DateTime.now();
-    final dt = _lastAccelTime == null
-        ? 0.020
-        : (now.difference(_lastAccelTime!).inMicroseconds / 1e6)
-            .clamp(0.005, 0.12);
-    _lastAccelTime = now;
+    // 使用硬件传感器微秒时间戳而非 Dart 墙钟时间，彻底免疫 UI 队列突发包导致的时间步长抖动
+    final hwTs = e.timestamp;
+    final dt = _lastAccelHwTs == null
+        ? 0.014
+        : (hwTs.difference(_lastAccelHwTs!).inMicroseconds / 1e6)
+            .clamp(0.004, 0.08);
+    _lastAccelHwTs = hwTs;
 
     final raw = Offset(e.x, e.y);
     if (_accelBase == null) {
       _accelBase = raw;
       return;
     }
-    // 慢速自适应握持姿态基准（约 4.5s 时间常数）：无论躺着、斜靠还是直立握持都自动居中，
-    // 而歪转手机 12°~18° (~2.1 m/s²) 时可持续保持饱满的裸眼 3D 偏移
-    final baseAlpha = (1.0 - math.exp(-dt * 0.22)).clamp(0.001, 0.06);
+    final baseAlpha = (1.0 - math.exp(-dt * 0.22)).clamp(0.001, 0.05);
     _accelBase = Offset.lerp(_accelBase!, raw, baseAlpha);
 
     final dx = (-(raw.dx - _accelBase!.dx) / 2.15).clamp(-1.0, 1.0);
@@ -749,22 +773,23 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   void _onGyroEvent(GyroscopeEvent e) {
     if (!mounted || !_shouldListenGyro) return;
     if (!e.x.isFinite || !e.y.isFinite) return;
-    final now = DateTime.now();
-    final dt = _lastGyroTime == null
-        ? 0.020
-        : (now.difference(_lastGyroTime!).inMicroseconds / 1e6)
-            .clamp(0.005, 0.08);
-    _lastGyroTime = now;
-    // 陀螺仪负责手腕轻晃瞬间的灵敏推进感，与加速度计持续重力倾角互补融合
+    final hwTs = e.timestamp;
+    final dt = _lastGyroHwTs == null
+        ? 0.014
+        : (hwTs.difference(_lastGyroHwTs!).inMicroseconds / 1e6)
+            .clamp(0.004, 0.06);
+    _lastGyroHwTs = hwTs;
     _gyroKick = Offset(
-      (_gyroKick.dx + e.y * dt * 2.35).clamp(-0.75, 0.75),
-      (_gyroKick.dy + e.x * dt * 2.35).clamp(-0.75, 0.75),
+      (_gyroKick.dx + e.y * dt * 2.25).clamp(-0.75, 0.75),
+      (_gyroKick.dy + e.x * dt * 2.25).clamp(-0.75, 0.75),
     );
     _updateCombinedSensorTilt();
   }
 
   void _ensureSpringRunning() {
     if (!mounted || !widget.enhancedEffects) return;
+    // 若 _ambientCtrl 已在逐帧 vsync 运行，则直接借用其帧回调推进弹簧，绝不启动第二个 Ticker
+    if (_ambientCtrl.isAnimating) return;
     final ticker = _springTicker;
     if (ticker != null && !ticker.isActive) {
       _lastSpringElapsed = Duration.zero;
@@ -772,17 +797,8 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     }
   }
 
-  void _onSpringTick(Duration elapsed) {
-    if (!mounted) {
-      _springTicker?.stop();
-      return;
-    }
-    final dt = _lastSpringElapsed == Duration.zero
-        ? (1.0 / 60.0)
-        : ((elapsed - _lastSpringElapsed).inMicroseconds / 1e6)
-            .clamp(0.004, 0.05);
-    _lastSpringElapsed = elapsed;
-
+  /// 在单一 vsync 帧内推进二阶临界阻尼弹簧与列差回弹（C¹ 连续速度曲线，消除 50/72Hz 传感器进 120Hz 屏的阶梯顿挫）
+  bool _stepPhysics(double dt) {
     var dirty = false;
 
     // 1. 海报墙列差弹性指数衰减回正
@@ -795,12 +811,12 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       dirty = true;
     }
 
-    // 2. 双传感器融合 / 桌面悬停倾角平滑插值
+    // 2. 二阶临界阻尼弹簧（omega = 18.0）平滑驱动 3D 倾角，速度连续无折角
     if (widget.enhancedEffects && widget.gyroParallaxEnabled) {
       if (_gyroKick != Offset.zero) {
         final kickDecay = math.exp(-dt * 3.2);
         _gyroKick = Offset(_gyroKick.dx * kickDecay, _gyroKick.dy * kickDecay);
-        if (_gyroKick.distance < 0.003) _gyroKick = Offset.zero;
+        if (_gyroKick.distance < 0.0025) _gyroKick = Offset.zero;
         if (_accelSub != null || _gyroSub != null) {
           _targetTilt = Offset(
             (_gravTilt.dx + _gyroKick.dx).clamp(-1.0, 1.0),
@@ -808,24 +824,64 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
           );
         }
       }
-      final lerpFactor = (1.0 - math.exp(-dt * 14.0)).clamp(0.06, 0.72);
-      final nextTilt = Offset.lerp(_smoothTilt, _targetTilt, lerpFactor)!;
-      if ((nextTilt - _smoothTilt).distance > 0.0015) {
-        _smoothTilt = nextTilt;
+
+      const omega = 18.0;
+      final errX = _targetTilt.dx - _smoothTilt.dx;
+      final errY = _targetTilt.dy - _smoothTilt.dy;
+      if (errX.abs() > 0.0008 ||
+          errY.abs() > 0.0008 ||
+          _tiltVelocity.distance > 0.006) {
+        // 解析解精确步进临界阻尼弹簧：x(t+dt) = target + (x0 + (v0 + w*x0)*dt) * e^(-w*dt)，绝对稳定不发散
+        final expTerm = math.exp(-omega * dt);
+        final x0 = -errX;
+        final y0 = -errY;
+        final cX = _tiltVelocity.dx + omega * x0;
+        final cY = _tiltVelocity.dy + omega * y0;
+        final nx = _targetTilt.dx + (x0 + cX * dt) * expTerm;
+        final ny = _targetTilt.dy + (y0 + cY * dt) * expTerm;
+        final nvx = (cX - omega * (x0 + cX * dt)) * expTerm;
+        final nvy = (cY - omega * (y0 + cY * dt)) * expTerm;
+        _smoothTilt = Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0));
+        _tiltVelocity = Offset(nvx, nvy);
         dirty = true;
-      } else if (_targetTilt == Offset.zero && _smoothTilt != Offset.zero) {
-        _smoothTilt = Offset.zero;
+      } else if (_smoothTilt != _targetTilt || _tiltVelocity != Offset.zero) {
+        _smoothTilt = _targetTilt;
+        _tiltVelocity = Offset.zero;
         dirty = true;
       }
-    } else if (_smoothTilt != Offset.zero) {
+    } else if (_smoothTilt != Offset.zero || _tiltVelocity != Offset.zero) {
       _smoothTilt = Offset.zero;
       _targetTilt = Offset.zero;
       _gravTilt = Offset.zero;
       _gyroKick = Offset.zero;
+      _tiltVelocity = Offset.zero;
       dirty = true;
     }
 
-    if (dirty) {
+    return dirty;
+  }
+
+  void _onAmbientTick() {
+    if (!mounted) return;
+    var deltaVal = _ambientCtrl.value - _lastAmbientTickVal;
+    _lastAmbientTickVal = _ambientCtrl.value;
+    if (deltaVal < 0) deltaVal += 1.0;
+    final dt = (deltaVal * 36.0).clamp(0.004, 0.05);
+    _stepPhysics(dt);
+  }
+
+  void _onSpringTick(Duration elapsed) {
+    if (!mounted || _ambientCtrl.isAnimating) {
+      _springTicker?.stop();
+      return;
+    }
+    final dt = _lastSpringElapsed == Duration.zero
+        ? (1.0 / 120.0)
+        : ((elapsed - _lastSpringElapsed).inMicroseconds / 1e6)
+            .clamp(0.004, 0.05);
+    _lastSpringElapsed = elapsed;
+
+    if (_stepPhysics(dt)) {
       _physicsTick.value++;
     } else {
       _springTicker?.stop();
@@ -842,11 +898,11 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    // 图一深空失重漂浮呼吸周期（36s 整数倍闭环，星尘推进与海报漂浮 0 跳帧；成墙/省电模式自动停帧）
+    // 图一深空失重漂浮呼吸周期（36s 整数倍闭环，并作为单一主 vsync 时钟同步驱动二阶陀螺仪弹簧）
     _ambientCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 36),
-    );
+    )..addListener(_onAmbientTick);
     if (widget.isActive) {
       _introCtrl.forward();
     } else {
@@ -872,6 +928,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       _columnVelOffset = 0.0;
       _targetTilt = Offset.zero;
       _smoothTilt = Offset.zero;
+      _tiltVelocity = Offset.zero;
     }
 
     final entryTriggered = widget.entryToken != oldWidget.entryToken;
@@ -890,6 +947,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       _previewItem = null;
       if (filterChanged || headChanged) {
         _posterTileCache.clear();
+        _softPosterTileCache.clear();
       }
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.jumpTo(0.0);
@@ -900,6 +958,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
       }
     } else if (filterChanged || headChanged) {
       _posterTileCache.clear();
+      _softPosterTileCache.clear();
       _previewItem = null;
       if (_scrollCtrl.hasClients) {
         // 留在片库内点左上角切分类时：原本在海报墙就保持在海报墙顶部，在星海就保持星海顶部
@@ -993,13 +1052,62 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     _syncAmbientTicker();
   }
 
+  /// 清晰圆角预烘焙 GPU 纹理层（RepaintBoundary 在最外层：圆角裁剪与细描边只光栅化一次，动画帧 0 裁剪开销）
   Widget _cachedPosterSurface(MediaItem item, int decodeWidth) {
     return _posterTileCache.putIfAbsent(item.id, () {
+      const radius = 6.5;
       return RepaintBoundary(
-        child: _CleanWallPosterSurface(
-          item: item,
-          imageHeaders: widget.imageHeaders,
-          memCacheWidth: decodeWidth,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.09),
+              width: 0.5,
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            child: _CleanWallPosterSurface(
+              item: item,
+              imageHeaders: widget.imageHeaders,
+              memCacheWidth: decodeWidth,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  /// 焦外散景预烘焙 GPU 纹理层（ImageFiltered.blur 仅在加载时渲染 1 次并缓存为 GPU 纹理，120Hz 运动中 0 模糊开销！）
+  Widget _cachedSoftPosterSurface(MediaItem item, int decodeWidth) {
+    return _softPosterTileCache.putIfAbsent(item.id, () {
+      const radius = 6.5;
+      final softDecodeW = (decodeWidth * 0.55).round().clamp(96, 200);
+      Widget inner = _CleanWallPosterSurface(
+        item: item,
+        imageHeaders: widget.imageHeaders,
+        memCacheWidth: softDecodeW,
+      );
+      if (!kIsWeb && defaultTargetPlatform != TargetPlatform.linux) {
+        inner = ImageFiltered(
+          imageFilter: ImageFilter.blur(
+            sigmaX: 1.75,
+            sigmaY: 1.75,
+            tileMode: TileMode.decal,
+          ),
+          child: inner,
+        );
+      }
+      return RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              inner,
+              ColoredBox(color: Colors.black.withValues(alpha: 0.24)),
+            ],
+          ),
         ),
       );
     });
@@ -1116,14 +1224,14 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                         1;
                     final maxIdx = math.min(
                       count,
-                      math.max(45, (maxWallRow + 1) * metrics.columns),
+                      math.max(30, (maxWallRow + 1) * metrics.columns),
                     );
 
                     for (var i = 0; i < maxIdx; i++) {
                       if (morphP >= 0.999) {
                         final r = i ~/ metrics.columns;
                         if (r < minWallRow || r > maxWallRow) continue;
-                      } else if (i >= 45) {
+                      } else if (i >= 30) {
                         final r = i ~/ metrics.columns;
                         if (r > maxWallRow) continue;
                       }
@@ -1151,8 +1259,8 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                     }
 
                     // 少片分类（如追新 13–23 部 / 儿童 8 部）：图一深空态用极暗虚化剪影补足远景纵深，成墙前自动消融
-                    if (count < 24 && morphP < 0.72) {
-                      final echoTarget = math.min(30, count + 14);
+                    if (count < 20 && morphP < 0.72) {
+                      final echoTarget = math.min(24, count + 10);
                       for (var slot = count; slot < echoTarget; slot++) {
                         final echoPose = computeStarfieldWallCardPose(
                           index: slot,
@@ -1411,108 +1519,111 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     final cardW = metrics.cardWidth;
     final cardH = metrics.cardHeight;
     final effectiveScale = pose.scale * (0.92 + 0.08 * introT);
+    // 将深空压暗直接折算进单层硬件透明度（纯黑深空底色上视觉等价，彻底省掉每卡 Stack + ColoredBox + saveLayer！）
+    final dimFactor = selected ? 1.0 : (1.0 - pose.dimAmount * 0.68);
     final effectiveOpacity =
-        ((selected ? 1.0 : pose.opacity) * introT).clamp(0.0, 1.0);
-    const radius = 6.5;
+        ((selected ? 1.0 : pose.opacity) * dimFactor * introT).clamp(0.0, 1.0);
 
-    Widget visual = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        border: selected
-            ? Border.all(
-                color: Colors.white.withValues(alpha: 0.82),
-                width: 1.2,
-              )
-            : Border.all(
-                color: Colors.white.withValues(alpha: 0.09),
-                width: 0.5,
-              ),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _cachedPosterSurface(item, decodeW),
-            if (!selected && pose.dimAmount > 0.02)
-              ColoredBox(
-                color: Colors.black.withValues(alpha: pose.dimAmount),
-              ),
-            if (widget.enhancedEffects &&
-                (pose.tiltX.abs() + pose.tiltY.abs()) > 0.012)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment(
-                      (-1.1 - pose.tiltX * 3.8).clamp(-1.8, 0.2),
-                      (-1.1 - pose.tiltY * 3.8).clamp(-1.8, 0.2),
-                    ),
-                    end: Alignment(
-                      (1.1 - pose.tiltX * 3.8).clamp(-0.2, 1.8),
-                      (1.1 - pose.tiltY * 3.8).clamp(-0.2, 1.8),
-                    ),
-                    colors: [
-                      Colors.transparent,
-                      Colors.white.withValues(
-                        alpha: ((pose.tiltX.abs() + pose.tiltY.abs()) * 0.52)
-                            .clamp(0.0, 0.16),
-                      ),
-                      Colors.transparent,
-                    ],
-                    stops: const [0.18, 0.50, 0.82],
+    // 光学景深拉焦：中远景使用一次性预烘焙好的散景 GPU 纹理，推进到近景/成墙后无缝切至锐利预烘焙纹理（每帧 0 模糊计算）
+    final useSoftTile =
+        widget.enhancedEffects && !selected && pose.blurSigma > 0.68;
+    Widget surface = useSoftTile
+        ? _cachedSoftPosterSurface(item, decodeW)
+        : _cachedPosterSurface(item, decodeW);
+
+    // 仅前景 6 张大卡或被点击高亮卡才叠加玻璃流光/高亮框，避免 30+ 微缩卡每帧创建渐变着色器
+    final tiltMag = pose.tiltX.abs() + pose.tiltY.abs();
+    final showHeroSheen = widget.enhancedEffects &&
+        !pose.isEcho &&
+        pose.index < 6 &&
+        tiltMag > 0.018;
+    if (selected || showHeroSheen) {
+      const radius = 6.5;
+      surface = Stack(
+        fit: StackFit.expand,
+        children: [
+          surface,
+          if (showHeroSheen)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                gradient: LinearGradient(
+                  begin: Alignment(
+                    (-1.1 - pose.tiltX * 3.6).clamp(-1.8, 0.2),
+                    (-1.1 - pose.tiltY * 3.6).clamp(-1.8, 0.2),
                   ),
+                  end: Alignment(
+                    (1.1 - pose.tiltX * 3.6).clamp(-0.2, 1.8),
+                    (1.1 - pose.tiltY * 3.6).clamp(-0.2, 1.8),
+                  ),
+                  colors: [
+                    Colors.transparent,
+                    Colors.white.withValues(
+                      alpha: (tiltMag * 0.48).clamp(0.0, 0.15),
+                    ),
+                    Colors.transparent,
+                  ],
+                  stops: const [0.20, 0.50, 0.80],
                 ),
               ),
-          ],
-        ),
-      ),
-    );
-
-    // 高阶光学景深拉焦（Rack Focus）：中远景焦外柔和虚化，聚合成墙时实时收焦变锐利
-    final allowOpticalBlur =
-        widget.enhancedEffects && !kIsWeb && defaultTargetPlatform != TargetPlatform.linux;
-    if (allowOpticalBlur && !selected && pose.blurSigma > 0.35) {
-      visual = ImageFiltered(
-        imageFilter: ImageFilter.blur(
-          sigmaX: pose.blurSigma,
-          sigmaY: pose.blurSigma,
-          tileMode: TileMode.decal,
-        ),
-        child: visual,
+            ),
+          if (selected)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  width: 1.2,
+                ),
+              ),
+            ),
+        ],
       );
     }
 
-    Widget transformed;
-    if (pose.tiltX.abs() > 0.002 || pose.tiltY.abs() > 0.002) {
-      final m = Matrix4.identity()
+    // 不透明度 >= 0.99 时完全跳过 Opacity 节点（前景焦点大卡与成型海报墙 100% 零 saveLayer！）
+    if (effectiveOpacity < 0.99) {
+      surface = Opacity(opacity: effectiveOpacity, child: surface);
+    }
+
+    // 固定 Positioned(left: 0, top: 0) 锁定布局约束，位移/缩放/3D 倾角全部合并进单次 Matrix4 合成器变换（每帧 0 布局重排！）
+    final hasTilt = pose.tiltX.abs() > 0.002 || pose.tiltY.abs() > 0.002;
+    final m = Matrix4.identity()
+      ..translateByDouble(pose.centerX, pose.centerY, 0.0, 1.0);
+    if (hasTilt) {
+      m
         ..setEntry(3, 2, 0.0011)
         ..rotateY(pose.tiltX)
-        ..rotateX(-pose.tiltY)
-        ..scaleByDouble(effectiveScale, effectiveScale, 1.0, 1.0);
-      transformed = Transform(
-        transform: m,
-        alignment: Alignment.center,
-        child: Opacity(opacity: effectiveOpacity, child: visual),
-      );
-    } else {
-      transformed = Transform.scale(
-        scale: effectiveScale,
-        alignment: Alignment.center,
-        child: Opacity(opacity: effectiveOpacity, child: visual),
-      );
+        ..rotateX(-pose.tiltY);
     }
+    m
+      ..scaleByDouble(effectiveScale, effectiveScale, 1.0, 1.0)
+      ..translateByDouble(-cardW * 0.5, -cardH * 0.5, 0.0, 1.0);
 
     return Positioned(
       key: ValueKey(
         pose.isEcho
-            ? 'galaxy_echo_${pose.index}_${item.id}'
-            : 'galaxy_slot_${pose.index}_${item.id}',
+            ? 'galaxy_pos_echo_${pose.index}_${item.id}'
+            : 'galaxy_pos_${pose.index}_${item.id}',
       ),
-      left: pose.centerX - cardW * 0.5,
-      top: pose.centerY - cardH * 0.5,
+      left: 0,
+      top: 0,
       width: cardW,
       height: cardH,
-      child: IgnorePointer(child: transformed),
+      child: IgnorePointer(
+        child: Transform(
+          transform: m,
+          alignment: Alignment.topLeft,
+          child: SizedBox.expand(
+            key: ValueKey(
+              pose.isEcho
+                  ? 'galaxy_echo_${pose.index}_${item.id}'
+                  : 'galaxy_slot_${pose.index}_${item.id}',
+            ),
+            child: surface,
+          ),
+        ),
+      ),
     );
   }
 
