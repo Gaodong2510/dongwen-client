@@ -13,6 +13,9 @@ class _FakeLibraryAdapter extends MediaServerAdapter {
   _FakeLibraryAdapter(this.items);
 
   final List<MediaItem> items;
+  String? lastParentId;
+  String lastSortBy = 'DateCreated';
+  bool? lastOnlyFavorites;
 
   @override
   ServerProfile get profile => const ServerProfile(
@@ -53,6 +56,9 @@ class _FakeLibraryAdapter extends MediaServerAdapter {
     bool? onlyFavorites,
     String? includeItemTypes,
   }) async {
+    lastParentId = parentId;
+    lastSortBy = sortBy;
+    lastOnlyFavorites = onlyFavorites;
     final slice = items.skip(startIndex).take(limit).toList();
     return PagedItems(items: slice, totalCount: items.length);
   }
@@ -168,23 +174,74 @@ void main() {
         expect(metrics.cardWidth, inInclusiveRange(60.0, 76.0));
 
         // Check initial starfield state (scroll == 0): all 6 foreground focal posters must be strictly disjoint
-        final fgRects = <Rect>[];
-        for (var i = 0; i < 6; i++) {
-          final pose = computeStarfieldWallCardPose(
+        // across the entire 0..2pi weightless floating cycle, and 0 / 2pi must wrap seamlessly.
+        const twoPi = 6.283185307179586;
+        for (var step = 0; step <= 12; step++) {
+          final phase = twoPi * (step / 12.0);
+          final fgRects = <Rect>[];
+          for (var i = 0; i < 6; i++) {
+            final pose = computeStarfieldWallCardPose(
+              index: i,
+              scrollPixels: 0.0,
+              metrics: metrics,
+              ambientPhase: phase,
+              ambientAmplitude: 1.0,
+            );
+            final rect = pose.boundsFor(metrics);
+            for (var j = 0; j < fgRects.length; j++) {
+              expect(
+                rect.overlaps(fgRects[j]),
+                isFalse,
+                reason:
+                    'Foreground card $i ($rect) must not overlap card $j (${fgRects[j]}) at phase=$phase',
+              );
+            }
+            fgRects.add(rect);
+          }
+        }
+
+        // Seamless loop continuity: ambientPhase == 0 and 2*pi produce identical poses
+        for (var i = 0; i < 30; i++) {
+          final p0 = computeStarfieldWallCardPose(
             index: i,
             scrollPixels: 0.0,
             metrics: metrics,
+            ambientPhase: 0.0,
+            ambientAmplitude: 1.0,
           );
-          final rect = pose.boundsFor(metrics);
-          for (var j = 0; j < fgRects.length; j++) {
-            expect(
-              rect.overlaps(fgRects[j]),
-              isFalse,
-              reason: 'Foreground card $i ($rect) must not overlap card $j (${fgRects[j]})',
-            );
-          }
-          fgRects.add(rect);
+          final pEnd = computeStarfieldWallCardPose(
+            index: i,
+            scrollPixels: 0.0,
+            metrics: metrics,
+            ambientPhase: twoPi,
+            ambientAmplitude: 1.0,
+          );
+          expect(pEnd.centerX, closeTo(p0.centerX, 1e-6));
+          expect(pEnd.centerY, closeTo(p0.centerY, 1e-6));
+          expect(pEnd.scale, closeTo(p0.scale, 1e-6));
+          expect(pEnd.opacity, closeTo(p0.opacity, 1e-6));
         }
+
+        // Confirm ambient floating actually moves cards when ambientAmplitude > 0
+        final a0 = computeStarfieldWallCardPose(
+          index: 0,
+          scrollPixels: 0.0,
+          metrics: metrics,
+          ambientPhase: 0.0,
+          ambientAmplitude: 1.0,
+        );
+        final aQuarter = computeStarfieldWallCardPose(
+          index: 0,
+          scrollPixels: 0.0,
+          metrics: metrics,
+          ambientPhase: twoPi * 0.25,
+          ambientAmplitude: 1.0,
+        );
+        expect(
+          (aQuarter.centerX - a0.centerX).abs() +
+              (aQuarter.centerY - a0.centerY).abs(),
+          greaterThan(2.0),
+        );
       },
     );
 
@@ -246,15 +303,73 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('library_grid_view')), findsOneWidget);
 
-        // Enter Starfield view
+        // Enter Starfield view (ambient floating runs on top starfield view)
         await tester.tap(find.byKey(const ValueKey('library_galaxy_toggle')));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 420));
         expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
           findsOneWidget,
         );
-        // Only minimalist exit capsule is present; no bulky title bar
+        // Symmetric top capsules: left library switcher + right grid exit
+        expect(find.byKey(const ValueKey('galaxy_library_btn')), findsOneWidget);
         expect(find.byKey(const ValueKey('galaxy_exit_btn')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('galaxy_library_btn')),
+            matching: find.text('全部片库'),
+          ),
+          findsOneWidget,
+        );
+        // Weightless breathing ticker is active while viewing the top starfield
+        expect(tester.binding.hasScheduledFrame, isTrue);
+
+        // Open frosted glass library picker right inside Starfield mode
+        await tester.tap(find.byKey(const ValueKey('galaxy_library_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          find.byKey(const ValueKey('galaxy_library_picker_sheet')),
+          findsOneWidget,
+        );
+        // Opening picker pauses background ambient ticker (0 FPS while sheet open)
+        await tester.pump(const Duration(milliseconds: 2600));
+        await tester.pumpAndSettle();
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        // Switch to '电影' without leaving Starfield mode
+        await tester.tap(
+          find.byKey(const ValueKey('galaxy_lib_option_lib_movies')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(
+          find.byKey(const ValueKey('galaxy_library_picker_sheet')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('starfield_poster_galaxy')),
+          findsOneWidget,
+        );
+        expect(adapter.lastParentId, 'lib_movies');
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('galaxy_library_btn')),
+            matching: find.text('电影'),
+          ),
+          findsOneWidget,
+        );
+
+        // Also test changing sort order via the glass picker
+        await tester.tap(find.byKey(const ValueKey('galaxy_library_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.tap(
+          find.byKey(const ValueKey('galaxy_sort_CommunityRating')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(adapter.lastSortBy, 'CommunityRating');
 
         // Scroll up to morph starfield into the 5-column staggered poster wall
         await tester.drag(
@@ -262,6 +377,8 @@ void main() {
           const Offset(0, -680),
         );
         await tester.pumpAndSettle();
+        // Once morphed into the 5-column poster wall, ambient ticker stops (0 FPS idle)
+        expect(tester.binding.hasScheduledFrame, isFalse);
 
         // Tap a poster on the assembled 5-column wall -> opens quick preview card
         final slotFinder = find.byWidgetPredicate(
@@ -310,7 +427,7 @@ void main() {
     );
 
     testWidgets(
-      'StarfieldPosterGalaxy settles to 0 FPS when idle (zero background battery drain)',
+      'StarfieldPosterGalaxy stops ambient ticker when inactive or morphed into wall (zero idle drain)',
       (tester) async {
         final items = _sampleItems(30);
         await tester.pumpWidget(
@@ -322,7 +439,7 @@ void main() {
                 imageHeaders: const {},
                 title: '全部片库',
                 totalCount: items.length,
-                isActive: true,
+                isActive: false,
                 onExitGalaxy: () {},
                 onOpenDetail: (_) {},
               ),
@@ -330,7 +447,6 @@ void main() {
           ),
         );
 
-        // After the 950ms intro fade-in and 2.4s whisper hint fade finish, zero frames remain scheduled!
         await tester.pump(const Duration(milliseconds: 2500));
         await tester.pumpAndSettle();
         expect(tester.binding.hasScheduledFrame, isFalse);

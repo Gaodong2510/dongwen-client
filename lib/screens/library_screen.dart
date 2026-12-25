@@ -279,6 +279,26 @@ class _LibraryScreenState extends State<LibraryScreen>
               title: _pageTitle,
               totalCount: _totalCount,
               isActive: widget.isActive,
+              libraries: _libraries,
+              selectedLibraryId: _selectedLibId,
+              onlyFavorites: _onlyFavorites,
+              sortBy: _sortBy,
+              loading: _loading,
+              onSelectLibrary: (id) {
+                setState(() {
+                  _onlyFavorites = false;
+                  _selectedLibId = id;
+                });
+                _reloadItems();
+              },
+              onSelectFavorites: () {
+                setState(() => _onlyFavorites = true);
+                _reloadItems();
+              },
+              onChangeSort: (v) {
+                setState(() => _sortBy = v);
+                _reloadItems();
+              },
               onExitGalaxy: () {
                 HapticFeedback.selectionClick();
                 setState(() => _galaxyMode = false);

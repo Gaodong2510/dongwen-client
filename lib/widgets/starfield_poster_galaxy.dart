@@ -186,6 +186,7 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
   required double scrollPixels,
   required StarfieldWallMetrics metrics,
   double ambientPhase = 0.0,
+  double ambientAmplitude = 0.0,
 }) {
   final cols = metrics.columns;
   final col = index % cols;
@@ -274,11 +275,39 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     tierDelay = 0.14 + (row * 0.028).clamp(0.0, 0.24);
   }
 
-  // 静止在顶部时极轻微失重呼吸浮动（仅几像素，聚合成墙过程中自动归零）
-  final floatFade = (1.0 - morphP * 2.2).clamp(0.0, 1.0);
-  if (floatFade > 0 && ambientPhase != 0.0) {
-    spaceY += math.sin(ambientPhase + index * 1.1) * 3.5 * floatFade;
-    spaceX += math.cos(ambientPhase * 0.8 + index * 1.7) * 2.0 * floatFade;
+  // 图一深空星海态分层失重漂浮呼吸（所有频率均为整数倍，2π 无缝闭环零跳帧；聚合成墙过程中平滑归零）
+  final floatFade = (1.0 - morphP * 1.8).clamp(0.0, 1.0) *
+      ambientAmplitude.clamp(0.0, 1.0);
+  if (floatFade > 0.001) {
+    final phaseA = index * 1.37 + 0.42;
+    final phaseB = index * 2.13 + 1.15;
+    final phaseC = index * 0.89 + 2.31;
+    if (index < _kForegroundAnchors.length) {
+      // 前景 6 张焦点大卡：克制轻柔的原地失重浮动 + 呼吸微缩，便于瞄准点击且严格保持零重叠
+      spaceY += math.sin(ambientPhase * 2.0 + phaseA) * 7.5 * floatFade;
+      spaceX += math.cos(ambientPhase + phaseB) * 4.5 * floatFade;
+      spaceScale *= 1.0 + math.sin(ambientPhase * 2.0 + phaseC) * 0.022 * floatFade;
+    } else if (index < _kForegroundAnchors.length + _kMidgroundAnchors.length) {
+      // 中景 12 张微缩卡：更舒展的深空流淌漂移 + 星光呼吸，衬托前景立体景深
+      spaceY += (math.sin(ambientPhase * 2.0 + phaseA) * 14.0 +
+              math.cos(ambientPhase + phaseB) * 5.0) *
+          floatFade;
+      spaceX += math.cos(ambientPhase + phaseB) * 10.5 * floatFade;
+      spaceScale *= 1.0 + math.sin(ambientPhase * 2.0 + phaseC) * 0.045 * floatFade;
+      spaceAlpha =
+          (spaceAlpha + math.sin(ambientPhase * 2.0 + phaseA) * 0.08 * floatFade)
+              .clamp(0.18, 0.92);
+    } else {
+      // 远景深空星团微缩卡：缓慢星尘浮升 + 明暗微烁
+      spaceY += (math.sin(ambientPhase + phaseA) * 19.0 +
+              math.cos(ambientPhase * 2.0 + phaseB) * 7.0) *
+          floatFade;
+      spaceX += math.cos(ambientPhase + phaseB) * 13.5 * floatFade;
+      spaceScale *= 1.0 + math.sin(ambientPhase * 2.0 + phaseC) * 0.075 * floatFade;
+      spaceAlpha =
+          (spaceAlpha + math.sin(ambientPhase * 3.0 + phaseA) * 0.10 * floatFade)
+              .clamp(0.08, 0.65);
+    }
   }
 
   // 阶段 1 (morphP 0.0 -> 0.45)：深空推进涌出感（深层微缩海报先向上浮起并提亮放大）
@@ -333,10 +362,11 @@ class _HitCandidate {
 
 /// 冬温「星海 → 5 列错落无字海报墙」沉浸视图（对标 PlutoFish 参考视频）：
 /// - 纯黑 `#000000` OLED 深空 + 针尖星尘 + 0° 严格垂直微缩海报
-/// - 首屏 6 张前景海报严格分区零重叠，中远景微缩星团错落留白
+/// - 首屏 6 张前景海报严格分区零重叠，停留图一深空态时呈现分层失重缓慢漂浮呼吸，中远景与星尘轻柔流动
 /// - 原生 120Hz `BouncingScrollPhysics` 滚动驱动：上滑由 3D 星海实时收拢拼成 5 列错落无字海报墙，
 ///   继续上滑无缝无限浏览全库，下滑随时散回深空星海
-/// - 极简无干扰界面：仅右上角保留一枚轻透「网格」退出胶囊，无多余遮挡按钮，空闲 0 FPS 零耗电
+/// - 成墙、切走 Tab、打开快览卡或选库面板时自动停帧（0 FPS 零额外耗电）
+/// - 顶部左右对称极简胶囊：左上「当前片库 ▾」一键弹深空毛玻璃选库面板（含收藏/排序），右上「网格」切回标准视图
 class StarfieldPosterGalaxy extends StatefulWidget {
   const StarfieldPosterGalaxy({
     super.key,
@@ -349,6 +379,14 @@ class StarfieldPosterGalaxy extends StatefulWidget {
     required this.onOpenDetail,
     this.onQuickPlay,
     this.onRequestMore,
+    this.libraries = const [],
+    this.selectedLibraryId,
+    this.onlyFavorites = false,
+    this.sortBy = 'DateCreated',
+    this.loading = false,
+    this.onSelectLibrary,
+    this.onSelectFavorites,
+    this.onChangeSort,
   });
 
   final List<MediaItem> items;
@@ -361,16 +399,29 @@ class StarfieldPosterGalaxy extends StatefulWidget {
   final ValueChanged<MediaItem>? onQuickPlay;
   final VoidCallback? onRequestMore;
 
+  /// 可选媒体库列表与当前筛选状态（用于左上角对称极简胶囊 + 深空毛玻璃选库面板）
+  final List<MediaLibrary> libraries;
+  final String? selectedLibraryId;
+  final bool onlyFavorites;
+  final String sortBy;
+  final bool loading;
+  final ValueChanged<String?>? onSelectLibrary;
+  final VoidCallback? onSelectFavorites;
+  final ValueChanged<String>? onChangeSort;
+
   @override
   State<StarfieldPosterGalaxy> createState() => _StarfieldPosterGalaxyState();
 }
 
 class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   final ScrollController _scrollCtrl = ScrollController();
   late final AnimationController _introCtrl;
+  late final AnimationController _ambientCtrl;
   Timer? _hintFadeTimer;
   bool _showWhisperHint = true;
+  bool _pickerOpen = false;
+  double _lastMorphDistance = 540.0;
 
   MediaItem? _previewItem;
   final Map<String, Widget> _posterTileCache = <String, Widget>{};
@@ -378,19 +429,61 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   /// 记录当前帧按由远到近排好序的可点击海报包围盒，用于视口点击精准命中
   List<_HitCandidate> _hitCandidates = const [];
 
+  bool get _canSwitchLibrary =>
+      widget.onSelectLibrary != null || widget.onSelectFavorites != null;
+
+  bool get _activeIsRemux {
+    if (widget.onlyFavorites || widget.selectedLibraryId == null) return false;
+    for (final lib in widget.libraries) {
+      if (lib.id == widget.selectedLibraryId) return lib.isRemuxLibrary;
+    }
+    return false;
+  }
+
+  double get _currentMorphP {
+    if (!_scrollCtrl.hasClients || _lastMorphDistance <= 0) return 0.0;
+    return (_scrollCtrl.offset / _lastMorphDistance).clamp(0.0, 1.0);
+  }
+
+  bool get _shouldAnimateAmbient =>
+      widget.isActive &&
+      widget.items.isNotEmpty &&
+      _previewItem == null &&
+      !_pickerOpen &&
+      _currentMorphP < 0.82;
+
+  void _syncAmbientTicker() {
+    if (!mounted) return;
+    if (_shouldAnimateAmbient) {
+      if (!_ambientCtrl.isAnimating) {
+        _ambientCtrl.repeat();
+      }
+    } else {
+      if (_ambientCtrl.isAnimating) {
+        _ambientCtrl.stop();
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    // 仅在刚切入星海视图时播放一段 950ms 的柔和深空浮现，结束后彻底停帧（0 FPS 空闲省电）
+    // 刚切入星海视图或切换分类时播放 900ms 柔和深空浮现
     _introCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 950),
+      duration: const Duration(milliseconds: 900),
+    );
+    // 图一深空失重漂浮呼吸周期（36s 整数倍闭环，星尘推进与海报漂浮 0 跳帧；成墙/后台自动停帧）
+    _ambientCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 36),
     );
     if (widget.isActive) {
       _introCtrl.forward();
     } else {
       _introCtrl.value = 1.0;
     }
+    _syncAmbientTicker();
     _scrollCtrl.addListener(_onScroll);
     _hintFadeTimer = Timer(const Duration(milliseconds: 2400), () {
       if (mounted && _showWhisperHint) {
@@ -405,15 +498,34 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     if (!widget.isActive && _introCtrl.isAnimating) {
       _introCtrl.stop();
     }
-    if (oldWidget.items.isNotEmpty &&
+    final filterChanged = oldWidget.selectedLibraryId != widget.selectedLibraryId ||
+        oldWidget.onlyFavorites != widget.onlyFavorites ||
+        oldWidget.sortBy != widget.sortBy;
+    final headChanged = oldWidget.items.isNotEmpty &&
         widget.items.isNotEmpty &&
-        oldWidget.items.first.id != widget.items.first.id) {
+        oldWidget.items.first.id != widget.items.first.id;
+    final becamePopulated = oldWidget.items.isEmpty && widget.items.isNotEmpty;
+
+    if (filterChanged || headChanged) {
       _posterTileCache.clear();
       _previewItem = null;
       if (_scrollCtrl.hasClients) {
-        _scrollCtrl.jumpTo(0);
+        // 若用户原本就在 5 列海报墙浏览，切分类后保留在海报墙顶部；若在图一星海则保持顶部星海
+        final wasInWall = _currentMorphP >= 0.82;
+        final targetOffset = wasInWall ? _lastMorphDistance : 0.0;
+        final clamped = targetOffset.clamp(
+          0.0,
+          _scrollCtrl.position.maxScrollExtent,
+        );
+        _scrollCtrl.jumpTo(clamped);
       }
+      if (widget.isActive && widget.items.isNotEmpty) {
+        _introCtrl.forward(from: 0.0);
+      }
+    } else if (becamePopulated && widget.isActive) {
+      _introCtrl.forward(from: 0.0);
     }
+    _syncAmbientTicker();
   }
 
   @override
@@ -422,6 +534,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _introCtrl.dispose();
+    _ambientCtrl.dispose();
     super.dispose();
   }
 
@@ -434,16 +547,18 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     if (pos.pixels >= pos.maxScrollExtent - 520) {
       widget.onRequestMore?.call();
     }
+    _syncAmbientTicker();
   }
 
   void _handleViewportTap(Offset localPosition) {
-    if (_previewItem != null) return;
+    if (_previewItem != null || _pickerOpen) return;
     // 从最近景往最远景逆序命中
     for (var i = _hitCandidates.length - 1; i >= 0; i--) {
       final candidate = _hitCandidates[i];
       if (candidate.bounds.contains(localPosition)) {
         HapticFeedback.selectionClick();
         setState(() => _previewItem = candidate.item);
+        _syncAmbientTicker();
         return;
       }
     }
@@ -452,6 +567,22 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
   void _closePreview() {
     if (_previewItem == null) return;
     setState(() => _previewItem = null);
+    _syncAmbientTicker();
+  }
+
+  void _togglePicker() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _pickerOpen = !_pickerOpen;
+      if (_pickerOpen) _previewItem = null;
+    });
+    _syncAmbientTicker();
+  }
+
+  void _closePicker() {
+    if (!_pickerOpen) return;
+    setState(() => _pickerOpen = false);
+    _syncAmbientTicker();
   }
 
   Widget _cachedPosterSurface(MediaItem item, int decodeWidth) {
@@ -481,9 +612,14 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
             topSafe: mediaPadding.top,
             bottomSafe: mediaPadding.bottom,
           );
+          _lastMorphDistance = metrics.morphScrollDistance;
           final decodeW = (metrics.cardWidth * 2.4).round().clamp(180, 340);
           final totalExtent = metrics.totalScrollExtent(widget.items.length);
-          final listenable = Listenable.merge([_scrollCtrl, _introCtrl]);
+          final listenable = Listenable.merge([
+            _scrollCtrl,
+            _introCtrl,
+            _ambientCtrl,
+          ]);
 
           return Stack(
             fit: StackFit.expand,
@@ -498,6 +634,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                       .clamp(0.0, 1.0);
                   final introT =
                       Curves.easeOutQuart.transform(_introCtrl.value);
+                  final ambientPhase = _ambientCtrl.value * math.pi * 2.0;
 
                   // 星尘随聚合成墙自然淡出为纯粹黑底，过渡中段（morphP ~ 0.35）浮现底部梦幻星团微粒
                   final starOpacity =
@@ -540,6 +677,8 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                         index: i,
                         scrollPixels: scroll,
                         metrics: metrics,
+                        ambientPhase: ambientPhase,
+                        ambientAmplitude: introT,
                       );
                       if (pose.opacity <= 0.02) continue;
                       final halfH = metrics.cardHeight * pose.scale * 0.55;
@@ -574,13 +713,21 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                     fit: StackFit.expand,
                     children: [
                       StarfieldBackdrop(
-                        drift: scroll * 0.00055,
-                        twinklePhase: scroll * 0.012,
+                        drift: scroll * 0.00055 + _ambientCtrl.value,
+                        twinklePhase:
+                            scroll * 0.012 + _ambientCtrl.value * math.pi * 6.0,
                         opacity: starOpacity,
                         clusterIntensity: clusterGlow,
                         starCount: 112,
                       ),
-                      if (widget.items.isEmpty)
+                      if (widget.loading && widget.items.isEmpty)
+                        const Center(
+                          child: CupertinoActivityIndicator(
+                            color: Colors.white70,
+                            radius: 13,
+                          ),
+                        )
+                      else if (widget.items.isEmpty)
                         Center(
                           child: Text(
                             '当前分类暂无影片',
@@ -665,7 +812,16 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                 ),
               ),
 
-              // 4. 右上角唯一极简退出胶囊（彻底告别臃肿顶栏）
+              // 4. 顶部左右对称极简胶囊：左上「当前片库 ▾」+ 右上「网格」（零臃肿顶栏，不挡海报）
+              if (_canSwitchLibrary)
+                Positioned(
+                  top: mediaPadding.top + 10,
+                  left: isWide ? 24 : 12,
+                  child: _buildLibraryCapsule(
+                    maxWidth: (constraints.maxWidth - (isWide ? 180 : 126))
+                        .clamp(112.0, 220.0),
+                  ),
+                ),
               Positioned(
                 top: mediaPadding.top + 10,
                 right: isWide ? 24 : 12,
@@ -715,10 +871,12 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                 child: IgnorePointer(
                   child: AnimatedOpacity(
                     duration: const Duration(milliseconds: 380),
-                    opacity:
-                        (_showWhisperHint && _previewItem == null && widget.items.isNotEmpty)
-                            ? 1.0
-                            : 0.0,
+                    opacity: (_showWhisperHint &&
+                            _previewItem == null &&
+                            !_pickerOpen &&
+                            widget.items.isNotEmpty)
+                        ? 1.0
+                        : 0.0,
                     child: Text(
                       '上滑聚合成海报墙',
                       textAlign: TextAlign.center,
@@ -733,7 +891,14 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                 ),
               ),
 
-              // 6. 点击任意海报弹出的磨砂快览浮层
+              // 6. 点击左上角分类胶囊弹出的深空毛玻璃选库 & 排序面板
+              if (_pickerOpen)
+                _buildLibraryPickerOverlay(
+                  isWide: isWide,
+                  bottomSafe: mediaPadding.bottom,
+                ),
+
+              // 7. 点击任意海报弹出的磨砂快览浮层
               if (_previewItem != null)
                 _buildQuickPreviewOverlay(
                   _previewItem!,
@@ -799,6 +964,398 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                       ),
                   ],
                 ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLibraryCapsule({required double maxWidth}) {
+    final isFav = widget.onlyFavorites;
+    final isRemux = _activeIsRemux;
+    final accentColor = isFav
+        ? const Color(0xFFFB7185)
+        : isRemux
+            ? const Color(0xFFF5C97B)
+            : Colors.white.withValues(alpha: 0.86);
+
+    return CinemaPressScale(
+      pressedScale: 0.94,
+      onTap: _togglePicker,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Container(
+          key: const ValueKey('galaxy_library_btn'),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          decoration: BoxDecoration(
+            color: _pickerOpen
+                ? Colors.white.withValues(alpha: 0.16)
+                : Colors.black.withValues(alpha: 0.52),
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(
+              color: _pickerOpen
+                  ? Colors.white.withValues(alpha: 0.34)
+                  : isRemux
+                      ? const Color(0xFFF5C97B).withValues(alpha: 0.38)
+                      : Colors.white.withValues(alpha: 0.16),
+              width: 0.6,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.loading)
+                const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CupertinoActivityIndicator(
+                    radius: 6,
+                    color: Colors.white70,
+                  ),
+                )
+              else
+                Icon(
+                  isFav
+                      ? CupertinoIcons.heart_fill
+                      : isRemux
+                          ? CupertinoIcons.sparkles
+                          : CupertinoIcons.film,
+                  size: 12.5,
+                  color: accentColor,
+                ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  widget.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isRemux
+                        ? const Color(0xFFFDE68A)
+                        : Colors.white.withValues(alpha: 0.92),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              AnimatedRotation(
+                turns: _pickerOpen ? 0.5 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: Icon(
+                  CupertinoIcons.chevron_down,
+                  size: 11,
+                  color: Colors.white.withValues(alpha: 0.70),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLibraryPickerOverlay({
+    required bool isWide,
+    required double bottomSafe,
+  }) {
+    final useBlur = !kIsWeb && defaultTargetPlatform != TargetPlatform.linux;
+    const sortOptions = <({String value, String label})>[
+      (value: 'DateCreated', label: '最新入库'),
+      (value: 'PremiereDate', label: '上映年份'),
+      (value: 'CommunityRating', label: '最高评分'),
+      (value: 'SortName', label: '名称排序'),
+    ];
+
+    Widget buildChip({
+      required Key key,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      IconData? icon,
+      Color? accent,
+    }) {
+      final activeTint = accent ?? Colors.white;
+      return CinemaPressScale(
+        pressedScale: 0.96,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          key: key,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? activeTint.withValues(alpha: accent != null ? 0.18 : 0.16)
+                : Colors.white.withValues(alpha: 0.055),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: selected
+                  ? activeTint.withValues(alpha: 0.52)
+                  : Colors.white.withValues(alpha: 0.10),
+              width: selected ? 0.9 : 0.6,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 13,
+                  color: selected
+                      ? activeTint
+                      : (accent ?? Colors.white).withValues(alpha: 0.68),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected
+                      ? (accent ?? Colors.white)
+                      : Colors.white.withValues(alpha: 0.80),
+                ),
+              ),
+              if (selected) ...[
+                const SizedBox(width: 5),
+                Icon(
+                  CupertinoIcons.checkmark_alt,
+                  size: 12.5,
+                  color: activeTint,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    final sheetContent = Container(
+      key: const ValueKey('galaxy_library_picker_sheet'),
+      constraints: const BoxConstraints(maxWidth: 460),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      decoration: BoxDecoration(
+        color: const Color(0xE60C101C),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.16),
+          width: 0.8,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.76),
+            blurRadius: 32,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '切换片库',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+              if (widget.totalCount > 0) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${widget.totalCount} 部',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white.withValues(alpha: 0.48),
+                  ),
+                ),
+              ],
+              const Spacer(),
+              GestureDetector(
+                onTap: _closePicker,
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 10, bottom: 2),
+                  child: Icon(
+                    CupertinoIcons.xmark_circle_fill,
+                    size: 20,
+                    color: Colors.white.withValues(alpha: 0.46),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (widget.onSelectLibrary != null)
+                    buildChip(
+                      key: const ValueKey('galaxy_lib_option_all'),
+                      label: '全部片库',
+                      icon: CupertinoIcons.square_stack_3d_up,
+                      selected: !widget.onlyFavorites &&
+                          widget.selectedLibraryId == null,
+                      onTap: () {
+                        _closePicker();
+                        widget.onSelectLibrary!(null);
+                      },
+                    ),
+                  if (widget.onSelectFavorites != null)
+                    buildChip(
+                      key: const ValueKey('galaxy_lib_option_favorites'),
+                      label: '我的收藏',
+                      icon: CupertinoIcons.heart_fill,
+                      accent: const Color(0xFFFB7185),
+                      selected: widget.onlyFavorites,
+                      onTap: () {
+                        _closePicker();
+                        widget.onSelectFavorites!();
+                      },
+                    ),
+                  if (widget.onSelectLibrary != null)
+                    for (final lib in widget.libraries)
+                      buildChip(
+                        key: ValueKey('galaxy_lib_option_${lib.id}'),
+                        label: lib.name,
+                        icon: lib.isRemuxLibrary
+                            ? CupertinoIcons.sparkles
+                            : null,
+                        accent: lib.isRemuxLibrary
+                            ? const Color(0xFFF5C97B)
+                            : null,
+                        selected: !widget.onlyFavorites &&
+                            widget.selectedLibraryId == lib.id,
+                        onTap: () {
+                          _closePicker();
+                          widget.onSelectLibrary!(lib.id);
+                        },
+                      ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.onChangeSort != null) ...[
+            const SizedBox(height: 14),
+            Divider(
+              height: 1,
+              thickness: 0.6,
+              color: Colors.white.withValues(alpha: 0.10),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  '排序',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white.withValues(alpha: 0.52),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    child: Row(
+                      children: [
+                        for (final opt in sortOptions) ...[
+                          CinemaPressScale(
+                            pressedScale: 0.95,
+                            onTap: () {
+                              if (widget.sortBy == opt.value) {
+                                _closePicker();
+                                return;
+                              }
+                              HapticFeedback.selectionClick();
+                              _closePicker();
+                              widget.onChangeSort!(opt.value);
+                            },
+                            child: Container(
+                              key: ValueKey('galaxy_sort_${opt.value}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: widget.sortBy == opt.value
+                                    ? Colors.white.withValues(alpha: 0.16)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                opt.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: widget.sortBy == opt.value
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: widget.sortBy == opt.value
+                                      ? Colors.white
+                                      : Colors.white.withValues(alpha: 0.58),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _closePicker,
+        child: ColoredBox(
+          color: Colors.black.withValues(alpha: 0.50),
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                14,
+                14,
+                14,
+                (isWide ? 28.0 : 78.0) + bottomSafe,
+              ),
+              child: GestureDetector(
+                onTap: () {},
+                child: useBlur
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                          child: sheetContent,
+                        ),
+                      )
+                    : sheetContent,
               ),
             ),
           ),
