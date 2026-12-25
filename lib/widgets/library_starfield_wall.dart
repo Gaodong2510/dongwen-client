@@ -9,7 +9,7 @@ class _StarSeed {
     required this.z,
     required this.radius,
     required this.phase,
-    required this.warm,
+    required this.tint,
   });
 
   final double x; // -1.0 .. 1.0
@@ -17,64 +17,95 @@ class _StarSeed {
   final double z; // 0.08 .. 1.0
   final double radius;
   final double phase;
-  final bool warm;
+  final Color tint;
 }
 
-/// 极低功耗深空星尘背景：
-/// - 在常规片库静止态下 `drift` 固定不变，配合 RepaintBoundary 仅绘制一次，零后台 Ticker 耗电；
-/// - 在汇聚入场（0.78s）或「星海漫游」模式下随进度轻柔推进，提供深空影院景深氛围。
+/// 极低功耗纯黑深空针尖星尘背景：
+/// - 静止态下配合 RepaintBoundary 仅光栅化一次，零后台 Ticker 耗电；
+/// - [clusterIntensity] (0..1) 用于还原由深空星海向 5 列海报墙收拢过程中底部的梦幻星团微粒感。
 class StarfieldBackdrop extends StatelessWidget {
   const StarfieldBackdrop({
     super.key,
     this.drift = 0.0,
     this.twinklePhase = 0.0,
-    this.opacity = 0.48,
+    this.opacity = 0.52,
+    this.clusterIntensity = 0.0,
     this.panOffset = Offset.zero,
-    this.starCount = 68,
+    this.starCount = 108,
   });
 
-  /// Z 轴向前推进量（任意实数，内部循环取模）
   final double drift;
-
-  /// 星光微闪相位（弧度）
   final double twinklePhase;
-
-  /// 整体星尘透明度
   final double opacity;
 
-  /// 轻微视差偏移（-1..1）
+  /// 过渡阶段底部星团微粒强度（0.0 = 关闭，峰值 1.0）
+  final double clusterIntensity;
   final Offset panOffset;
-
   final int starCount;
 
-  static final List<_StarSeed> _seeds = _generateSeeds(96);
+  static final List<_StarSeed> _seeds = _generateSeeds(128);
+  static final List<_StarSeed> _clusterSeeds = _generateClusterSeeds(96);
 
   static List<_StarSeed> _generateSeeds(int count) {
     final rng = math.Random(20261225);
+    const palette = <Color>[
+      Color(0xFFEFF6FF),
+      Color(0xFFDBEAFE),
+      Color(0xFFE0E7FF),
+      Color(0xFFF8FAFC),
+    ];
     return List<_StarSeed>.generate(count, (i) {
       return _StarSeed(
-        x: (rng.nextDouble() - 0.5) * 2.0,
-        y: (rng.nextDouble() - 0.5) * 2.0,
-        z: 0.12 + rng.nextDouble() * 0.88,
-        radius: 0.55 + rng.nextDouble() * 1.25,
+        x: (rng.nextDouble() - 0.5) * 2.1,
+        y: (rng.nextDouble() - 0.5) * 2.1,
+        z: 0.10 + rng.nextDouble() * 0.90,
+        // 针尖级星点（0.45..1.15px），避免大白点显得廉价
+        radius: 0.45 + rng.nextDouble() * 0.72,
         phase: rng.nextDouble() * math.pi * 2.0,
-        warm: i % 5 == 0,
+        tint: palette[i % palette.length],
+      );
+    });
+  }
+
+  static List<_StarSeed> _generateClusterSeeds(int count) {
+    final rng = math.Random(20261226);
+    const palette = <Color>[
+      Color(0xFFE0E7FF),
+      Color(0xFFC7D2FE),
+      Color(0xFFDDD6FE),
+      Color(0xFFF8FAFC),
+    ];
+    return List<_StarSeed>.generate(count, (i) {
+      // 集中在屏幕中下部呈星云扇面散开，还原原视频 1.5s-3.0s 的星尘涌出层次
+      final angle = rng.nextDouble() * math.pi * 2.0;
+      final r = math.pow(rng.nextDouble(), 0.72).toDouble();
+      return _StarSeed(
+        x: math.cos(angle) * r * 0.88,
+        y: 0.22 + math.sin(angle) * r * 0.56,
+        z: 0.15 + rng.nextDouble() * 0.85,
+        radius: 0.55 + rng.nextDouble() * 1.15,
+        phase: rng.nextDouble() * math.pi * 2.0,
+        tint: palette[i % palette.length],
       );
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (opacity <= 0.01) return const SizedBox.shrink();
+    if (opacity <= 0.01 && clusterIntensity <= 0.01) {
+      return const SizedBox.shrink();
+    }
     return RepaintBoundary(
       child: IgnorePointer(
         child: CustomPaint(
           painter: _StarfieldPainter(
             seeds: _seeds,
+            clusterSeeds: _clusterSeeds,
             count: starCount.clamp(16, _seeds.length),
             drift: drift,
             twinklePhase: twinklePhase,
             opacity: opacity,
+            clusterIntensity: clusterIntensity.clamp(0.0, 1.0),
             panOffset: panOffset,
           ),
           size: Size.infinite,
@@ -87,25 +118,29 @@ class StarfieldBackdrop extends StatelessWidget {
 class _StarfieldPainter extends CustomPainter {
   const _StarfieldPainter({
     required this.seeds,
+    required this.clusterSeeds,
     required this.count,
     required this.drift,
     required this.twinklePhase,
     required this.opacity,
+    required this.clusterIntensity,
     required this.panOffset,
   });
 
   final List<_StarSeed> seeds;
+  final List<_StarSeed> clusterSeeds;
   final int count;
   final double drift;
   final double twinklePhase;
   final double opacity;
+  final double clusterIntensity;
   final Offset panOffset;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final cx = size.width * 0.5;
-    final cy = size.height * 0.48;
+    final cy = size.height * 0.46;
     final paint = Paint()..style = PaintingStyle.fill;
 
     for (var i = 0; i < count; i++) {
@@ -113,25 +148,41 @@ class _StarfieldPainter extends CustomPainter {
       var z = (s.z - drift) % 1.0;
       if (z < 0) z += 1.0;
       final effectiveZ = 0.12 + z * 0.88;
-      final persp = 1.0 / (0.28 + effectiveZ * 1.35);
+      final persp = 1.0 / (0.34 + effectiveZ * 1.15);
 
-      final px = cx + (s.x + panOffset.dx * 0.35) * size.width * 0.46 * persp;
-      final py = cy + (s.y + panOffset.dy * 0.35) * size.height * 0.46 * persp;
-      if (px < -4 || px > size.width + 4 || py < -4 || py > size.height + 4) {
+      final px = cx + (s.x + panOffset.dx * 0.25) * size.width * 0.48 * persp;
+      final py = cy + (s.y + panOffset.dy * 0.25) * size.height * 0.48 * persp;
+      if (px < -2 || px > size.width + 2 || py < -2 || py > size.height + 2) {
         continue;
       }
 
-      final twinkle = 0.52 + 0.48 * math.sin(twinklePhase + s.phase);
-      final depthFade = (1.0 - effectiveZ).clamp(0.08, 1.0);
+      final twinkle = 0.55 + 0.45 * math.sin(twinklePhase + s.phase);
+      final depthFade = (1.0 - effectiveZ * 0.82).clamp(0.12, 1.0);
       final alpha = (depthFade * twinkle * opacity).clamp(0.0, 1.0);
       if (alpha < 0.02) continue;
 
-      paint.color = (s.warm
-              ? const Color(0xFFF8E7C8)
-              : const Color(0xFFD8E6FF))
-          .withValues(alpha: alpha);
-      final r = s.radius * (0.55 + depthFade * 0.65);
+      paint.color = s.tint.withValues(alpha: alpha);
+      final r = s.radius * (0.65 + depthFade * 0.48);
       canvas.drawCircle(Offset(px, py), r, paint);
+    }
+
+    if (clusterIntensity > 0.02) {
+      for (var i = 0; i < clusterSeeds.length; i++) {
+        final s = clusterSeeds[i];
+        final px = cx + s.x * size.width * 0.52;
+        final py =
+            size.height * (0.52 + (s.y - drift * 0.45) * 0.44);
+        if (px < -4 || px > size.width + 4 || py < -4 || py > size.height + 4) {
+          continue;
+        }
+        final twinkle = 0.5 + 0.5 * math.sin(twinklePhase * 1.3 + s.phase);
+        final alpha =
+            (clusterIntensity * twinkle * (1.0 - s.z * 0.55) * 0.72)
+                .clamp(0.0, 1.0);
+        if (alpha < 0.02) continue;
+        paint.color = s.tint.withValues(alpha: alpha);
+        canvas.drawCircle(Offset(px, py), s.radius, paint);
+      }
     }
   }
 
@@ -140,20 +191,19 @@ class _StarfieldPainter extends CustomPainter {
     return oldDelegate.drift != drift ||
         oldDelegate.twinklePhase != twinklePhase ||
         oldDelegate.opacity != opacity ||
+        oldDelegate.clusterIntensity != clusterIntensity ||
         oldDelegate.panOffset != panOffset ||
         oldDelegate.count != count;
   }
 }
 
-/// 单个片库海报卡的 3D 汇聚参数（纯函数计算，方便单元测试）
+/// 单个片库海报卡的 3D 汇聚参数（0° 严格垂直无歪斜，纯函数方便单元测试）
 class PosterConvergencePose {
   const PosterConvergencePose({
     required this.dx,
     required this.dy,
     required this.scale,
     required this.opacity,
-    required this.rotateX,
-    required this.rotateY,
     required this.settled,
   });
 
@@ -161,8 +211,6 @@ class PosterConvergencePose {
   final double dy;
   final double scale;
   final double opacity;
-  final double rotateX;
-  final double rotateY;
   final bool settled;
 
   static const PosterConvergencePose identity = PosterConvergencePose(
@@ -170,16 +218,11 @@ class PosterConvergencePose {
     dy: 0,
     scale: 1,
     opacity: 1,
-    rotateX: 0,
-    rotateY: 0,
     settled: true,
   );
 }
 
-/// 计算片库首屏海报从 3D 星空错峰飞入并磁吸对齐网格的姿态。
-///
-/// 仅对前 [maxAnimatedCount] 张卡片生效；动画结束后立即返回 [PosterConvergencePose.identity]，
-/// 避免在常规浏览时产生任何额外的 Transform / Opacity 图层。
+/// 计算常规片库 3 列海报从景深处垂直错峰汇聚到网格的姿态（0° 旋转，干净利落）。
 PosterConvergencePose computePosterConvergencePose({
   required int index,
   required int columns,
@@ -195,34 +238,23 @@ PosterConvergencePose computePosterConvergencePose({
   final col = index % safeCols;
   final row = index ~/ safeCols;
 
-  // 行内由中心向两侧微错峰，兼顾 0.78s 紧凑节奏，不拖慢选片
   final centerCol = (safeCols - 1) * 0.5;
   final colDist = (col - centerCol).abs();
-  final delay = (row * 0.048 + colDist * 0.028 + ((index + seed) % 3) * 0.012)
-      .clamp(0.0, 0.34);
-  const span = 0.66;
+  final delay = (row * 0.045 + colDist * 0.024 + ((index + seed) % 3) * 0.010)
+      .clamp(0.0, 0.32);
+  const span = 0.68;
   final localT = ((progress - delay) / span).clamp(0.0, 1.0);
   if (localT >= 0.999) return PosterConvergencePose.identity;
 
   final eased = Curves.easeOutQuint.transform(localT);
   final inv = 1.0 - eased;
 
-  // 确定性黄金角散布：让海报从深空远近层次汇聚到各自网格格位
   final hash = index * 17 + seed * 31;
-  final angle = hash * 2.3999632;
-  final fromForeground = (hash % 5 == 0);
-  final radial = 28.0 + (hash % 7) * 14.0;
+  final fromForeground = (hash % 6 == 0);
 
-  final startDx =
-      ((col - centerCol) * 26.0) + math.cos(angle) * radial * 0.72;
-  final startDy =
-      (fromForeground ? -22.0 : 54.0 + row * 12.0) + math.sin(angle) * 22.0;
-  final startScale = fromForeground
-      ? 1.16 + (hash % 3) * 0.04
-      : 0.62 + (hash % 4) * 0.05;
-  final startRotateX = fromForeground ? -0.10 : 0.16;
-  final startRotateY = ((col - centerCol) / safeCols) * 0.24;
-
+  final startDx = (col - centerCol) * 18.0;
+  final startDy = fromForeground ? -16.0 : (36.0 + row * 10.0);
+  final startScale = fromForeground ? 1.08 : (0.76 + (hash % 3) * 0.04);
   final opacity = Curves.easeOutCubic.transform(localT).clamp(0.0, 1.0);
 
   return PosterConvergencePose(
@@ -230,15 +262,11 @@ PosterConvergencePose computePosterConvergencePose({
     dy: startDy * inv,
     scale: startScale + (1.0 - startScale) * eased,
     opacity: opacity,
-    rotateX: startRotateX * inv,
-    rotateY: startRotateY * inv,
     settled: false,
   );
 }
 
-/// 包装单个片库海报卡：
-/// 1) 首次载入 / 切分类 / 刷新时，由单一共享 [convergence] 控制器驱动 3D 星空汇聚入场；
-/// 2) 常规滚动时，仅对靠近视口顶部或底部的行施加轻量景深缩放与淡出（O(1) 数学计算，零 layout 查询）。
+/// 包装常规片库 3 列海报卡：0° 严格垂直汇聚 + 视口上下边缘轻景深缩放。
 class LibraryAnimatedPosterTile extends StatelessWidget {
   const LibraryAnimatedPosterTile({
     super.key,
@@ -279,10 +307,8 @@ class LibraryAnimatedPosterTile extends StatelessWidget {
           seed: convergenceSeed,
         );
 
-        // 仅在滚动且位于上下边缘时计算轻量景深，视口中部卡片零额外变换
         double edgeScale = 1.0;
         double edgeOpacity = 1.0;
-        double edgeTiltX = 0.0;
 
         if (pose.settled &&
             viewportHeight > 120 &&
@@ -294,52 +320,42 @@ class LibraryAnimatedPosterTile extends StatelessWidget {
           final itemBottom = itemTop + mainAxisExtent;
           final itemCenter = itemTop + mainAxisExtent * 0.5;
 
-          const topZone = 42.0;
-          const bottomZone = 68.0;
+          const topZone = 38.0;
+          const bottomZone = 64.0;
 
           if (itemCenter < topZone) {
-            final k = ((itemBottom) / (mainAxisExtent + topZone))
-                .clamp(0.0, 1.0);
-            edgeScale = 0.92 + 0.08 * k;
-            edgeOpacity = 0.42 + 0.58 * k;
-            edgeTiltX = -0.06 * (1.0 - k);
+            final k =
+                (itemBottom / (mainAxisExtent + topZone)).clamp(0.0, 1.0);
+            edgeScale = 0.93 + 0.07 * k;
+            edgeOpacity = 0.45 + 0.55 * k;
           } else if (itemCenter > viewportHeight - bottomZone) {
             final visible = (viewportHeight - itemTop)
                 .clamp(0.0, mainAxisExtent + bottomZone);
             final k =
                 (visible / (mainAxisExtent + bottomZone)).clamp(0.0, 1.0);
-            edgeScale = 0.92 + 0.08 * k;
-            edgeOpacity = 0.44 + 0.56 * k;
-            edgeTiltX = 0.06 * (1.0 - k);
+            edgeScale = 0.93 + 0.07 * k;
+            edgeOpacity = 0.46 + 0.54 * k;
           }
         }
 
-        final isCompletelyIdentity = pose.settled &&
-            edgeScale >= 0.999 &&
-            edgeOpacity >= 0.999 &&
-            edgeTiltX.abs() < 0.001;
-        if (isCompletelyIdentity) {
+        final isIdentity =
+            pose.settled && edgeScale >= 0.999 && edgeOpacity >= 0.999;
+        if (isIdentity) {
           return builtChild!;
         }
 
         final finalScale = pose.scale * edgeScale;
         final finalOpacity = (pose.opacity * edgeOpacity).clamp(0.0, 1.0);
-        final rotX = pose.rotateX + edgeTiltX;
-        final rotY = pose.rotateY;
-
-        final matrix = Matrix4.identity()
-          ..setEntry(3, 2, 0.0011)
-          ..translateByDouble(pose.dx, pose.dy, 0.0, 1.0)
-          ..rotateX(rotX)
-          ..rotateY(rotY)
-          ..scaleByDouble(finalScale, finalScale, 1.0, 1.0);
 
         return Opacity(
           opacity: finalOpacity,
-          child: Transform(
-            alignment: Alignment.center,
-            transform: matrix,
-            child: builtChild,
+          child: Transform.translate(
+            offset: Offset(pose.dx, pose.dy),
+            child: Transform.scale(
+              scale: finalScale,
+              alignment: Alignment.center,
+              child: builtChild,
+            ),
           ),
         );
       },

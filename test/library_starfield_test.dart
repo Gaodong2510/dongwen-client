@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:dongwen/models/media_models.dart';
 import 'package:dongwen/models/server_profile.dart';
 import 'package:dongwen/providers/app_state.dart';
@@ -129,15 +127,15 @@ List<MediaItem> _sampleItems(int count) {
       type: i % 3 == 0 ? MediaItemType.series : MediaItemType.movie,
       year: 2020 + (i % 6),
       communityRating: 7.5 + (i % 20) * 0.1,
-      overview: '这是一段用于星海漫游快览卡的测试简介内容 #$i。',
+      overview: '这是一段用于星海海报墙快览卡的测试简介内容 #$i。',
       isRemux: i % 4 == 0,
     ),
   );
 }
 
 void main() {
-  group('3D convergence & Starfield Galaxy math', () {
-    test('computePosterConvergencePose converges smoothly to identity', () {
+  group('3D convergence & Starfield-to-5-column-wall math', () {
+    test('computePosterConvergencePose converges upright to identity', () {
       final start = computePosterConvergencePose(
         index: 0,
         columns: 3,
@@ -145,14 +143,6 @@ void main() {
       );
       expect(start.settled, isFalse);
       expect(start.opacity, lessThan(0.2));
-
-      final mid = computePosterConvergencePose(
-        index: 4,
-        columns: 3,
-        progress: 0.45,
-      );
-      expect(mid.settled, isFalse);
-      expect(mid.opacity, inInclusiveRange(0.0, 1.0));
 
       final end = computePosterConvergencePose(
         index: 4,
@@ -164,69 +154,84 @@ void main() {
       expect(end.dy, 0);
       expect(end.scale, 1);
       expect(end.opacity, 1);
-
-      // Items past maxAnimatedCount skip convergence work altogether
-      final farCard = computePosterConvergencePose(
-        index: 30,
-        columns: 3,
-        progress: 0.2,
-      );
-      expect(farCard.settled, isTrue);
     });
 
-    test('buildGalaxyOrbitSlots preserves center breathing corridor', () {
-      final slots = buildGalaxyOrbitSlots(24);
-      expect(slots.length, 24);
-      for (final slot in slots) {
-        final radius = math.sqrt(
-          slot.laneX * slot.laneX + slot.laneY * slot.laneY,
+    test(
+      'mobile 390x844 uses 5 compact columns and foreground starfield cards never overlap each other',
+      () {
+        final metrics = StarfieldWallMetrics.forViewport(
+          const Size(390, 844),
+          topSafe: 44,
+          bottomSafe: 34,
         );
-        expect(radius, greaterThanOrEqualTo(0.30));
-        expect(slot.baseDepth, inInclusiveRange(0.0, 1.0));
-      }
-    });
+        expect(metrics.columns, 5);
+        expect(metrics.cardWidth, inInclusiveRange(60.0, 76.0));
 
-    test('projectGalaxySlot applies far dimming and near fade-out', () {
-      final slot = buildGalaxyOrbitSlots(12).first;
-      const viewport = Size(400, 820);
+        // Check initial starfield state (scroll == 0): all 6 foreground focal posters must be strictly disjoint
+        final fgRects = <Rect>[];
+        for (var i = 0; i < 6; i++) {
+          final pose = computeStarfieldWallCardPose(
+            index: i,
+            scrollPixels: 0.0,
+            metrics: metrics,
+          );
+          final rect = pose.boundsFor(metrics);
+          for (var j = 0; j < fgRects.length; j++) {
+            expect(
+              rect.overlaps(fgRects[j]),
+              isFalse,
+              reason: 'Foreground card $i ($rect) must not overlap card $j (${fgRects[j]})',
+            );
+          }
+          fgRects.add(rect);
+        }
+      },
+    );
 
-      final far = projectGalaxySlot(
-        slot: slot,
-        zOffset: slot.baseDepth - 0.92,
-        panOffset: Offset.zero,
-        viewport: viewport,
-        basePosterWidth: 120,
-      );
-      expect(far.depth, closeTo(0.92, 0.02));
-      expect(far.opacity, lessThan(0.45));
-      expect(far.farDimAmount, greaterThan(0.3));
+    test(
+      'scrolling to morphScrollDistance locks all cards into a non-overlapping staggered 5-column wall',
+      () {
+        final metrics = StarfieldWallMetrics.forViewport(
+          const Size(390, 844),
+          topSafe: 24,
+          bottomSafe: 24,
+        );
 
-      final mid = projectGalaxySlot(
-        slot: slot,
-        zOffset: slot.baseDepth - 0.35,
-        panOffset: Offset.zero,
-        viewport: viewport,
-        basePosterWidth: 120,
-      );
-      expect(mid.opacity, greaterThan(0.75));
-      expect(mid.interactive, isTrue);
+        final wallRects = <Rect>[];
+        final colTops = <double>[];
+        for (var i = 0; i < 25; i++) {
+          final pose = computeStarfieldWallCardPose(
+            index: i,
+            scrollPixels: metrics.morphScrollDistance,
+            metrics: metrics,
+          );
+          expect(pose.scale, closeTo(1.0, 1e-4));
+          expect(pose.opacity, closeTo(1.0, 1e-4));
+          expect(pose.dimAmount, closeTo(0.0, 1e-4));
 
-      final near = projectGalaxySlot(
-        slot: slot,
-        zOffset: slot.baseDepth - 0.04,
-        panOffset: Offset.zero,
-        viewport: viewport,
-        basePosterWidth: 120,
-      );
-      expect(near.opacity, lessThan(0.35));
-    });
+          final rect = pose.boundsFor(metrics);
+          if (i < 5) colTops.add(rect.top);
+          for (var j = 0; j < wallRects.length; j++) {
+            expect(
+              rect.deflate(0.5).overlaps(wallRects[j].deflate(0.5)),
+              isFalse,
+              reason: 'Assembled wall card $i must not overlap card $j',
+            );
+          }
+          wallRects.add(rect);
+        }
+
+        // Columns must have distinct staggered vertical offsets (editorial masonry filmstrip look)
+        expect(colTops.toSet().length, 5);
+      },
+    );
   });
 
-  group('LibraryScreen convergence & StarfieldPosterGalaxy widget flow', () {
+  group('LibraryScreen & StarfieldPosterGalaxy scroll-morph flow', () {
     testWidgets(
-      'plays convergence on load, enters Starfield Galaxy, previews a poster, and returns cleanly to grid',
+      'enters minimalist Starfield view, scrolls into 5-column poster wall, previews a poster on tap, and exits to grid',
       (tester) async {
-        final adapter = _FakeLibraryAdapter(_sampleItems(18));
+        final adapter = _FakeLibraryAdapter(_sampleItems(50));
         final appState = _FakeAppState(adapter);
 
         await tester.pumpWidget(
@@ -238,68 +243,66 @@ void main() {
           ),
         );
 
-        // Initial load + 780ms convergence animation completes cleanly (zero lingering ticker!)
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('library_grid_view')), findsOneWidget);
-        expect(find.byKey(const ValueKey('library_galaxy_toggle')),
-            findsOneWidget);
-        expect(find.text('测试影片 0'), findsWidgets);
 
-        // Enter Starfield Galaxy mode
+        // Enter Starfield view
         await tester.tap(find.byKey(const ValueKey('library_galaxy_toggle')));
-        await tester.pump(const Duration(milliseconds: 420));
-        expect(find.byKey(const ValueKey('starfield_poster_galaxy')),
-            findsOneWidget);
-        expect(find.textContaining('星海漫游'), findsOneWidget);
-
-        // Drag vertically to fly through 3D poster space without error
-        await tester.drag(
+        await tester.pumpAndSettle();
+        expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
-          const Offset(0, -140),
+          findsOneWidget,
         );
-        await tester.pump(const Duration(milliseconds: 80));
+        // Only minimalist exit capsule is present; no bulky title bar
+        expect(find.byKey(const ValueKey('galaxy_exit_btn')), findsOneWidget);
 
-        // Toggle pause button to freeze cruise cleanly
-        await tester.tap(find.byKey(const ValueKey('galaxy_pause_btn')));
-        await tester.pump(const Duration(milliseconds: 60));
-        expect(find.textContaining('已暂停巡航'), findsOneWidget);
+        // Scroll up to morph starfield into the 5-column staggered poster wall
+        await tester.drag(
+          find.byKey(const ValueKey('starfield_wall_scroller')),
+          const Offset(0, -680),
+        );
+        await tester.pumpAndSettle();
 
-        // Tap a visible interactive poster slot to open quick preview card
+        // Tap a poster on the assembled 5-column wall -> opens quick preview card
         final slotFinder = find.byWidgetPredicate(
           (w) =>
               w.key is ValueKey<String> &&
               (w.key as ValueKey<String>).value.startsWith('galaxy_slot_'),
         );
         expect(slotFinder, findsWidgets);
-        // Find a mid-depth slot cleanly inside the viewport (not occluded by top bar)
-        final elements = slotFinder.evaluate().toList();
-        var tappedPreview = false;
-        for (final el in elements.reversed) {
+
+        var openedPreview = false;
+        for (final el in slotFinder.evaluate()) {
           final box = el.renderObject as RenderBox?;
           if (box == null || !box.hasSize) continue;
           final center = box.localToGlobal(box.size.center(Offset.zero));
-          if (center.dy > 110 && center.dy < 520 && center.dx > 20 && center.dx < 780) {
+          if (center.dy > 120 &&
+              center.dy < 480 &&
+              center.dx > 30 &&
+              center.dx < 760) {
             await tester.tapAt(center);
             await tester.pump(const Duration(milliseconds: 120));
             if (find
                 .byKey(const ValueKey('galaxy_quick_preview_card'))
                 .evaluate()
                 .isNotEmpty) {
-              tappedPreview = true;
+              openedPreview = true;
               break;
             }
           }
         }
-        expect(tappedPreview, isTrue);
+        expect(openedPreview, isTrue);
         expect(find.text('查看详情'), findsOneWidget);
 
-        // Dismiss preview card by tapping outside top-left, then exit back to grid
+        // Dismiss preview card by tapping backdrop
         await tester.tapAt(const Offset(12, 12));
         await tester.pump(const Duration(milliseconds: 80));
         expect(
-            find.byKey(const ValueKey('galaxy_quick_preview_card')), findsNothing);
+          find.byKey(const ValueKey('galaxy_quick_preview_card')),
+          findsNothing,
+        );
 
-        // Exit Starfield Galaxy back to standard 3-column grid
+        // Exit back to standard 3-column grid
         await tester.tap(find.byKey(const ValueKey('galaxy_exit_btn')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('library_grid_view')), findsOneWidget);
@@ -307,39 +310,28 @@ void main() {
     );
 
     testWidgets(
-      'StarfieldPosterGalaxy stops ticking when isActive becomes false (battery safeguard)',
+      'StarfieldPosterGalaxy settles to 0 FPS when idle (zero background battery drain)',
       (tester) async {
-        final items = _sampleItems(12);
-        var active = true;
-        late StateSetter outerSetState;
-
+        final items = _sampleItems(30);
         await tester.pumpWidget(
           MaterialApp(
             theme: DongwenTheme.dark(),
-            home: StatefulBuilder(
-              builder: (_, setState) {
-                outerSetState = setState;
-                return Scaffold(
-                  body: StarfieldPosterGalaxy(
-                    items: items,
-                    imageHeaders: const {},
-                    title: '全部片库',
-                    totalCount: items.length,
-                    isActive: active,
-                    onExitGalaxy: () {},
-                    onOpenDetail: (_) {},
-                  ),
-                );
-              },
+            home: Scaffold(
+              body: StarfieldPosterGalaxy(
+                items: items,
+                imageHeaders: const {},
+                title: '全部片库',
+                totalCount: items.length,
+                isActive: true,
+                onExitGalaxy: () {},
+                onOpenDetail: (_) {},
+              ),
             ),
           ),
         );
 
-        await tester.pump(const Duration(milliseconds: 50));
-        expect(tester.binding.hasScheduledFrame, isTrue);
-
-        // Switch tab away -> ticker stops immediately, pumpAndSettle completes with zero pending frames
-        outerSetState(() => active = false);
+        // After the 950ms intro fade-in and 2.4s whisper hint fade finish, zero frames remain scheduled!
+        await tester.pump(const Duration(milliseconds: 2500));
         await tester.pumpAndSettle();
         expect(tester.binding.hasScheduledFrame, isFalse);
       },

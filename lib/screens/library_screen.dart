@@ -183,7 +183,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       final page = await adapter.getItems(
         parentId: _selectedLibId,
         startIndex: 0,
-        limit: 42,
+        limit: 60,
         sortBy: _sortBy,
         sortOrder: _sortBy == 'SortName' ? 'Ascending' : 'Descending',
         onlyFavorites: _onlyFavorites ? true : null,
@@ -213,7 +213,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       final page = await adapter.getItems(
         parentId: _selectedLibId,
         startIndex: _items.length,
-        limit: 42,
+        limit: 60,
         sortBy: _sortBy,
         sortOrder: _sortBy == 'SortName' ? 'Ascending' : 'Descending',
         onlyFavorites: _onlyFavorites ? true : null,

@@ -10,7 +10,7 @@ void main() {
     final versions = AppChangelog.entries.map((e) => e.version).toList();
     expect(versions.toSet().length, versions.length);
     expect(versions, contains(AppVersion.version));
-    expect(versions.first, '2.2.19');
+    expect(versions.first, '2.2.20');
     expect(AppChangelog.entries.first.unreleased, isFalse);
     List<int> parse(String v) => v.split('.').map(int.parse).toList();
     for (var i = 1; i < versions.length; i++) {
@@ -28,7 +28,7 @@ void main() {
     }
   });
 
-  testWidgets('更新日志页面可打开并显示 v2.2.17 与 v2.2.18 内容', (tester) async {
+  testWidgets('更新日志页面可打开并显示最新版本与历史版本内容', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: DongwenTheme.dark(),
@@ -37,11 +37,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('更新日志'), findsOneWidget);
-    expect(find.text('v2.2.18'), findsOneWidget);
+    expect(find.text('v2.2.20'), findsOneWidget);
+    expect(find.text('v2.2.19'), findsOneWidget);
     expect(find.text('待发布'), findsNothing);
-    expect(find.text('v2.2.17'), findsOneWidget);
     expect(find.text('当前版本'), findsOneWidget);
+
+    await tester.drag(find.byType(ListView), const Offset(0, -420));
+    await tester.pumpAndSettle();
+    expect(find.text('v2.2.18'), findsOneWidget);
+    expect(find.text('v2.2.17'), findsOneWidget);
     expect(find.textContaining('AI 翻译目前因服务端'), findsOneWidget);
-    expect(find.textContaining('黑屏'), findsOneWidget);
   });
 }
