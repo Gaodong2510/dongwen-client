@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.25',
+      date: '2026-12-25',
+      items: [
+        '修复 Windows / Linux 端 MPV（media_kit_hdr）播放有声无画黑屏问题：移除 PlayerPageRoute 黑色遮罩层，恢复透明 Scaffold 底层原生 HDR 视频渲染面透出',
+        '修复电脑端星海海报在左侧溢出覆盖导航侧边栏的问题（增加视口 ClipRect 严格裁剪）',
+        '优化桌面宽屏星海排布：电脑大屏自动启用 10 前景 + 20 中景 + 24 远景（共 54 张）宽幅星海海报布局，告别大屏空旷感',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.24',
       date: '2026-12-25',
       items: [

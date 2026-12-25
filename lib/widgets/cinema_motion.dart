@@ -38,14 +38,15 @@ class CinemaPageRoute<T> extends PageRouteBuilder<T> {
         );
 }
 
-/// 播放器专用路由：纯黑影院幕布淡入淡出，配合进退场全黑态旋转，彻底杜绝横竖屏切换半屏快照撕裂
+/// 播放器专用路由：轻量淡入淡出。
+/// 注意：绝对不能设置 barrierColor（必须保持 null），否则 Windows / Linux 下 media_kit_hdr
+/// 透出在透明 Scaffold 底层的原生 HDR 视频渲染面会被黑色 ModalBarrier 彻底遮挡导致有声无画！
 class PlayerPageRoute<T> extends PageRouteBuilder<T> {
   PlayerPageRoute({
     required WidgetBuilder builder,
     super.settings,
   }) : super(
           opaque: true,
-          barrierColor: Colors.black,
           transitionDuration: const Duration(milliseconds: 130),
           reverseTransitionDuration: const Duration(milliseconds: 150),
           pageBuilder: (context, animation, secondaryAnimation) =>

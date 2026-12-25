@@ -4,6 +4,7 @@ import 'package:dongwen/providers/app_state.dart';
 import 'package:dongwen/screens/library_screen.dart';
 import 'package:dongwen/services/media_adapter.dart';
 import 'package:dongwen/theme/dongwen_theme.dart';
+import 'package:dongwen/widgets/cinema_motion.dart';
 import 'package:dongwen/widgets/library_starfield_wall.dart';
 import 'package:dongwen/widgets/starfield_poster_galaxy.dart';
 import 'package:flutter/material.dart';
@@ -358,6 +359,41 @@ void main() {
         expect(fgTilted.tiltX, greaterThan(0.15));
       },
     );
+
+    test(
+      'wide desktop starfield expands to 54 cards with 10 non-overlapping foreground anchors, and PlayerPageRoute keeps barrierColor null for Win/Linux HDR MPV',
+      () {
+        final wide = StarfieldWallMetrics.forViewport(
+          const Size(1280, 800),
+          itemCount: 80,
+        );
+        expect(wide.isWideViewport, isTrue);
+        expect(wide.maxStarfieldCards, 54);
+
+        final fgRects = <Rect>[];
+        for (var i = 0; i < 10; i++) {
+          final pose = computeStarfieldWallCardPose(
+            index: i,
+            scrollPixels: 0.0,
+            metrics: wide,
+          );
+          final rect = pose.boundsFor(wide);
+          for (var j = 0; j < fgRects.length; j++) {
+            expect(
+              rect.overlaps(fgRects[j]),
+              isFalse,
+              reason:
+                  'Wide foreground card $i ($rect) must not overlap card $j (${fgRects[j]})',
+            );
+          }
+          fgRects.add(rect);
+        }
+
+        // Regression guard: barrierColor must stay null so Windows/Linux media_kit_hdr shows through
+        final route = PlayerPageRoute<void>(builder: (_) => const SizedBox());
+        expect(route.barrierColor, isNull);
+      },
+    );
   });
 
   group('LibraryScreen & StarfieldPosterGalaxy scroll-morph flow', () {
@@ -379,6 +415,10 @@ void main() {
         // LibraryScreen now defaults directly to Starfield view (no longer grid by default)
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 450));
+        expect(
+          find.byKey(const ValueKey('starfield_poster_galaxy_clip')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
           findsOneWidget,
@@ -420,6 +460,10 @@ void main() {
         expect(
           find.byKey(const ValueKey('galaxy_library_picker_sheet')),
           findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('starfield_poster_galaxy_clip')),
+          findsOneWidget,
         );
         expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
@@ -503,6 +547,10 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('library_galaxy_toggle')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 420));
+        expect(
+          find.byKey(const ValueKey('starfield_poster_galaxy_clip')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey('starfield_poster_galaxy')),
           findsOneWidget,

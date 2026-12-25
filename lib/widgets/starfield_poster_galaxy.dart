@@ -111,6 +111,12 @@ class StarfieldWallMetrics {
 
   double get rowStride => cardHeight + mainSpacing;
 
+  /// 是否为宽屏（桌面 / 横屏平板），用于启用更丰满的宽幅星海海报密度
+  bool get isWideViewport => viewport.width >= 760.0;
+
+  /// 参与图一深空星海变形的海报数量（桌面大屏 54 张饱满铺陈，手机竖屏 30 张稳跑 120Hz）
+  int get maxStarfieldCards => isWideViewport ? 54 : 30;
+
   /// 每一列的纵向错位系数（形成原视频中胶片瀑布般的错落砖墙秩序感，而非死板对齐表格）
   static const List<double> _colStaggerFactors = <double>[
     0.24,
@@ -216,7 +222,7 @@ const List<({double nx, double ny, double scale, double alpha, double z})>
   (nx: 0.98, ny: 0.52, scale: 0.74, alpha: 0.88, z: 0.28),
 ];
 
-/// 12 个中景星座分区锚点，散落在前景之间的深空留白处（微缩精致尺寸 0.38x..0.56x）。
+/// 12 个中景星座分区锚点（手机竖屏），散落在前景之间的深空留白处（微缩精致尺寸 0.38x..0.56x）。
 const List<({double nx, double ny, double scale, double alpha, double z})>
     _kMidgroundAnchors = [
   (nx: 0.28, ny: 0.19, scale: 0.48, alpha: 0.66, z: 0.46),
@@ -231,6 +237,46 @@ const List<({double nx, double ny, double scale, double alpha, double z})>
   (nx: 0.24, ny: 0.93, scale: 0.44, alpha: 0.58, z: 0.50),
   (nx: 0.34, ny: 0.66, scale: 0.38, alpha: 0.50, z: 0.55),
   (nx: 0.84, ny: 0.10, scale: 0.34, alpha: 0.44, z: 0.60),
+];
+
+/// 桌面宽屏（16:9 / 超宽屏）10 个错落零重叠前景焦点锚点：铺满宽幅视口且与左侧边栏保持安全留白
+const List<({double nx, double ny, double scale, double alpha, double z})>
+    _kWideForegroundAnchors = [
+  (nx: 0.76, ny: 0.34, scale: 1.24, alpha: 1.0, z: 0.12),
+  (nx: 0.24, ny: 0.32, scale: 1.04, alpha: 1.0, z: 0.16),
+  (nx: 0.50, ny: 0.46, scale: 1.12, alpha: 1.0, z: 0.14),
+  (nx: 0.11, ny: 0.64, scale: 0.90, alpha: 1.0, z: 0.22),
+  (nx: 0.36, ny: 0.76, scale: 0.96, alpha: 1.0, z: 0.19),
+  (nx: 0.65, ny: 0.73, scale: 0.98, alpha: 1.0, z: 0.18),
+  (nx: 0.90, ny: 0.58, scale: 0.92, alpha: 1.0, z: 0.21),
+  (nx: 0.86, ny: 0.86, scale: 0.82, alpha: 0.96, z: 0.26),
+  (nx: 0.09, ny: 0.23, scale: 0.78, alpha: 0.92, z: 0.28),
+  (nx: 0.91, ny: 0.22, scale: 0.80, alpha: 0.92, z: 0.27),
+];
+
+/// 桌面宽屏 20 个中景星座分布锚点，填满大屏深空层次感
+const List<({double nx, double ny, double scale, double alpha, double z})>
+    _kWideMidgroundAnchors = [
+  (nx: 0.17, ny: 0.15, scale: 0.54, alpha: 0.72, z: 0.44),
+  (nx: 0.36, ny: 0.17, scale: 0.58, alpha: 0.76, z: 0.40),
+  (nx: 0.54, ny: 0.16, scale: 0.52, alpha: 0.68, z: 0.46),
+  (nx: 0.67, ny: 0.14, scale: 0.46, alpha: 0.62, z: 0.50),
+  (nx: 0.83, ny: 0.13, scale: 0.48, alpha: 0.64, z: 0.48),
+  (nx: 0.06, ny: 0.44, scale: 0.52, alpha: 0.66, z: 0.46),
+  (nx: 0.19, ny: 0.53, scale: 0.48, alpha: 0.64, z: 0.50),
+  (nx: 0.35, ny: 0.48, scale: 0.54, alpha: 0.70, z: 0.44),
+  (nx: 0.63, ny: 0.43, scale: 0.50, alpha: 0.66, z: 0.48),
+  (nx: 0.84, ny: 0.42, scale: 0.46, alpha: 0.60, z: 0.52),
+  (nx: 0.96, ny: 0.40, scale: 0.44, alpha: 0.56, z: 0.54),
+  (nx: 0.23, ny: 0.80, scale: 0.56, alpha: 0.74, z: 0.42),
+  (nx: 0.48, ny: 0.84, scale: 0.52, alpha: 0.70, z: 0.45),
+  (nx: 0.58, ny: 0.60, scale: 0.46, alpha: 0.60, z: 0.52),
+  (nx: 0.76, ny: 0.62, scale: 0.52, alpha: 0.68, z: 0.46),
+  (nx: 0.96, ny: 0.74, scale: 0.48, alpha: 0.62, z: 0.50),
+  (nx: 0.08, ny: 0.87, scale: 0.50, alpha: 0.66, z: 0.48),
+  (nx: 0.43, ny: 0.29, scale: 0.44, alpha: 0.56, z: 0.54),
+  (nx: 0.67, ny: 0.91, scale: 0.50, alpha: 0.66, z: 0.47),
+  (nx: 0.28, ny: 0.94, scale: 0.46, alpha: 0.60, z: 0.52),
 ];
 
 /// 每列在海报墙滚动时的胶片列差速度权重（中间列略快、外侧列略滞后，停下时磁吸回正）
@@ -297,7 +343,7 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
   }
 
   // 已完全聚合成错落海报墙：返回海报墙格位（高阶陀螺仪倾斜时附带细腻微视差与 3D 倾角）
-  const maxStarfieldCards = 30;
+  final maxStarfieldCards = metrics.maxStarfieldCards;
   if (morphP >= 0.999) {
     final hasWallTilt = enhancedEffects &&
         (tiltOffset.dx.abs() > 0.002 || tiltOffset.dy.abs() > 0.002);
@@ -347,19 +393,22 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
 
   final w = metrics.viewport.width;
   final h = metrics.viewport.height;
+  final isWide = metrics.isWideViewport;
+  final fgAnchors = isWide ? _kWideForegroundAnchors : _kForegroundAnchors;
+  final mgAnchors = isWide ? _kWideMidgroundAnchors : _kMidgroundAnchors;
   // 少片分类（3/4 列）单列卡本身更宽，适当折算前景倍率防止 3 列时大卡撑得太满
-  final fgSizeNormalize = (5.0 / cols).clamp(0.68, 1.0);
+  final fgSizeNormalize = isWide ? 1.0 : (5.0 / cols).clamp(0.68, 1.0);
 
-  if (index < _kForegroundAnchors.length) {
-    final a = _kForegroundAnchors[index];
+  if (index < fgAnchors.length) {
+    final a = fgAnchors[index];
     spaceX = a.nx * w;
     spaceY = a.ny * h;
     spaceScale = a.scale * fgSizeNormalize;
     spaceAlpha = a.alpha;
     spaceZ = a.z;
-    tierDelay = 0.06 + index * 0.022;
-  } else if (index < _kForegroundAnchors.length + _kMidgroundAnchors.length) {
-    final a = _kMidgroundAnchors[index - _kForegroundAnchors.length];
+    tierDelay = 0.06 + (index % 6) * 0.022;
+  } else if (index < fgAnchors.length + mgAnchors.length) {
+    final a = mgAnchors[index - fgAnchors.length];
     spaceX = a.nx * w;
     spaceY = a.ny * h;
     spaceScale = a.scale * (0.85 + 0.15 * fgSizeNormalize);
@@ -367,18 +416,19 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     spaceZ = a.z;
     tierDelay = 0.10 + (index % 6) * 0.026;
   } else {
-    // 深空星团层（对标参考视频 1.2s-3.2s 从中下部深空涌出的微缩海报群）
-    final k = index - (_kForegroundAnchors.length + _kMidgroundAnchors.length);
+    // 深空星团层：宽屏横向铺满整个深空画幅，竖屏落于中下部深空
+    final k = index - (fgAnchors.length + mgAnchors.length);
     final totalDeep =
-        maxStarfieldCards -
-        (_kForegroundAnchors.length + _kMidgroundAnchors.length);
-    // 横向铺满全屏 (-0.04..1.04)，纵向落于中下部深空 (0.54..1.08)
+        math.max(1, maxStarfieldCards - (fgAnchors.length + mgAnchors.length));
     final bandX = ((k * 0.61803398875) % 1.0);
-    final bandY = (k / math.max(1, totalDeep));
-    spaceX = (-0.04 + bandX * 1.08) * w;
-    spaceY = (0.54 + bandY * 0.54) * h;
-    spaceScale = (0.18 + (k % 5) * 0.045) * (0.82 + 0.18 * fgSizeNormalize);
-    spaceAlpha = 0.16 + (1.0 - bandY) * 0.24;
+    final bandY = (k / totalDeep);
+    spaceX = (isWide ? (0.04 + bandX * 0.92) : (-0.04 + bandX * 1.08)) * w;
+    spaceY = (isWide ? (0.08 + bandY * 0.86) : (0.54 + bandY * 0.54)) * h;
+    spaceScale = (isWide ? (0.24 + (k % 5) * 0.045) : (0.18 + (k % 5) * 0.045)) *
+        (0.82 + 0.18 * fgSizeNormalize);
+    spaceAlpha = isWide
+        ? (0.24 + (1.0 - (bandY - 0.5).abs() * 1.4).clamp(0.0, 1.0) * 0.24)
+        : (0.16 + (1.0 - bandY) * 0.24);
     spaceZ = 0.66 + bandY * 0.30;
     tierDelay = 0.14 + (row * 0.028).clamp(0.0, 0.24);
   }
@@ -390,13 +440,13 @@ StarfieldWallCardPose computeStarfieldWallCardPose({
     final phaseA = index * 1.37 + 0.42;
     final phaseB = index * 2.13 + 1.15;
     final phaseC = index * 0.89 + 2.31;
-    if (index < _kForegroundAnchors.length) {
-      // 前景 6 张焦点大卡：克制轻柔的原地失重浮动 + 呼吸微缩，便于瞄准点击且严格保持零重叠
+    if (index < fgAnchors.length) {
+      // 前景焦点大卡：克制轻柔的原地失重浮动 + 呼吸微缩，便于瞄准点击且严格保持零重叠
       spaceY += math.sin(ambientPhase * 2.0 + phaseA) * 7.5 * floatFade;
       spaceX += math.cos(ambientPhase + phaseB) * 4.5 * floatFade;
       spaceScale *= 1.0 + math.sin(ambientPhase * 2.0 + phaseC) * 0.022 * floatFade;
-    } else if (index < _kForegroundAnchors.length + _kMidgroundAnchors.length) {
-      // 中景 12 张微缩卡：更舒展的深空流淌漂移 + 星光呼吸，衬托前景立体景深
+    } else if (index < fgAnchors.length + mgAnchors.length) {
+      // 中景微缩卡：更舒展的深空流淌漂移 + 星光呼吸，衬托前景立体景深
       spaceY += (math.sin(ambientPhase * 2.0 + phaseA) * 14.0 +
               math.cos(ambientPhase + phaseB) * 5.0) *
           floatFade;
@@ -1118,10 +1168,12 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
     final mediaPadding = MediaQuery.paddingOf(context);
     final isWide = MediaQuery.sizeOf(context).width >= 800;
 
-    return ColoredBox(
-      key: const ValueKey('starfield_poster_galaxy'),
-      color: Colors.black,
-      child: LayoutBuilder(
+    return ClipRect(
+      key: const ValueKey('starfield_poster_galaxy_clip'),
+      child: ColoredBox(
+        key: const ValueKey('starfield_poster_galaxy'),
+        color: Colors.black,
+        child: LayoutBuilder(
         builder: (context, constraints) {
           final metrics = StarfieldWallMetrics.forViewport(
             Size(constraints.maxWidth, constraints.maxHeight),
@@ -1222,16 +1274,17 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                                 metrics.rowStride * 2) ~/
                             metrics.rowStride) +
                         1;
+                    final starLimit = metrics.maxStarfieldCards;
                     final maxIdx = math.min(
                       count,
-                      math.max(30, (maxWallRow + 1) * metrics.columns),
+                      math.max(starLimit, (maxWallRow + 1) * metrics.columns),
                     );
 
                     for (var i = 0; i < maxIdx; i++) {
                       if (morphP >= 0.999) {
                         final r = i ~/ metrics.columns;
                         if (r < minWallRow || r > maxWallRow) continue;
-                      } else if (i >= 30) {
+                      } else if (i >= starLimit) {
                         final r = i ~/ metrics.columns;
                         if (r > maxWallRow) continue;
                       }
@@ -1259,8 +1312,12 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                     }
 
                     // 少片分类（如追新 13–23 部 / 儿童 8 部）：图一深空态用极暗虚化剪影补足远景纵深，成墙前自动消融
-                    if (count < 20 && morphP < 0.72) {
-                      final echoTarget = math.min(24, count + 10);
+                    final echoCutoff = metrics.isWideViewport ? 36 : 20;
+                    if (count < echoCutoff && morphP < 0.72) {
+                      final echoTarget = math.min(
+                        metrics.maxStarfieldCards,
+                        count + (metrics.isWideViewport ? 18 : 10),
+                      );
                       for (var slot = count; slot < echoTarget; slot++) {
                         final echoPose = computeStarfieldWallCardPose(
                           index: slot,
@@ -1505,6 +1562,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
           );
         },
       ),
+      ),
     );
   }
 
@@ -1531,11 +1589,14 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
         ? _cachedSoftPosterSurface(item, decodeW)
         : _cachedPosterSurface(item, decodeW);
 
-    // 仅前景 6 张大卡或被点击高亮卡才叠加玻璃流光/高亮框，避免 30+ 微缩卡每帧创建渐变着色器
+    // 仅前景焦点大卡或被点击高亮卡才叠加玻璃流光/高亮框，避免微缩卡每帧创建渐变着色器
+    final heroLimit = metrics.isWideViewport
+        ? _kWideForegroundAnchors.length
+        : _kForegroundAnchors.length;
     final tiltMag = pose.tiltX.abs() + pose.tiltY.abs();
     final showHeroSheen = widget.enhancedEffects &&
         !pose.isEcho &&
-        pose.index < 6 &&
+        pose.index < heroLimit &&
         tiltMag > 0.018;
     if (selected || showHeroSheen) {
       const radius = 6.5;
