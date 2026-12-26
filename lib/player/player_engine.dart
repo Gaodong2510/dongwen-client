@@ -12,6 +12,7 @@ import 'package:media_kit_hdr/media_kit_hdr.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/media_models.dart';
+import '../services/playback_refresh_rate.dart';
 import '../services/storage_service.dart';
 import '../services/subtitle_helper.dart';
 
@@ -276,6 +277,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
 
   mdk.Player? _player;
   PlayerSettings _settings = const PlayerSettings();
+  String _activeDvMode = 'auto';
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _pollTimer;
   Timer? _subSyncTimer;
@@ -345,8 +347,12 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   @override
   bool get engineDrawsSubtitles => _drawsSubtitles;
 
-  List<String> _resolveVideoDecoders(PlayerSettings settings) {
-    if (!settings.hardwareDecode || settings.dolbyVisionMode == 'software') {
+  List<String> _resolveVideoDecoders(
+    PlayerSettings settings, {
+    String? dvModeOverride,
+  }) {
+    final dvMode = dvModeOverride ?? _activeDvMode;
+    if (!settings.hardwareDecode || dvMode == 'software') {
       return const ['FFmpeg', 'dav1d'];
     }
     if (Platform.isAndroid) {
@@ -365,6 +371,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     required String title,
   }) async {
     _settings = settings;
+    _activeDvMode = settings.dolbyVisionMode;
     final p = mdk.Player();
     _player = p;
 
@@ -679,6 +686,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       } catch (_) {}
     }
     _hasLoadedVideo = false;
+    _videoWidth = 1920;
+    _videoHeight = 1080;
     _lastPolledPosMs = -1;
     _posAdvanceTicks = 0;
     _userPausedAfterOpen = !play;
@@ -1086,16 +1095,26 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
     final p = _player;
     if (p == null || _disposed) return;
-    final decoders = dvMode == 'software'
-        ? const ['FFmpeg', 'dav1d']
-        : Platform.isAndroid
-            ? const ['AMediaCodec', 'FFmpeg', 'dav1d']
-            : Platform.isWindows
-                ? const ['MFT:d3d=11', 'D3D11', 'DXVA', 'FFmpeg', 'dav1d']
-                : const ['VAAPI', 'CUDA', 'VDPAU', 'FFmpeg', 'dav1d'];
+    if (_activeDvMode == dvMode) return;
+    _activeDvMode = dvMode;
+    final decoders = _resolveVideoDecoders(_settings, dvModeOverride: dvMode);
     p.videoDecoders = decoders;
     _decoderName = decoders.first;
-    _emitVideoInfo(p);
+    // libmdk 更新 videoDecoders 需重新准备当前流才会真正热切解码器，避免只改 HUD 文字而实际解码器未变
+    if (_hasLoadedVideo && _lastUrl.isNotEmpty) {
+      final curMs = p.position;
+      final resumeAt = curMs > 1000 ? Duration(milliseconds: curMs) : null;
+      final wasPlaying = _playing;
+      await open(
+        url: _lastUrl,
+        headers: _lastHeaders,
+        source: source ?? _lastSource,
+        startAt: resumeAt,
+        play: wasPlaying,
+      );
+    } else {
+      _emitVideoInfo(p);
+    }
   }
 
   @override
@@ -1283,9 +1302,12 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   bool _lastPlayWhenReady = true;
   bool _suppressErrors = false;
   bool _hadBackgroundError = false;
+  bool _useHcpp = false;
+  bool _isHdrStream = false;
   int _videoWidth = 0;
   int _videoHeight = 0;
   String _videoCodec = '';
+  String _videoColorLabel = '';
   double? _videoFrameRate;
   String _lastUrl = '';
   Map<String, String> _lastHeaders = const {};
@@ -1299,16 +1321,30 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   final Map<String, ({int group, int track})> _audioMap = {};
   final Map<String, ({int group, int track})> _subMap = {};
 
+  static bool _sourceIndicatesHdr(MediaSourceInfo? source) =>
+      source != null && (source.hasDolbyVision || source.hdrTag.isNotEmpty);
+
   @override
   Future<void> initialize({
     required PlayerSettings settings,
     required MediaSourceInfo? initialSource,
     required String title,
   }) async {
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        _useHcpp = await HybridAndroidViewController.checkIfSupported();
+      } catch (_) {
+        _useHcpp = false;
+      }
+      _isHdrStream = _sourceIndicatesHdr(initialSource);
+      unawaited(PlaybackRefreshRate.setHdrColorMode(_isHdrStream));
+    }
     _videoInfoCtrl.add(
-      const EngineVideoInfo(
+      EngineVideoInfo(
         decoderLabel: 'MediaCodec + FFmpeg Audio',
-        pipelineLabel: 'EXO (Media3 SurfaceView)',
+        pipelineLabel: _isHdrStream
+            ? 'EXO (Media3 SurfaceView · HDR 直通)'
+            : 'EXO (Media3 SurfaceView)',
         isSoftwareDecode: false,
       ),
     );
@@ -1386,9 +1422,15 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
         final fr = (m['frameRate'] as num?)?.toDouble();
         if (fr != null && fr > 0) {
           _videoFrameRate = fr;
-          _emitVideoInfo();
         }
         _videoCodec = (m['videoCodec'] ?? m['videoMime'] ?? '').toString();
+        _videoColorLabel = (m['colorLabel'] ?? '').toString();
+        final nativeHdr = m['isHdr'] == true;
+        final wantHdr = nativeHdr || _sourceIndicatesHdr(_lastSource);
+        if (wantHdr != _isHdrStream) {
+          _isHdrStream = wantHdr;
+          unawaited(PlaybackRefreshRate.setHdrColorMode(_isHdrStream));
+        }
         _audioMap.clear();
         _subMap.clear();
 
@@ -1470,13 +1512,19 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
 
   void _emitVideoInfo() {
     if (_videoInfoCtrl.isClosed) return;
+    final colorDesc = [
+      if (_videoColorLabel.isNotEmpty) _videoColorLabel,
+      if (_videoCodec.isNotEmpty) _videoCodec,
+    ].join(' · ');
     _videoInfoCtrl.add(
       EngineVideoInfo(
         width: _videoWidth,
         height: _videoHeight,
-        colorInfo: _videoCodec,
+        colorInfo: colorDesc,
         decoderLabel: 'MediaCodec 硬件直通',
-        pipelineLabel: 'EXO (Media3 SurfaceView)',
+        pipelineLabel: _isHdrStream
+            ? 'EXO (Media3 SurfaceView · HDR 直通)'
+            : 'EXO (Media3 SurfaceView)',
         isSoftwareDecode: false,
         frameRate: _videoFrameRate,
       ),
@@ -1508,6 +1556,12 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     _lastPlayWhenReady = play;
     _lastPosition = startAt ?? Duration.zero;
     _hadBackgroundError = false;
+    _videoColorLabel = '';
+    final wantHdr = _sourceIndicatesHdr(source);
+    if (wantHdr != _isHdrStream) {
+      _isHdrStream = wantHdr;
+    }
+    unawaited(PlaybackRefreshRate.setHdrColorMode(_isHdrStream));
     _subDelayTimer?.cancel();
     _subtitleLinesCtrl.add(const []);
     final ch = await _readyChannel();
@@ -1658,16 +1712,51 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     if (kIsWeb || !Platform.isAndroid) {
       return const ColoredBox(color: Colors.black);
     }
-    // 必须用 IgnorePointer + PlatformViewHitTestBehavior.transparent 禁止 AndroidView 截获单击手势，
-    // 否则外层 GestureDetector.onTap 无法触发（只有双击才能穿透弹 HUD）！
+    // 1. 必须强制使用真原生视图层级合成（Android 14+ Vulkan 用 HCPP initHybridAndroidView，
+    //    其余设备/盒子用 Hybrid Composition initExpensiveAndroidView），彻底杜绝默认 AndroidView
+    //    在非 HCPP 设备上把 SurfaceView 退化进 8-bit SDR VirtualDisplay 导致 HDR 严重发暗。
+    // 2. 用 IgnorePointer + PlatformViewHitTestBehavior.transparent 禁止原生视图截获单击手势，
+    //    确保外层 GestureDetector 单击显隐 HUD 与上下滑动调亮度/音量顺畅触发。
     return IgnorePointer(
-      child: AndroidView(
-        key: _androidViewKey,
-        viewType: 'dongwen/exo_surface',
-        creationParamsCodec: const StandardMessageCodec(),
-        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-        gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
-        onPlatformViewCreated: _onPlatformViewCreated,
+      child: Builder(
+        builder: (context) {
+          final layoutDirection =
+              Directionality.maybeOf(context) ?? TextDirection.ltr;
+          return PlatformViewLink(
+            key: _androidViewKey,
+            viewType: 'dongwen/exo_surface',
+            surfaceFactory: (context, controller) {
+              return AndroidViewSurface(
+                controller: controller as AndroidViewController,
+                gestureRecognizers:
+                    const <Factory<OneSequenceGestureRecognizer>>{},
+                hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+              );
+            },
+            onCreatePlatformView: (params) {
+              final AndroidViewController controller = _useHcpp
+                  ? PlatformViewsService.initHybridAndroidView(
+                      id: params.id,
+                      viewType: params.viewType,
+                      layoutDirection: layoutDirection,
+                      creationParamsCodec: const StandardMessageCodec(),
+                    )
+                  : PlatformViewsService.initExpensiveAndroidView(
+                      id: params.id,
+                      viewType: params.viewType,
+                      layoutDirection: layoutDirection,
+                      creationParamsCodec: const StandardMessageCodec(),
+                    );
+              controller
+                ..addOnPlatformViewCreatedListener(
+                  params.onPlatformViewCreated,
+                )
+                ..addOnPlatformViewCreatedListener(_onPlatformViewCreated)
+                ..create();
+              return controller;
+            },
+          );
+        },
       ),
     );
   }
@@ -1676,6 +1765,10 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    if (_isHdrStream) {
+      _isHdrStream = false;
+      unawaited(PlaybackRefreshRate.setHdrColorMode(false));
+    }
     _subDelayTimer?.cancel();
     await _eventSub?.cancel();
     _methodChannel = null;
@@ -2094,7 +2187,9 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         configuration: VideoControllerConfiguration(
           vo: 'gpu-next',
           hwdec: hwdec,
-          enableHardwareAcceleration: hwdec != 'no',
+          // 始终保持底层硬件加速上下文可用（具体软硬解由 mpv hwdec 属性动态控制），
+          // 避免首集杜比 P5 软解起播后切集到 HDR10 或手动切硬解时被锁死在软解
+          enableHardwareAcceleration: true,
         ),
       );
       _voLabel = 'gpu-next (GLES)';
@@ -2155,7 +2250,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
       _player,
       configuration: VideoControllerConfiguration(
         hwdec: hwdec,
-        enableHardwareAcceleration: hwdec != 'no',
+        enableHardwareAcceleration: true,
       ),
     );
     _voLabel = 'libmpv';
@@ -2215,11 +2310,19 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   }
 
   /// Android MPV 首帧守卫（对标 SenPlayer / CapyPlayer）：
-  /// 若 gpu-next + mediacodec 零拷贝在个别机型/4K 10bit HEVC 上 6s 仍卡 00:00 不出帧，
+  /// 若 gpu-next + mediacodec 零拷贝在个别机型/4K 10bit HEVC 上 6s 仍卡起点不出帧，
   /// 先降级到 mediacodec-copy；再 5s 仍不出帧则自动切到标准 libmpv texture 重开，杜绝无限黑屏转圈。
-  Future<void> _verifyAndroidOutputAfterOpen(int gen) async {
+  Future<void> _verifyAndroidOutputAfterOpen(
+    int gen,
+    Duration openStartPos,
+  ) async {
+    bool progressedOrPaused() =>
+        _hasStartedVideo ||
+        (_lastPos - openStartPos).inMilliseconds > 250 ||
+        !_player.state.playing;
+
     await Future<void>.delayed(const Duration(seconds: 6));
-    if (_disposed || gen != _openGen || _hasStartedVideo || _lastPos > Duration.zero) {
+    if (_disposed || gen != _openGen || progressedOrPaused()) {
       return;
     }
     if (!_androidForceHwdecCopy && !_usingSoftwareDecode) {
@@ -2239,8 +2342,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     await Future<void>.delayed(const Duration(seconds: 5));
     if (_disposed ||
         gen != _openGen ||
-        _hasStartedVideo ||
-        _lastPos > Duration.zero ||
+        progressedOrPaused() ||
         _androidFellBackToLibmpv) {
       return;
     }
@@ -2295,9 +2397,12 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   }) async {
     if (_disposed) return;
     final gen = ++_openGen;
+    final openStartPos = startAt ?? Duration.zero;
     _lastUrl = url;
     _lastHeaders = headers;
     _lastSource = source;
+    _lastPos = openStartPos;
+    _videoFrameRate = null;
     _hasStartedVideo = false;
     await setSubtitleDelay(0.0);
     final isLocalProxy = _isLocalLoopbackUrl(url);
@@ -2315,7 +2420,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     if (_hdrController != null) {
       unawaited(_verifyHdrOutputAfterOpen(gen));
     } else if (!kIsWeb && Platform.isAndroid && play) {
-      unawaited(_verifyAndroidOutputAfterOpen(gen));
+      unawaited(_verifyAndroidOutputAfterOpen(gen, openStartPos));
     }
   }
 
@@ -2389,17 +2494,23 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
 
   @override
   Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
+    if (_activeDvMode == dvMode) return;
     _activeDvMode = dvMode;
     _lastAppliedSig = '';
     final hwdec = _resolveHwdecString(source);
     final platform = _player.platform;
+    if (_hdrController != null) {
+      await _hdrController!.setOption('hwdec', hwdec);
+    }
     if (platform is NativePlayer) {
       try {
         await platform.setProperty('hwdec', hwdec);
+        // 播放中切换软硬解时循环一次 vid 迫使 libmpv 立即重建视频解码器而不断音频缓冲
+        if (_hasStartedVideo) {
+          await platform.setProperty('vid', 'no');
+          await platform.setProperty('vid', 'auto');
+        }
       } catch (_) {}
-    }
-    if (_hdrController != null) {
-      unawaited(_hdrController!.setOption('hwdec', hwdec));
     }
     _usingSoftwareDecode = hwdec == 'no';
     _androidDvP5AutoSw = !kIsWeb &&

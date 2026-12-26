@@ -18,6 +18,16 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.26',
+      date: '2026-12-27',
+      items: [
+        '修复 Android 端 EXO 内核播放 4K HDR10 / HLG / 杜比视界画面偏暗问题：EXO 播放 HDR 视频轨时动态激活窗口 COLOR_MODE_HDR 峰值高亮激发，并将视图承载升级为真原生 Hybrid Composition / HCPP（杜绝非 HCPP 机型或电视盒子回退至 8-bit VirtualDisplay 压暗 HDR）',
+        '新增播放页亮度与音量手势调节：支持左半屏上下滑动调节播放窗口亮度、右半屏上下滑动调节音量（配实时毛玻璃进度指示，画质抽屉同步支持滑块调节与「恢复跟随系统」，退出播放自动还原系统原亮度）',
+        '补齐播放页全局屏幕常亮唤醒锁（FLAG_KEEP_SCREEN_ON），防止观影无触控时系统熄屏前自动预降屏幕亮度或锁屏',
+        '修复 MDK 与 MPV 内核在播放中实时切换「硬件解码 / 软件解码」不即时生效的问题，并修复 Android 端 MPV 切集续播时首帧守卫误用上一集进度以及首集杜比 P5 软解起播后锁定软解的问题',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.25',
       date: '2026-12-25',
       items: [

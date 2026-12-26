@@ -6,12 +6,14 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.Display
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -30,6 +32,7 @@ class MainActivity : FlutterActivity() {
      */
     private var playbackRefreshHolders: Int = 0
     private var playbackModeId: Int = 0
+    private var hdrColorModeRequested: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -149,7 +152,7 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 播放页刷新率通道
+        // 播放页显示控制通道（刷新率匹配、HDR 峰值高亮模式、屏幕常亮唤醒锁、播放窗口亮度调节）
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dongwen/display"
@@ -158,7 +161,11 @@ class MainActivity : FlutterActivity() {
                 "enterPlayback" -> {
                     playbackRefreshHolders++
                     playbackModeId = 0
+                    try {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } catch (_: Throwable) {}
                     applyRefreshRatePolicy()
+                    applyHdrColorModePolicy()
                     result.success(displayModesInfo())
                 }
                 "setPlaybackMode" -> {
@@ -170,9 +177,32 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "getDisplayModes" -> result.success(displayModesInfo())
+                "setHdrColorMode" -> {
+                    hdrColorModeRequested = call.argument<Boolean>("enabled") ?: false
+                    applyHdrColorModePolicy()
+                    result.success(true)
+                }
+                "getScreenBrightness" -> {
+                    result.success(readEffectiveBrightness())
+                }
+                "setScreenBrightness" -> {
+                    val b = call.argument<Number>("brightness")?.toFloat() ?: -1f
+                    if (playbackRefreshHolders > 0 || b < 0f) {
+                        setWindowBrightness(b)
+                    }
+                    result.success(true)
+                }
                 "exitPlayback" -> {
                     if (playbackRefreshHolders > 0) playbackRefreshHolders--
-                    if (playbackRefreshHolders == 0) playbackModeId = 0
+                    if (playbackRefreshHolders == 0) {
+                        playbackModeId = 0
+                        hdrColorModeRequested = false
+                        try {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } catch (_: Throwable) {}
+                        setWindowBrightness(-1f)
+                    }
+                    applyHdrColorModePolicy()
                     applyRefreshRatePolicy()
                     result.success(true)
                 }
@@ -188,8 +218,80 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 仍在播放页（含从画中画返回）时保持播放刷新率，不被最高刷新率覆盖
+        // 仍在播放页（含从画中画返回）时保持播放刷新率、HDR 色彩空间与常亮锁，不被桌面默认覆盖
         applyRefreshRatePolicy()
+        applyHdrColorModePolicy()
+        if (playbackRefreshHolders > 0) {
+            try {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun applyHdrColorModePolicy() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val wantHdr = playbackRefreshHolders > 0 && hdrColorModeRequested
+            val targetMode = if (wantHdr) {
+                ActivityInfo.COLOR_MODE_HDR
+            } else {
+                ActivityInfo.COLOR_MODE_DEFAULT
+            }
+            if (window.colorMode != targetMode) {
+                window.colorMode = targetMode
+            }
+            if (Build.VERSION.SDK_INT >= 35) {
+                val lp = window.attributes
+                if (lp.desiredHdrHeadroom != 0.0f) {
+                    lp.desiredHdrHeadroom = 0.0f
+                    window.attributes = lp
+                }
+            }
+        } catch (_: Throwable) {
+            // 部分定制系统或非 HDR 显示器不支持切换窗口色彩模式，安全忽略
+        }
+    }
+
+    private fun readEffectiveBrightness(): Double {
+        try {
+            val winB = window.attributes.screenBrightness
+            if (winB >= 0f) {
+                return winB.coerceIn(0.01f, 1.0f).toDouble()
+            }
+            runCatching {
+                val flt = Settings.System.getFloat(contentResolver, "screen_brightness_float")
+                if (flt.isFinite() && flt in 0.0f..1.0f) {
+                    return flt.coerceIn(0.02f, 1.0f).toDouble()
+                }
+            }
+            val raw = Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                128
+            )
+            val maxScale = when {
+                raw > 2047 -> 4095.0
+                raw > 1023 -> 2047.0
+                raw > 255 -> 1023.0
+                else -> 255.0
+            }
+            return (raw.toDouble() / maxScale).coerceIn(0.02, 1.0)
+        } catch (_: Throwable) {
+            return 0.5
+        }
+    }
+
+    private fun setWindowBrightness(brightness: Float) {
+        try {
+            val lp = window.attributes
+            lp.screenBrightness = if (brightness < 0f) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                brightness.coerceIn(0.01f, 1.0f)
+            }
+            window.attributes = lp
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onUserLeaveHint() {

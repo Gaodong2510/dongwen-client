@@ -25,6 +25,8 @@ import '../widgets/line_switcher_sheet.dart';
 
 enum _DrawerKind { none, audio, subtitle, episodes, speed, video, danmaku }
 
+enum _VerticalAdjustKind { none, brightness, volume }
+
 class _PreparedPlayable {
   const _PreparedPlayable({
     required this.source,
@@ -97,6 +99,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   double _rate = 1.0;
   bool _longPressBoost = false;
   BoxFit _videoFit = BoxFit.contain;
+
+  // 播放窗口亮度（Android 左半屏上下滑动 / 画质抽屉调节，退出自动恢复系统亮度）与音量手势（右半屏）
+  double? _windowBrightness;
+  bool _brightnessOverridden = false;
+  bool _brightnessSendInFlight = false;
+  double? _queuedBrightnessValue;
+  bool _hasQueuedBrightnessReset = false;
+  _VerticalAdjustKind _adjustKind = _VerticalAdjustKind.none;
+  double _adjustStartValue = 0.5;
+  double _adjustTotalDy = 0.0;
+  bool _showAdjustHud = false;
+  _VerticalAdjustKind _hudAdjustKind = _VerticalAdjustKind.none;
+  Timer? _adjustHudTimer;
 
   bool _controlsVisible = true;
   Timer? _hideTimer;
@@ -195,6 +210,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 播放页降刷新率：三引擎共用，先回落 60Hz，拿到视频帧率后再匹配
     unawaited(PlaybackRefreshRate.enterPlayback());
+    if (!kIsWeb && Platform.isAndroid) {
+      unawaited(
+        PlaybackRefreshRate.getScreenBrightness().then((b) {
+          if (mounted && b != null && !_brightnessOverridden) {
+            setState(() => _windowBrightness = b);
+          }
+        }),
+      );
+    }
     _startProgressReporter();
     _startStatsTimer();
     _scheduleAutoHide();
@@ -244,6 +268,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _progressTimer?.cancel();
     _statsTimer?.cancel();
     _toastTimer?.cancel();
+    _adjustHudTimer?.cancel();
     _autoNextWatchTimer?.cancel();
     _reportStoppedSync();
 
@@ -1763,14 +1788,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       final next = (_volume + 10).clamp(0.0, 100.0);
       setState(() => _volume = next);
       _engine?.setVolume(next);
-      _revealControls();
+      _triggerAdjustHud(_VerticalAdjustKind.volume);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
       final next = (_volume - 10).clamp(0.0, 100.0);
       setState(() => _volume = next);
       _engine?.setVolume(next);
-      _revealControls();
+      _triggerAdjustHud(_VerticalAdjustKind.volume);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
@@ -1782,6 +1807,128 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  void _applyWindowBrightness(double? value) {
+    if (value == null) {
+      _hasQueuedBrightnessReset = true;
+      _queuedBrightnessValue = null;
+    } else {
+      _hasQueuedBrightnessReset = false;
+      _queuedBrightnessValue = value.clamp(0.01, 1.0);
+    }
+    if (_brightnessSendInFlight) return;
+    _brightnessSendInFlight = true;
+    unawaited(() async {
+      try {
+        while (mounted &&
+            (_queuedBrightnessValue != null || _hasQueuedBrightnessReset)) {
+          final isReset = _hasQueuedBrightnessReset;
+          final v = _queuedBrightnessValue;
+          _hasQueuedBrightnessReset = false;
+          _queuedBrightnessValue = null;
+          await PlaybackRefreshRate.setScreenBrightness(isReset ? null : v);
+        }
+      } finally {
+        _brightnessSendInFlight = false;
+      }
+    }());
+  }
+
+  void _triggerAdjustHud(
+    _VerticalAdjustKind kind, {
+    Duration hold = const Duration(milliseconds: 900),
+  }) {
+    _adjustHudTimer?.cancel();
+    setState(() {
+      _hudAdjustKind = kind;
+      _showAdjustHud = true;
+    });
+    _adjustHudTimer = Timer(hold, () {
+      if (mounted && _adjustKind == _VerticalAdjustKind.none) {
+        setState(() => _showAdjustHud = false);
+      }
+    });
+  }
+
+  void _handleVerticalDragStart(DragStartDetails details, Size viewSize) {
+    if (_inPip ||
+        _screenLocked ||
+        _drawer != _DrawerKind.none ||
+        _error != null ||
+        _draggingSlider) {
+      _adjustKind = _VerticalAdjustKind.none;
+      return;
+    }
+    final local = details.localPosition;
+    // 避开顶部通知栏下拉区、底部手势导航条与进度条操控区、以及左右系统返回边缘
+    if (local.dy < 42 ||
+        local.dy > viewSize.height - 64 ||
+        local.dx < 24 ||
+        local.dx > viewSize.width - 24) {
+      _adjustKind = _VerticalAdjustKind.none;
+      return;
+    }
+    final isLeftHalf = local.dx < viewSize.width * 0.5;
+    if (isLeftHalf) {
+      if (kIsWeb || !Platform.isAndroid) {
+        _adjustKind = _VerticalAdjustKind.none;
+        return;
+      }
+      _adjustKind = _VerticalAdjustKind.brightness;
+      _adjustStartValue = (_windowBrightness ?? 0.5).clamp(0.01, 1.0);
+    } else {
+      _adjustKind = _VerticalAdjustKind.volume;
+      _adjustStartValue = (_volume / 100.0).clamp(0.0, 1.0);
+    }
+    _adjustTotalDy = 0.0;
+    _adjustHudTimer?.cancel();
+  }
+
+  void _handleVerticalDragUpdate(DragUpdateDetails details, Size viewSize) {
+    if (_adjustKind == _VerticalAdjustKind.none) return;
+    _adjustTotalDy += details.delta.dy;
+    final activeHeight = (viewSize.height * 0.68).clamp(160.0, 520.0);
+    if (_adjustKind == _VerticalAdjustKind.brightness) {
+      final next = PlaybackRefreshRate.computeGestureAdjustedValue(
+        startValue: _adjustStartValue,
+        totalDragDy: _adjustTotalDy,
+        activeHeight: activeHeight,
+        min: 0.01,
+        max: 1.0,
+      );
+      setState(() {
+        _windowBrightness = next;
+        _brightnessOverridden = true;
+        _hudAdjustKind = _VerticalAdjustKind.brightness;
+        _showAdjustHud = true;
+      });
+      _applyWindowBrightness(next);
+    } else if (_adjustKind == _VerticalAdjustKind.volume) {
+      final nextNorm = PlaybackRefreshRate.computeGestureAdjustedValue(
+        startValue: _adjustStartValue,
+        totalDragDy: _adjustTotalDy,
+        activeHeight: activeHeight,
+        min: 0.0,
+        max: 1.0,
+      );
+      final nextVol = nextNorm * 100.0;
+      setState(() {
+        _volume = nextVol;
+        _hudAdjustKind = _VerticalAdjustKind.volume;
+        _showAdjustHud = true;
+      });
+      _engine?.setVolume(nextVol);
+    }
+  }
+
+  void _handleVerticalDragEnd() {
+    if (_adjustKind == _VerticalAdjustKind.none) return;
+    final kind = _adjustKind;
+    _adjustKind = _VerticalAdjustKind.none;
+    if (_showAdjustHud) {
+      _triggerAdjustHud(kind);
+    }
   }
 
   @override
@@ -1802,6 +1949,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         ),
       );
     }
+
+    final viewportSize = MediaQuery.sizeOf(context);
+    final canVerticalGesture =
+        !_inPip && !_screenLocked && _drawer == _DrawerKind.none && _error == null;
 
     return PopScope(
       canPop: false,
@@ -1872,6 +2023,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     _engine?.setRate(_rate);
                     setState(() => _longPressBoost = false);
                   },
+            onVerticalDragStart: canVerticalGesture
+                ? (d) => _handleVerticalDragStart(d, viewportSize)
+                : null,
+            onVerticalDragUpdate: canVerticalGesture
+                ? (d) => _handleVerticalDragUpdate(d, viewportSize)
+                : null,
+            onVerticalDragEnd:
+                canVerticalGesture ? (_) => _handleVerticalDragEnd() : null,
+            onVerticalDragCancel:
+                canVerticalGesture ? _handleVerticalDragEnd : null,
             onPanStart: _screenLocked ? (_) {} : null,
             onPanUpdate: _screenLocked ? (_) {} : null,
             onPanEnd: _screenLocked ? (_) {} : null,
@@ -1923,6 +2084,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   _buildTopPill(
                     '2.0x 倍速播放中',
                     color: DongwenColors.accent,
+                  ),
+
+                // 5b. 屏幕亮度 / 音量手势调节浮窗
+                if (!_inPip && !_screenLocked)
+                  IgnorePointer(
+                    child: AnimatedOpacity(
+                      opacity: _showAdjustHud ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 160),
+                      child: _buildAdjustHudOverlay(),
+                    ),
                   ),
 
                 // 6. AI 翻译字幕后台生成进度提示胶囊
@@ -2137,6 +2308,86 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAdjustHudOverlay() {
+    final isBrightness = _hudAdjustKind == _VerticalAdjustKind.brightness;
+    final ratio = isBrightness
+        ? (_windowBrightness ?? 0.5).clamp(0.0, 1.0)
+        : (_volume / 100.0).clamp(0.0, 1.0);
+    final pct = (ratio * 100).round();
+    final icon = isBrightness
+        ? (ratio > 0.55
+            ? Icons.wb_sunny_rounded
+            : Icons.brightness_medium_rounded)
+        : (pct == 0
+            ? Icons.volume_off_rounded
+            : (pct < 50
+                ? Icons.volume_down_rounded
+                : Icons.volume_up_rounded));
+    final accentColor =
+        isBrightness ? DongwenColors.remuxGold : DongwenColors.accent;
+    final label = isBrightness ? '亮度' : '音量';
+
+    return Align(
+      alignment: const Alignment(0, -0.45),
+      child: GlassSurface(
+        key: const ValueKey('player_adjust_hud'),
+        borderRadius: BorderRadius.circular(999),
+        blur: 18,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        tint: Colors.black.withValues(alpha: 0.70),
+        borderColor: Colors.white.withValues(alpha: 0.16),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: accentColor),
+            const SizedBox(width: 9),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 104,
+              height: 4.5,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ColoredBox(color: Colors.white.withValues(alpha: 0.18)),
+                    FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: ratio,
+                      child: ColoredBox(color: accentColor),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 36,
+              child: Text(
+                '$pct%',
+                textAlign: TextAlign.right,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -2746,6 +2997,74 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 selected: _activeToneMapping == val,
                 onTap: () => _setLiveToneMapping(val),
               ),
+          ],
+          if (!kIsWeb && Platform.isAndroid) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: _drawerSectionLabel('画面屏幕亮度（支持左半屏上下滑）')),
+                if (_brightnessOverridden)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () async {
+                        setState(() => _brightnessOverridden = false);
+                        _applyWindowBrightness(null);
+                        final sysB =
+                            await PlaybackRefreshRate.getScreenBrightness();
+                        if (mounted && sysB != null && !_brightnessOverridden) {
+                          setState(() => _windowBrightness = sysB);
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          '恢复跟随系统',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: DongwenColors.accent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            _drawerSlider(
+              label: _brightnessOverridden ? '窗口亮度' : '当前亮度',
+              valueText:
+                  '${((_windowBrightness ?? 0.5).clamp(0.01, 1.0) * 100).round()}%',
+              value: (_windowBrightness ?? 0.5).clamp(0.01, 1.0),
+              min: 0.01,
+              max: 1.0,
+              onChanged: (v) {
+                setState(() {
+                  _windowBrightness = v;
+                  _brightnessOverridden = true;
+                });
+                _applyWindowBrightness(v);
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(4, 0, 4, 4),
+              child: Text(
+                '仅作用于当前播放窗口，退出播放自动还原；EXO 原生 HDR 直通下适当提亮可展现完整高光细节。',
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.4,
+                  color: DongwenColors.textMutedDark,
+                ),
+              ),
+            ),
           ],
           const SizedBox(height: 10),
           _drawerSectionLabel('诊断信息'),

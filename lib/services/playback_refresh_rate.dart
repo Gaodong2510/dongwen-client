@@ -24,7 +24,24 @@ class PlaybackRefreshRate {
   static double? _videoFps;
   static int _appliedModeId = 0;
 
-  static bool get _supported => !kIsWeb && Platform.isAndroid;
+  @visibleForTesting
+  static bool? debugForceSupported;
+
+  static bool get _supported =>
+      debugForceSupported ?? (!kIsWeb && Platform.isAndroid);
+
+  /// 计算竖向滑动手势调节后的归一化值（上滑增加、下滑减小，自动钳制在 [min, max]）
+  static double computeGestureAdjustedValue({
+    required double startValue,
+    required double totalDragDy,
+    required double activeHeight,
+    double min = 0.0,
+    double max = 1.0,
+  }) {
+    final safeHeight = activeHeight > 40.0 ? activeHeight : 200.0;
+    final delta = -totalDragDy / safeHeight;
+    return (startValue + delta).clamp(min, max);
+  }
 
   /// 视频帧率未知时按 23.976fps（电影 / 原盘最常见帧率）处理，不按 60fps
   static const double fallbackFps = 23.976;
@@ -116,7 +133,7 @@ class PlaybackRefreshRate {
     await _applyChoice();
   }
 
-  /// 退出播放页
+  /// 退出播放页（恢复最高刷新率、关闭 HDR 窗口模式与常亮锁、还原系统屏幕亮度）
   static Future<void> exitPlayback() async {
     if (!_supported) return;
     if (_holders > 0) _holders--;
@@ -125,6 +142,40 @@ class PlaybackRefreshRate {
     _appliedModeId = 0;
     try {
       await _channel.invokeMethod<dynamic>('exitPlayback');
+    } catch (_) {}
+  }
+
+  /// 动态切换 Android 窗口 HDR 色彩模式（ActivityInfo.COLOR_MODE_HDR），
+  /// 仅在 EXO 原生 SurfaceView 播放 HDR10 / HLG / 杜比视界时开启以解锁屏幕 HBM 峰值高亮，
+  /// 播放 SDR 或切回 MDK / MPV 时关闭以避免压暗 SDR 图层。
+  static Future<void> setHdrColorMode(bool enabled) async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<dynamic>('setHdrColorMode', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
+  /// 读取当前播放窗口或系统的归一化屏幕亮度（0.02 ~ 1.0）
+  static Future<double?> getScreenBrightness() async {
+    if (!_supported) return null;
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getScreenBrightness');
+      if (raw is num && raw.isFinite) {
+        return raw.toDouble().clamp(0.01, 1.0);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 设置当前播放窗口亮度（0.01 ~ 1.0）；传 null 恢复跟随系统亮度
+  static Future<void> setScreenBrightness(double? brightness) async {
+    if (!_supported) return;
+    try {
+      await _channel.invokeMethod<dynamic>('setScreenBrightness', {
+        'brightness': brightness != null ? brightness.clamp(0.01, 1.0) : -1.0,
+      });
     } catch (_) {}
   }
 

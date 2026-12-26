@@ -1,4 +1,5 @@
 import 'package:dongwen/services/playback_refresh_rate.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 List<DisplayModeOption> _modes(List<double> rates) => [
@@ -66,6 +67,96 @@ void main() {
 
     test('empty modes returns null', () {
       expect(_pick([], 24), isNull);
+    });
+  });
+
+  group('PlaybackRefreshRate HDR colorMode & brightness channel + gesture math', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('dongwen/display');
+
+    tearDown(() {
+      PlaybackRefreshRate.debugForceSupported = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    test('computeGestureAdjustedValue increases on upward swipe and clamps cleanly', () {
+      expect(
+        PlaybackRefreshRate.computeGestureAdjustedValue(
+          startValue: 0.40,
+          totalDragDy: -90.0,
+          activeHeight: 300.0,
+          min: 0.01,
+          max: 1.0,
+        ),
+        closeTo(0.70, 1e-6),
+      );
+      expect(
+        PlaybackRefreshRate.computeGestureAdjustedValue(
+          startValue: 0.40,
+          totalDragDy: 200.0,
+          activeHeight: 300.0,
+          min: 0.01,
+          max: 1.0,
+        ),
+        closeTo(0.01, 1e-6),
+      );
+      expect(
+        PlaybackRefreshRate.computeGestureAdjustedValue(
+          startValue: 0.85,
+          totalDragDy: -150.0,
+          activeHeight: 300.0,
+          min: 0.0,
+          max: 1.0,
+        ),
+        closeTo(1.0, 1e-6),
+      );
+    });
+
+    test('sends setHdrColorMode, getScreenBrightness, setScreenBrightness, and resets on null', () async {
+      PlaybackRefreshRate.debugForceSupported = true;
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'getScreenBrightness') return 0.42;
+        if (call.method == 'enterPlayback' || call.method == 'getDisplayModes') {
+          return {
+            'currentModeId': 1,
+            'modes': [
+              {'modeId': 1, 'refreshRate': 120.0},
+            ],
+          };
+        }
+        return true;
+      });
+
+      await PlaybackRefreshRate.enterPlayback();
+      expect(await PlaybackRefreshRate.getScreenBrightness(), closeTo(0.42, 1e-6));
+
+      await PlaybackRefreshRate.setHdrColorMode(true);
+      await PlaybackRefreshRate.setScreenBrightness(0.88);
+      await PlaybackRefreshRate.setScreenBrightness(null);
+      await PlaybackRefreshRate.setHdrColorMode(false);
+      await PlaybackRefreshRate.exitPlayback();
+
+      final hdrCalls =
+          calls.where((c) => c.method == 'setHdrColorMode').toList();
+      expect(hdrCalls.length, 2);
+      expect((hdrCalls[0].arguments as Map)['enabled'], isTrue);
+      expect((hdrCalls[1].arguments as Map)['enabled'], isFalse);
+
+      final brightCalls =
+          calls.where((c) => c.method == 'setScreenBrightness').toList();
+      expect(brightCalls.length, 2);
+      expect(
+        ((brightCalls[0].arguments as Map)['brightness'] as num).toDouble(),
+        closeTo(0.88, 1e-6),
+      );
+      expect(
+        ((brightCalls[1].arguments as Map)['brightness'] as num).toDouble(),
+        closeTo(-1.0, 1e-6),
+      );
     });
   });
 }

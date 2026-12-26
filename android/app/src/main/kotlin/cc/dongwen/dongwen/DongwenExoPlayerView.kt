@@ -173,6 +173,7 @@ class DongwenExoPlayerView(
                 val activePlay = exo.playWhenReady &&
                     playbackState != Player.STATE_ENDED &&
                     playbackState != Player.STATE_IDLE
+                surfaceView.keepScreenOn = activePlay
                 emit(
                     mapOf(
                         "type" to "state",
@@ -187,6 +188,7 @@ class DongwenExoPlayerView(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val activePlay = isPlaying ||
                     (exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING)
+                surfaceView.keepScreenOn = activePlay
                 emit(
                     mapOf(
                         "type" to "state",
@@ -472,6 +474,7 @@ class DongwenExoPlayerView(
         val subs = mutableListOf<Map<String, Any?>>()
         var videoMime = ""
         var videoCodec = ""
+        var videoColorTransfer = C.INDEX_UNSET
         var activeAudioId = ""
         var activeSubId = "no"
 
@@ -485,6 +488,7 @@ class DongwenExoPlayerView(
                         if (selected || videoMime.isEmpty()) {
                             videoMime = fmt.sampleMimeType ?: ""
                             videoCodec = fmt.codecs ?: ""
+                            videoColorTransfer = fmt.colorInfo?.colorTransfer ?: C.INDEX_UNSET
                         }
                     }
                     C.TRACK_TYPE_AUDIO -> {
@@ -522,6 +526,21 @@ class DongwenExoPlayerView(
             }
         }
 
+        val isDolbyVision = videoMime.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true) ||
+            videoCodec.startsWith("dvh", ignoreCase = true) ||
+            videoCodec.startsWith("dvhe", ignoreCase = true) ||
+            videoCodec.startsWith("dav1", ignoreCase = true)
+        val isPq = videoColorTransfer == C.COLOR_TRANSFER_ST2084
+        val isHlg = videoColorTransfer == C.COLOR_TRANSFER_HLG
+        val isHdr = isDolbyVision || isPq || isHlg
+        val colorLabel = when {
+            isDolbyVision -> "Dolby Vision"
+            isPq -> "HDR10 (PQ)"
+            isHlg -> "HLG"
+            videoColorTransfer == C.COLOR_TRANSFER_SDR -> "SDR (BT.709)"
+            else -> ""
+        }
+
         emit(
             mapOf(
                 "type" to "tracks",
@@ -531,6 +550,8 @@ class DongwenExoPlayerView(
                 "activeSubtitleId" to activeSubId,
                 "videoMime" to videoMime,
                 "videoCodec" to videoCodec,
+                "isHdr" to isHdr,
+                "colorLabel" to colorLabel,
                 "frameRate" to currentVideoFrameRate()
             )
         )
@@ -574,6 +595,7 @@ class DongwenExoPlayerView(
         eventChannel.setStreamHandler(null)
         eventSink = null
         try {
+            surfaceView.keepScreenOn = false
             bitmapSubtitleView.setCues(emptyList())
             player?.clearVideoSurfaceView(surfaceView)
             player?.release()
