@@ -141,6 +141,15 @@ jobs:
                   ):
                       assert (prefix + req) in names, f"Missing {req} in {apk}"
                   assert "assets/models/deeplab_v3.tflite" in names, f"Missing deeplab_v3.tflite in {apk}"
+                  dex_blob = b"".join(z.read(n) for n in names if n.endswith(".dex"))
+                  for req_cls in (
+                      b"Lorg/tensorflow/lite/Interpreter;",
+                      b"Lorg/tensorflow/lite/DataType;",
+                      b"Lorg/tensorflow/lite/NativeInterpreterWrapper;",
+                      b"Lorg/tensorflow/lite/TensorImpl;",
+                      b"Lcc/dongwen/dongwen/DanmakuMaskEngine;",
+                  ):
+                      assert req_cls in dex_blob, f"R8 stripped {req_cls.decode()} in {apk}"
                   mpv = z.read(prefix + "libmpv.so")
                   assert b"pl_renderer" in mpv, f"libplacebo missing in {apk}"
                   assert b"gpu-next" in mpv, f"gpu-next missing in {apk}"

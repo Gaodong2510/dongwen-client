@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -426,51 +425,71 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       child: LayoutBuilder(
         builder: (context, constraints) {
           _canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
-          Widget painted = CustomPaint(
-            size: _canvasSize,
-            painter: _DanmakuPainter(
-              scrollBullets: _scrollBullets,
-              topBullets: _topBullets,
-              bottomBullets: _bottomBullets,
-              laneHeight: widget.fontSize * 1.42,
-            ),
-          );
           final mask = widget.faceMask;
-          if (mask != null && mask.width > 0 && mask.height > 0) {
-            final targetRect = DanmakuOverlay.computeMaskTargetRect(
-              canvasSize: _canvasSize,
-              videoWidth: widget.videoWidth,
-              videoHeight: widget.videoHeight,
-              videoFit: widget.videoFit,
-              maskMatchesViewport: widget.faceMaskMatchesViewport,
-            );
-            final sx = targetRect.width / mask.width;
-            final sy = targetRect.height / mask.height;
-            final matrix = Float64List.fromList(<double>[
-              sx, 0, 0, 0,
-              0, sy, 0, 0,
-              0, 0, 1, 0,
-              targetRect.left, targetRect.top, 0, 1,
-            ]);
-            painted = ShaderMask(
-              key: const ValueKey('danmaku_face_mask_shader'),
-              blendMode: BlendMode.dstOut,
-              shaderCallback: (_) => ui.ImageShader(
-                mask,
-                TileMode.decal,
-                TileMode.decal,
-                matrix,
-              ),
-              child: painted,
-            );
-          }
+          final maskRect = (mask != null && mask.width > 0 && mask.height > 0)
+              ? DanmakuOverlay.computeMaskTargetRect(
+                  canvasSize: _canvasSize,
+                  videoWidth: widget.videoWidth,
+                  videoHeight: widget.videoHeight,
+                  videoFit: widget.videoFit,
+                  maskMatchesViewport: widget.faceMaskMatchesViewport,
+                )
+              : null;
           return Opacity(
             opacity: widget.opacity.clamp(0.0, 1.0),
-            child: painted,
+            child: CustomPaint(
+              key: const ValueKey('danmaku_canvas'),
+              size: _canvasSize,
+              painter: _DanmakuPainter(
+                scrollBullets: _scrollBullets,
+                topBullets: _topBullets,
+                bottomBullets: _bottomBullets,
+                laneHeight: widget.fontSize * 1.42,
+                faceMask: mask,
+                faceMaskTargetRect: maskRect,
+              ),
+            ),
           );
         },
       ),
     );
+  }
+}
+
+/// 在给定 Canvas 上绘制弹幕，并在 [faceMask] 非空时通过 `Canvas.saveLayer + drawImageRect(BlendMode.dstOut)`
+/// 挖空人像遮罩区域（绕过 Flutter Impeller Vulkan 下 ShaderMask + ImageShader(TileMode.decal) 兼容性坑）。
+@visibleForTesting
+void paintMaskedDanmakuCanvas({
+  required Canvas canvas,
+  required Size size,
+  required VoidCallback paintBullets,
+  ui.Image? faceMask,
+  Rect? faceMaskTargetRect,
+}) {
+  if (faceMask != null &&
+      faceMask.width > 0 &&
+      faceMask.height > 0 &&
+      faceMaskTargetRect != null &&
+      !faceMaskTargetRect.isEmpty) {
+    canvas.saveLayer(Offset.zero & size, Paint());
+    paintBullets();
+    canvas.drawImageRect(
+      faceMask,
+      Rect.fromLTWH(
+        0,
+        0,
+        faceMask.width.toDouble(),
+        faceMask.height.toDouble(),
+      ),
+      faceMaskTargetRect,
+      Paint()
+        ..blendMode = BlendMode.dstOut
+        ..filterQuality = FilterQuality.medium
+        ..isAntiAlias = true,
+    );
+    canvas.restore();
+  } else {
+    paintBullets();
   }
 }
 
@@ -480,28 +499,40 @@ class _DanmakuPainter extends CustomPainter {
     required this.topBullets,
     required this.bottomBullets,
     required this.laneHeight,
+    this.faceMask,
+    this.faceMaskTargetRect,
   });
 
   final List<_ActiveBullet> scrollBullets;
   final List<_ActiveBullet> topBullets;
   final List<_ActiveBullet> bottomBullets;
   final double laneHeight;
+  final ui.Image? faceMask;
+  final Rect? faceMaskTargetRect;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const topPad = 14.0;
-    for (final b in scrollBullets) {
-      b.painter.paint(canvas, Offset(b.x, topPad + b.lane * laneHeight));
-    }
-    for (final b in topBullets) {
-      b.painter.paint(canvas, Offset(b.x, topPad + b.lane * laneHeight));
-    }
-    for (final b in bottomBullets) {
-      final y = size.height - 84 - (b.lane + 1) * laneHeight;
-      if (y > topPad) {
-        b.painter.paint(canvas, Offset(b.x, y));
-      }
-    }
+    paintMaskedDanmakuCanvas(
+      canvas: canvas,
+      size: size,
+      faceMask: faceMask,
+      faceMaskTargetRect: faceMaskTargetRect,
+      paintBullets: () {
+        const topPad = 14.0;
+        for (final b in scrollBullets) {
+          b.painter.paint(canvas, Offset(b.x, topPad + b.lane * laneHeight));
+        }
+        for (final b in topBullets) {
+          b.painter.paint(canvas, Offset(b.x, topPad + b.lane * laneHeight));
+        }
+        for (final b in bottomBullets) {
+          final y = size.height - 84 - (b.lane + 1) * laneHeight;
+          if (y > topPad) {
+            b.painter.paint(canvas, Offset(b.x, y));
+          }
+        }
+      },
+    );
   }
 
   @override

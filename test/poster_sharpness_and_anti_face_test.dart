@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dongwen/models/media_models.dart';
+import 'package:dongwen/player/player_engine.dart';
 import 'package:dongwen/services/danmaku_mask_service.dart';
 import 'package:dongwen/services/danmaku_service.dart';
 import 'package:dongwen/services/storage_service.dart';
@@ -13,11 +14,16 @@ import 'package:dongwen/widgets/poster_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Future<ui.Image> _makeTestMaskImage(int w, int h) {
+Future<ui.Image> _makeHalfMaskImage(int w, int h) {
+  // Left half = background (alpha 0), right half = detected person (alpha 255)
+  final alpha = Uint8List(w * h);
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      alpha[y * w + x] = x >= w ~/ 2 ? 255 : 0;
+    }
+  }
+  final rgba = DanmakuMaskService.alphaToRgba(alpha);
   final c = Completer<ui.Image>();
-  final rgba = DanmakuMaskService.alphaToRgba(
-    Uint8List.fromList(List<int>.filled(w * h, 200)),
-  );
   ui.decodeImageFromPixels(
     rgba,
     w,
@@ -29,16 +35,19 @@ Future<ui.Image> _makeTestMaskImage(int w, int h) {
 }
 
 void main() {
-  group('PosterCard sharpness & DPR memCacheWidth', () {
+  group('PosterCard & MDK native playback sharpness', () {
     test('computeMemCacheWidth scales with high DPR screens without upscaling blur', () {
-      // 108dp card on 3.0x phone -> >= 360px (was 207px in older builds!)
       expect(PosterCard.computeMemCacheWidth(108, 3.0), greaterThanOrEqualTo(370));
-      // 108dp card on 3.5x flagship phone -> ~435px
       expect(PosterCard.computeMemCacheWidth(108, 3.5), greaterThanOrEqualTo(430));
-      // 140dp desktop card on 2.0x -> >= 360px
       expect(PosterCard.computeMemCacheWidth(140, 2.0), greaterThanOrEqualTo(360));
-      // Clamped safely at upper bound 720px to protect GPU memory
       expect(PosterCard.computeMemCacheWidth(300, 4.0), equals(720));
+    });
+
+    test('MdkPlayerEngine preserves full 4K native texture resolution without 2560px downscale cap', () {
+      expect(MdkPlayerEngine.computeNativeTextureSize(3840, 2160), equals((3840, 2160)));
+      expect(MdkPlayerEngine.computeNativeTextureSize(1920, 1080), equals((1920, 1080)));
+      expect(MdkPlayerEngine.computeNativeTextureSize(3840, 1605), equals((3840, 1604)));
+      expect(MdkPlayerEngine.computeNativeTextureSize(0, 0), equals((1920, 1080)));
     });
 
     testWidgets('PosterCard configures FilterQuality.medium and native DPR decode width', (tester) async {
@@ -83,7 +92,6 @@ void main() {
       final decoded = PlayerSettings.fromJson(enabled.toJson());
       expect(decoded.danmakuAntiFace, isTrue);
 
-      // Missing key in legacy JSON safely defaults to false
       final legacy = PlayerSettings.fromJson(const {'danmakuEnabled': true});
       expect(legacy.danmakuAntiFace, isFalse);
     });
@@ -97,6 +105,31 @@ void main() {
         255, 255, 255, 128,
         255, 255, 255, 255,
       ])));
+    });
+
+    test('DanmakuMaskStatus reports clear live drawer diagnostics', () {
+      const locked = DanmakuMaskStatus(
+        active: true,
+        aiAvailable: true,
+        personDetected: true,
+        captureSource: 'MDK 直采',
+        inferenceMs: 18,
+        coveragePct: 24,
+      );
+      expect(
+        locked.describeForDrawer(enabled: true, isAndroid: true),
+        contains('AI 已锁定人像遮罩（MDK 直采 · 18ms · 人物 24%）'),
+      );
+
+      const fallback = DanmakuMaskStatus(
+        active: false,
+        aiAvailable: false,
+        lastError: 'interp_init: mock',
+      );
+      expect(
+        fallback.describeForDrawer(enabled: true, isAndroid: true),
+        contains('已自动切安全轨道避让'),
+      );
     });
 
     test('buildLaneOrder prioritizes top and bottom safe zones over center portrait band', () {
@@ -114,16 +147,13 @@ void main() {
         laneHeight: 28,
         avoidCenterBand: true,
       );
-      // Lanes 0,1,2 are top safe (<28%), lanes 8,9 are bottom safe (>70%); middle lanes come last
       expect(smart.sublist(0, 3), equals([0, 1, 2]));
       expect(smart.sublist(3, 5), equals([8, 9]));
       expect(smart.toSet().length, equals(10));
-      // Lane nearest 48% vertical center (lane 5) must be placed at the very end
       expect(smart.last, equals(5));
     });
 
     test('computeMaskTargetRect aligns letterboxed contain and zoomed cover video precisely', () {
-      // 16:9 video in 2:1 (800x400) viewport with BoxFit.contain -> pillarboxed centered
       final containRect = DanmakuOverlay.computeMaskTargetRect(
         canvasSize: const Size(800, 400),
         videoWidth: 1920,
@@ -136,7 +166,6 @@ void main() {
       expect(containRect.left, closeTo(44.44, 0.1));
       expect(containRect.top, closeTo(0.0, 0.01));
 
-      // 16:9 video in 2:1 (800x400) viewport with BoxFit.cover -> fills width, overflows vertically
       final coverRect = DanmakuOverlay.computeMaskTargetRect(
         canvasSize: const Size(800, 400),
         videoWidth: 1920,
@@ -148,7 +177,6 @@ void main() {
       expect(coverRect.height, closeTo(450.0, 0.01));
       expect(coverRect.top, closeTo(-25.0, 0.01));
 
-      // Full-viewport capture passes bounds directly
       final fullRect = DanmakuOverlay.computeMaskTargetRect(
         canvasSize: const Size(800, 400),
         videoWidth: 1920,
@@ -159,31 +187,50 @@ void main() {
       expect(fullRect, equals(const Rect.fromLTWH(0, 0, 800, 400)));
     });
 
-    testWidgets('DanmakuOverlay wraps CustomPaint with ShaderMask(dstOut) only when faceMask is present', (tester) async {
+    testWidgets('paintMaskedDanmakuCanvas punches transparent dstOut cutout over person mask pixels', (tester) async {
+      final mask = await tester.runAsync(() => _makeHalfMaskImage(16, 8));
+      addTearDown(() => mask?.dispose());
+      expect(mask, isNotNull);
+
+      final result = await tester.runAsync(() async {
+        const size = Size(64, 32);
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        paintMaskedDanmakuCanvas(
+          canvas: canvas,
+          size: size,
+          faceMask: mask,
+          faceMaskTargetRect: Offset.zero & size,
+          paintBullets: () {
+            // Paint solid white horizontal danmaku bar across the entire width
+            canvas.drawRect(
+              const Rect.fromLTWH(0, 8, 64, 16),
+              Paint()..color = const Color(0xFFFFFFFF),
+            );
+          },
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(64, 32);
+        picture.dispose();
+        final bytes = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        img.dispose();
+        return bytes!.buffer.asUint8List();
+      });
+
+      expect(result, isNotNull);
+      // Sample left side (x=10, y=16, unmasked background): danmaku remains solid white (alpha == 255)
+      final leftAlpha = result![(16 * 64 + 10) * 4 + 3];
+      expect(leftAlpha, equals(255));
+      // Sample right side (x=54, y=16, inside person mask): danmaku is cleanly punched out (alpha == 0)
+      final rightAlpha = result[(16 * 64 + 54) * 4 + 3];
+      expect(rightAlpha, equals(0));
+    });
+
+    testWidgets('DanmakuOverlay renders CustomPaint directly without Impeller-fragile ShaderMask', (tester) async {
       const comments = [
         DanmakuComment(timeSec: 1.0, mode: 1, color: Colors.white, text: '前方高能'),
       ];
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
-              width: 800,
-              height: 400,
-              child: DanmakuOverlay(
-                comments: comments,
-                positionSec: 0.5,
-                playing: false,
-                enabled: true,
-                faceMask: null,
-              ),
-            ),
-          ),
-        ),
-      );
-      expect(find.byKey(const ValueKey('danmaku_face_mask_shader')), findsNothing);
-
-      final mask = await tester.runAsync(() => _makeTestMaskImage(16, 9));
+      final mask = await tester.runAsync(() => _makeHalfMaskImage(16, 8));
       addTearDown(() => mask?.dispose());
 
       await tester.pumpWidget(
@@ -205,10 +252,8 @@ void main() {
           ),
         ),
       );
-      final shaderMask = tester.widget<ShaderMask>(
-        find.byKey(const ValueKey('danmaku_face_mask_shader')),
-      );
-      expect(shaderMask.blendMode, BlendMode.dstOut);
+      expect(find.byKey(const ValueKey('danmaku_canvas')), findsOneWidget);
+      expect(find.byType(ShaderMask), findsNothing);
     });
   });
 }

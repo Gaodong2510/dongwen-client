@@ -299,6 +299,9 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   bool _drawsSubtitles = false;
   double _videoWidth = 1920;
   double _videoHeight = 1080;
+  int _activeTexWidth = 0;
+  int _activeTexHeight = 0;
+  bool _textureResizeInFlight = false;
   String _lastUrl = '';
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
@@ -568,6 +571,14 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         if (v.width > 0 && v.height > 0) {
           _videoWidth = v.width.toDouble();
           _videoHeight = (v.height / (v.par > 0 ? v.par : 1.0));
+          final (wantW, wantH) = _resolveSafeTextureSize();
+          if (_hasLoadedVideo &&
+              !_textureResizeInFlight &&
+              (p.textureId.value ?? -1) >= 0 &&
+              ((wantW - _activeTexWidth).abs() > 64 ||
+                  (wantH - _activeTexHeight).abs() > 64)) {
+            unawaited(_upgradeTextureResolutionIfNeeded(p, wantW, wantH));
+          }
         }
       }
 
@@ -696,8 +707,15 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
       } catch (_) {}
     }
     _hasLoadedVideo = false;
-    _videoWidth = 1920;
-    _videoHeight = 1080;
+    final hintVideo = (source != null && source.videoTracks.isNotEmpty)
+        ? source.videoTracks.first
+        : null;
+    _videoWidth =
+        (hintVideo?.width ?? 0) > 16 ? hintVideo!.width!.toDouble() : 1920;
+    _videoHeight =
+        (hintVideo?.height ?? 0) > 16 ? hintVideo!.height!.toDouble() : 1080;
+    _activeTexWidth = 0;
+    _activeTexHeight = 0;
     _lastPolledPosMs = -1;
     _posAdvanceTicks = 0;
     _userPausedAfterOpen = !play;
@@ -803,6 +821,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
     if (_disposed) return;
 
+    if (texId >= 0) {
+      _activeTexWidth = texW;
+      _activeTexHeight = texH;
+    }
     _surfaceCtrl.add(null);
 
     if (needsFallbackSeek && startMs > 0) {
@@ -841,23 +863,42 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     }
   }
 
-  (int, int) _resolveSafeTextureSize() {
-    double w = _videoWidth > 16 ? _videoWidth : 1920;
-    double h = _videoHeight > 16 ? _videoHeight : 1080;
-    if (!kIsWeb && Platform.isAndroid) {
-      final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
-      final screenLong = view?.physicalSize.longestSide ?? 0;
-      final videoLong = w >= h ? w : h;
-      // 1080p / 1.5K 手机屏将 4K 离屏 GL 纹理钳制到 2560px，大幅减少 GPU 带宽与掉帧
-      if (screenLong > 0 && screenLong <= 3200 && videoLong > 2560) {
-        final scale = 2560.0 / videoLong;
-        w *= scale;
-        h *= scale;
-      }
-    }
+  /// 保留视频完整原生分辨率（最高 4096×4096，偶数对齐），彻底告别手机端将 4K 强压到 2560px 再二次缩放发糊
+  @visibleForTesting
+  static (int, int) computeNativeTextureSize(
+    double videoWidth,
+    double videoHeight,
+  ) {
+    final w = videoWidth > 16 ? videoWidth : 1920.0;
+    final h = videoHeight > 16 ? videoHeight : 1080.0;
     final evenW = ((w.round() ~/ 2) * 2).clamp(16, 4096);
     final evenH = ((h.round() ~/ 2) * 2).clamp(16, 4096);
     return (evenW, evenH);
+  }
+
+  (int, int) _resolveSafeTextureSize() =>
+      computeNativeTextureSize(_videoWidth, _videoHeight);
+
+  Future<void> _upgradeTextureResolutionIfNeeded(
+    mdk.Player p,
+    int wantW,
+    int wantH,
+  ) async {
+    if (_disposed || _textureResizeInFlight || _player != p) return;
+    _textureResizeInFlight = true;
+    try {
+      final tid = await p
+          .updateTexture(width: wantW, height: wantH)
+          .timeout(const Duration(milliseconds: 1200), onTimeout: () => -1);
+      if (!_disposed && _player == p && tid >= 0) {
+        _activeTexWidth = wantW;
+        _activeTexHeight = wantH;
+        _surfaceCtrl.add(null);
+      }
+    } catch (_) {
+    } finally {
+      _textureResizeInFlight = false;
+    }
   }
 
   void _preselectEmbeddedSubtitle(mdk.Player p) {
@@ -1197,7 +1238,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
               child: SizedBox(
                 width: w,
                 height: h,
-                child: Texture(textureId: tid),
+                child: Texture(
+                  textureId: tid,
+                  filterQuality: FilterQuality.medium,
+                ),
               ),
             ),
           ),
@@ -2024,8 +2068,12 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         if (isAndroidGpuNext) ...{
           'gpu-api': 'opengl',
           'gpu-context': 'android',
-          'scale': 'bilinear',
-          'dscale': 'bilinear',
+          // 升级为高锐度 spline36/mitchell + 正确线性降采样，彻底告别 bilinear 发糊
+          'scale': 'spline36',
+          'dscale': 'mitchell',
+          'cscale': 'bilinear',
+          'correct-downscaling': 'yes',
+          'linear-downscaling': 'yes',
         },
       };
       await Future.wait(
@@ -2619,6 +2667,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         return Video(
           controller: _textureController!,
           fit: fit,
+          filterQuality: FilterQuality.medium,
           controls: NoVideoControls,
           subtitleViewConfiguration: const SubtitleViewConfiguration(
             visible: false,

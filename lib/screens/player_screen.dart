@@ -459,7 +459,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _danmakuMaskService.sync(
       active: active,
       engine: _engine,
-      videoBoundaryKey: _videoViewKey,
     );
   }
 
@@ -2095,9 +2094,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 if (!_inPip && _danmakuEnabled && _danmakuComments.isNotEmpty)
                   Positioned.fill(
                     child: RepaintBoundary(
-                      child: ValueListenableBuilder<DanmakuMaskFrame?>(
-                        valueListenable: _danmakuMaskService.maskFrame,
-                        builder: (_, maskFrame, __) {
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          _danmakuMaskService.maskFrame,
+                          _danmakuMaskService.status,
+                        ]),
+                        builder: (_, __) {
+                          final maskFrame = _danmakuMaskService.maskFrame.value;
                           final useDesktopBandAvoid = _danmakuAntiFace &&
                               (kIsWeb ||
                                   !Platform.isAndroid ||
@@ -3568,15 +3571,21 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     ],
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    (!kIsWeb && Platform.isAndroid)
-                        ? '端侧离线 AI 识别人物轮廓，弹幕自动从人脸与主体背后穿过'
-                        : '智能避开画面中心人像区域，优先排布在上下安全轨道',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: DongwenColors.textMutedDark,
+                  ValueListenableBuilder<DanmakuMaskStatus>(
+                    valueListenable: _danmakuMaskService.status,
+                    builder: (_, maskSt, __) => Text(
+                      maskSt.describeForDrawer(
+                        enabled: _danmakuAntiFace,
+                        isAndroid: !kIsWeb && Platform.isAndroid,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: (_danmakuAntiFace && maskSt.personDetected)
+                            ? DongwenColors.accentSoft
+                            : DongwenColors.textMutedDark,
+                      ),
                     ),
                   ),
                 ],

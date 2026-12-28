@@ -2,6 +2,7 @@ package cc.dongwen.dongwen
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -15,7 +16,9 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Rational
 import android.view.Display
+import android.view.PixelCopy
 import android.view.WindowManager
+import kotlin.math.roundToInt
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -228,7 +231,7 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 弹幕端侧 AI 防挡脸通道（LiteRT + DeepLabV3 离线人物轮廓分割 + EXO SurfaceView PixelCopy）
+        // 弹幕端侧 AI 防挡脸通道（LiteRT + DeepLabV3 离线人物轮廓分割 + EXO SurfaceView / Window PixelCopy）
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dongwen/danmaku_mask"
@@ -242,11 +245,12 @@ class MainActivity : FlutterActivity() {
                     val bytes = call.argument<ByteArray>("bytes")
                     val width = call.argument<Int>("width") ?: 0
                     val height = call.argument<Int>("height") ?: 0
+                    val rowStride = call.argument<Int>("rowStride") ?: (width * 4)
                     if (bytes == null || width <= 0 || height <= 0) {
-                        result.success(null)
+                        result.success(mapOf("hasPerson" to false, "error" to "invalid_args"))
                         return@setMethodCallHandler
                     }
-                    getOrCreateDanmakuMaskEngine().segmentRgbaAsync(bytes, width, height) { payload ->
+                    getOrCreateDanmakuMaskEngine().segmentRgbaAsync(bytes, width, height, rowStride) { payload ->
                         runCatching { result.success(payload) }
                     }
                 }
@@ -256,17 +260,92 @@ class MainActivity : FlutterActivity() {
                     val height = call.argument<Int>("height") ?: 144
                     val exoView = DongwenExoPlayerView.find(viewId)
                     if (exoView == null) {
-                        result.success(null)
+                        result.success(mapOf("hasPerson" to false, "error" to "exo_view_not_found"))
                         return@setMethodCallHandler
                     }
                     exoView.captureSurfaceFrame(width, height, getOrCreatePixelCopyHandler()) { pixels, w, h ->
                         if (pixels == null || w <= 0 || h <= 0) {
-                            runOnUiThread { runCatching { result.success(null) } }
+                            runOnUiThread {
+                                runCatching {
+                                    result.success(mapOf("hasPerson" to false, "frameBlack" to true))
+                                }
+                            }
                             return@captureSurfaceFrame
                         }
                         getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(pixels, w, h) { payload ->
                             runCatching { result.success(payload) }
                         }
+                    }
+                }
+                "captureWindowAndSegment" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        result.success(mapOf("hasPerson" to false, "error" to "api_below_26"))
+                        return@setMethodCallHandler
+                    }
+                    val win = window
+                    val decor = win?.decorView
+                    val vw = decor?.width ?: 0
+                    val vh = decor?.height ?: 0
+                    if (win == null || vw <= 0 || vh <= 0) {
+                        result.success(mapOf("hasPerson" to false, "frameBlack" to true))
+                        return@setMethodCallHandler
+                    }
+                    val targetW: Int
+                    val targetH: Int
+                    if (vw >= vh) {
+                        targetW = 256
+                        targetH = (256f * vh.toFloat() / vw.toFloat()).roundToInt().coerceIn(96, 256)
+                    } else {
+                        targetH = 256
+                        targetW = (256f * vw.toFloat() / vh.toFloat()).roundToInt().coerceIn(96, 256)
+                    }
+                    val bitmap = try {
+                        Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                    } catch (e: Throwable) {
+                        result.success(mapOf("hasPerson" to false, "error" to "bitmap_oom"))
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        PixelCopy.request(
+                            win,
+                            bitmap,
+                            { copyResult ->
+                                if (copyResult == PixelCopy.SUCCESS) {
+                                    val pixels = IntArray(targetW * targetH)
+                                    bitmap.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+                                    bitmap.recycle()
+                                    getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(
+                                        pixels,
+                                        targetW,
+                                        targetH
+                                    ) { payload ->
+                                        runCatching { result.success(payload) }
+                                    }
+                                } else {
+                                    bitmap.recycle()
+                                    runOnUiThread {
+                                        runCatching {
+                                            result.success(
+                                                mapOf(
+                                                    "hasPerson" to false,
+                                                    "frameBlack" to true,
+                                                    "copyResult" to copyResult
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            getOrCreatePixelCopyHandler()
+                        )
+                    } catch (e: Throwable) {
+                        bitmap.recycle()
+                        result.success(
+                            mapOf(
+                                "hasPerson" to false,
+                                "error" to "pixelcopy: ${e.javaClass.simpleName}: ${e.message}"
+                            )
+                        )
                     }
                 }
                 "reset" -> {

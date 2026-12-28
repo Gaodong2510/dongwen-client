@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.29',
+      date: '2026-12-28',
+      items: [
+        '彻底修复 Android 端「智能防挡脸」弹幕不生效的问题：补齐 LiteRT R8 混淆保护规则防止 Release 包裁剪推理类；新增原生 Window PixelCopy 硬件直采与 MDK snapshot 超时/黑帧自动兜底（根治 Android 外部视频纹理抓帧全黑或卡住问题）；遮罩合成由 ShaderMask 升级为 Canvas saveLayer + drawImageRect(BlendMode.dstOut) 绕过 Impeller Vulkan 遮罩失效坑，并优化影视暗场与 3D 动漫人物识别灵敏度与羽化保护带，弹幕抽屉同步显示实时识别状态',
+        '全面修复客户端视频播放画面偏软不够锐利的问题：移除 MDK 在手机端将 4K 视频强制压成 2560px 再二次缩放的降采样限制（完整保留 4K 3840×2160 原生纹理分辨率，并支持迟到流信息自动升级纹理）；显式声明 EnableImpeller 让 MDK 升级走现代 SurfaceProducer 零拷贝管线；MDK 与 MPV 渲染纹理统一开启 GPU Mipmap（FilterQuality.medium），并将 Android MPV (libplacebo) 缩放滤镜从 bilinear 升级为高锐度 spline36 / mitchell + 线性降采样',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.28',
       date: '2026-12-28',
       items: [
