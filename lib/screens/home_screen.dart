@@ -210,14 +210,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 800;
     final hPad = isWide ? 40.0 : 16.0;
-    // 调小下方小海报卡片尺寸，保留顶部大海报视觉气场（手机一屏横排约显示 3.6 张精致小海报）
-    final cardW = isWide ? 132.0 : 94.0;
-    final railH = cardW * 1.5 + 28;
-    final posterSpacing = isWide ? 12.0 : 10.0;
-    // 缩小「继续观看」卡片尺寸，视觉主次更清晰
-    final contW = isWide ? 232.0 : 166.0;
+    // 黄金比例电影海报尺寸（手机一屏横排约显示 3 张完整高清海报 + 第 4 张自然露边，锐度与层次兼得）
+    final cardW = isWide ? 140.0 : 108.0;
+    final railH = cardW * 1.5 + 30;
+    final posterSpacing = isWide ? 14.0 : 11.0;
+    // 「继续观看」与媒体库卡片比例同步微调
+    final contW = isWide ? 240.0 : 176.0;
     final contH = contW * 9 / 16 + 32;
-    final catW = isWide ? 204.0 : 156.0;
+    final catW = isWide ? 210.0 : 162.0;
     final catH = catW * 9 / 16 + 10;
 
     return Stack(

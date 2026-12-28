@@ -106,7 +106,14 @@ class _CategoryTileState extends State<CategoryTile> {
                       child: CachedNetworkImage(
                         imageUrl: cleanArt,
                         httpHeaders: widget.imageHeaders,
+                        memCacheWidth: (widget.width *
+                                MediaQuery.devicePixelRatioOf(context)
+                                    .clamp(1.0, 4.0) *
+                                1.15)
+                            .round()
+                            .clamp(380, 840),
                         fit: BoxFit.cover,
+                        filterQuality: FilterQuality.medium,
                         alignment: const Alignment(0, -0.2),
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
                       ),

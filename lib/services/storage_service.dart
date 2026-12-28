@@ -18,6 +18,7 @@ class PlayerSettings {
     this.playerEngine = 'auto',
     this.subtitlePref = 'chs',
     this.danmakuEnabled = true,
+    this.danmakuAntiFace = false,
     this.danmakuOpacity = 0.84,
     this.danmakuFontSize = 18.0,
     this.danmakuArea = 0.5,
@@ -53,6 +54,9 @@ class PlayerSettings {
 
   /// 弹幕配置
   final bool danmakuEnabled;
+
+  /// 智能防挡脸（Android 端侧 AI 实时人像遮罩，桌面端中心人像区智能轨道避让）
+  final bool danmakuAntiFace;
   final double danmakuOpacity;
   final double danmakuFontSize;
   final double danmakuArea;
@@ -80,6 +84,7 @@ class PlayerSettings {
     String? playerEngine,
     String? subtitlePref,
     bool? danmakuEnabled,
+    bool? danmakuAntiFace,
     double? danmakuOpacity,
     double? danmakuFontSize,
     double? danmakuArea,
@@ -101,6 +106,7 @@ class PlayerSettings {
       playerEngine: playerEngine ?? this.playerEngine,
       subtitlePref: subtitlePref ?? this.subtitlePref,
       danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
+      danmakuAntiFace: danmakuAntiFace ?? this.danmakuAntiFace,
       danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
       danmakuFontSize: danmakuFontSize ?? this.danmakuFontSize,
       danmakuArea: danmakuArea ?? this.danmakuArea,
@@ -134,6 +140,7 @@ class PlayerSettings {
       playerEngine: (json['playerEngine'] as String?) ?? 'auto',
       subtitlePref: (json['subtitlePref'] as String?) ?? 'chs',
       danmakuEnabled: json['danmakuEnabled'] != false,
+      danmakuAntiFace: json['danmakuAntiFace'] == true,
       danmakuOpacity: (json['danmakuOpacity'] as num?)?.toDouble() ?? 0.84,
       danmakuFontSize: (json['danmakuFontSize'] as num?)?.toDouble() ?? 18.0,
       danmakuArea: (json['danmakuArea'] as num?)?.toDouble() ?? 0.5,
@@ -158,6 +165,7 @@ class PlayerSettings {
         'playerEngine': playerEngine,
         'subtitlePref': subtitlePref,
         'danmakuEnabled': danmakuEnabled,
+        'danmakuAntiFace': danmakuAntiFace,
         'danmakuOpacity': danmakuOpacity,
         'danmakuFontSize': danmakuFontSize,
         'danmakuArea': danmakuArea,

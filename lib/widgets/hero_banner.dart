@@ -299,6 +299,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
         imageUrl: portraitUrl,
         httpHeaders: widget.imageHeaders,
         fit: BoxFit.cover,
+        filterQuality: FilterQuality.medium,
         alignment: const Alignment(0, -0.35),
         placeholder: (_, __) => const CinemaShimmer(),
         errorWidget: (_, __, ___) {
@@ -350,6 +351,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                 imageUrl: url,
                 httpHeaders: widget.imageHeaders,
                 fit: BoxFit.cover,
+                filterQuality: FilterQuality.medium,
                 alignment: Alignment.center,
                 placeholder: (_, __) => const CinemaShimmer(),
                 errorWidget: (_, __, ___) =>
@@ -400,6 +402,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                               imageUrl: imgUrl,
                               httpHeaders: widget.imageHeaders,
                               fit: BoxFit.cover,
+                              filterQuality: FilterQuality.medium,
                               alignment: const Alignment(0, -0.2),
                               placeholder: (_, __) => const CinemaShimmer(),
                               errorWidget: (_, __, ___) => Container(

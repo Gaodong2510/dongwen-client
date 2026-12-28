@@ -23,6 +23,15 @@ class PosterCard extends StatefulWidget {
   final Map<String, String> imageHeaders;
   final double width;
 
+  /// 按设备真实像素密度计算高清解码宽度，避免高分屏（3x–3.5x DPR）上小海报先降采样再拉大发糊
+  static int computeMemCacheWidth(
+    double logicalWidth,
+    double devicePixelRatio,
+  ) {
+    final dpr = devicePixelRatio.clamp(1.0, 4.0);
+    return (logicalWidth * dpr * 1.15).round().clamp(360, 720);
+  }
+
   @override
   State<PosterCard> createState() => _PosterCardState();
 }
@@ -189,11 +198,13 @@ class _PosterCardState extends State<PosterCard> {
 
   Widget _buildImage(String? url, DongwenPalette dw) {
     if (url == null || url.isEmpty) return _fallback(dw);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     return CachedNetworkImage(
       imageUrl: url,
       httpHeaders: widget.imageHeaders,
-      memCacheWidth: (widget.width * 2.2).round().clamp(200, 480),
+      memCacheWidth: PosterCard.computeMemCacheWidth(widget.width, dpr),
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
       fadeInDuration: const Duration(milliseconds: 240),
       placeholder: (_, __) => const CinemaShimmer(),
       errorWidget: (_, __, ___) => _fallback(dw),

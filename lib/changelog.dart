@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.28',
+      date: '2026-12-28',
+      items: [
+        '全面升级全站海报清晰度与锐度：大幅提升 Emby / Jellyfin 海报、剧照与演职员请求分辨率（海报 640px/Q92、剧照 1600px/Q92），彻底修复手机高分屏（3x–3.5x DPR）上小海报与星海前景海报按低像素缓存解码后拉大发糊的问题，全站图片统一启用 GPU Mipmap（FilterQuality.medium）抗锯齿',
+        '优化手机首页与详情页推荐横排海报比例：卡片尺寸微调至 108dp（一屏完整展示 3 张高清海报 + 第 4 张自然露边），画面细节、文字锐度与整体呼吸感显著提升',
+        '新增「智能防挡脸」弹幕功能（可在播放页「弹幕」抽屉一键开启）：Android 端内置离线端侧 AI 人物语义分割引擎（LiteRT 16KB 页对齐 + DeepLabV3，免 GMS 联网，兼容 MDK / EXO / MPV 全三内核），实时生成柔和羽化人像遮罩让弹幕从人脸与人物主体背后自然穿过；Windows / Linux 桌面端同步支持画面中心人像区智能安全轨道避让',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.27',
       date: '2026-12-28',
       items: [

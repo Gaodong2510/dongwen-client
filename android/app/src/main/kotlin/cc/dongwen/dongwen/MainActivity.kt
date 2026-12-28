@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Rational
 import android.view.Display
 import android.view.WindowManager
@@ -33,6 +35,22 @@ class MainActivity : FlutterActivity() {
     private var playbackRefreshHolders: Int = 0
     private var playbackModeId: Int = 0
     private var hdrColorModeRequested: Boolean = false
+    private var danmakuMaskEngine: DanmakuMaskEngine? = null
+    private var pixelCopyThread: HandlerThread? = null
+    private var pixelCopyHandler: Handler? = null
+
+    private fun getOrCreateDanmakuMaskEngine(): DanmakuMaskEngine {
+        return danmakuMaskEngine ?: DanmakuMaskEngine(applicationContext).also {
+            danmakuMaskEngine = it
+        }
+    }
+
+    private fun getOrCreatePixelCopyHandler(): Handler {
+        pixelCopyHandler?.let { return it }
+        val thread = HandlerThread("dongwen-pixelcopy").apply { start() }
+        pixelCopyThread = thread
+        return Handler(thread.looper).also { pixelCopyHandler = it }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -209,6 +227,68 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 弹幕端侧 AI 防挡脸通道（LiteRT + DeepLabV3 离线人物轮廓分割 + EXO SurfaceView PixelCopy）
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dongwen/danmaku_mask"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isAiSupported" -> {
+                    val ok = getOrCreateDanmakuMaskEngine().hasModelAsset()
+                    result.success(ok)
+                }
+                "segmentRgba" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val width = call.argument<Int>("width") ?: 0
+                    val height = call.argument<Int>("height") ?: 0
+                    if (bytes == null || width <= 0 || height <= 0) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    getOrCreateDanmakuMaskEngine().segmentRgbaAsync(bytes, width, height) { payload ->
+                        runCatching { result.success(payload) }
+                    }
+                }
+                "captureExoAndSegment" -> {
+                    val viewId = call.argument<Int>("viewId") ?: -1
+                    val width = call.argument<Int>("width") ?: 256
+                    val height = call.argument<Int>("height") ?: 144
+                    val exoView = DongwenExoPlayerView.find(viewId)
+                    if (exoView == null) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    exoView.captureSurfaceFrame(width, height, getOrCreatePixelCopyHandler()) { pixels, w, h ->
+                        if (pixels == null || w <= 0 || h <= 0) {
+                            runOnUiThread { runCatching { result.success(null) } }
+                            return@captureSurfaceFrame
+                        }
+                        getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(pixels, w, h) { payload ->
+                            runCatching { result.success(payload) }
+                        }
+                    }
+                }
+                "reset" -> {
+                    danmakuMaskEngine?.resetTemporalState()
+                    result.success(true)
+                }
+                "release" -> {
+                    danmakuMaskEngine?.releaseModelOnly()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        danmakuMaskEngine?.close()
+        danmakuMaskEngine = null
+        pixelCopyThread?.quitSafely()
+        pixelCopyThread = null
+        pixelCopyHandler = null
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

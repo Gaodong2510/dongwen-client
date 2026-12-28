@@ -14,6 +14,7 @@ import '../models/server_profile.dart';
 import '../player/auto_next_watchdog.dart';
 import '../player/player_engine.dart';
 import '../providers/app_state.dart';
+import '../services/danmaku_mask_service.dart';
 import '../services/danmaku_service.dart';
 import '../services/pip_service.dart';
 import '../services/playback_refresh_rate.dart';
@@ -170,11 +171,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   // 弹幕系统
   final DanmakuService _danmakuService = DanmakuService();
+  final DanmakuMaskService _danmakuMaskService = DanmakuMaskService();
   List<DanmakuComment> _danmakuComments = const [];
   bool _danmakuLoading = false;
   String _danmakuMatchLabel = '';
   String _danmakuSourceName = '';
   late bool _danmakuEnabled;
+  late bool _danmakuAntiFace;
   late double _danmakuOpacity;
   late double _danmakuFontSize;
   late double _danmakuArea;
@@ -198,6 +201,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _activeDvMode = settings.dolbyVisionMode;
     _showStats = settings.showPlaybackStats;
     _danmakuEnabled = settings.danmakuEnabled;
+    _danmakuAntiFace = settings.danmakuAntiFace;
     _danmakuOpacity = settings.danmakuOpacity;
     _danmakuFontSize = settings.danmakuFontSize;
     _danmakuArea = settings.danmakuArea;
@@ -226,6 +230,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     unawaited(
       PipService.instance.isSupported().then((ok) {
         if (mounted) setState(() => _pipSupported = ok);
+      }),
+    );
+    unawaited(
+      _danmakuMaskService.checkAiSupported().then((_) {
+        if (mounted) _syncDanmakuMask();
       }),
     );
 
@@ -286,6 +295,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _unlockFocusNode.dispose();
     _focusNode.dispose();
     _danmakuSearchCtrl.dispose();
+    _danmakuMaskService.dispose();
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
       final shortestDp = view != null
@@ -336,6 +346,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _controlsVisible = false;
       _drawer = _DrawerKind.none;
     });
+    _syncDanmakuMask();
     unawaited(_engine?.pause());
     if (_activeProxySessionId != null) {
       StreamProxy.instance.closeSession(_activeProxySessionId!);
@@ -420,6 +431,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _applyOrientation(landscape: _isLandscape);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
+    _syncDanmakuMask();
   }
 
   void _syncPipAutoEnter() {
@@ -434,6 +446,23 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
   }
 
+  void _syncDanmakuMask() {
+    final active = _engineReady &&
+        !_exiting &&
+        _isForeground &&
+        !_inPip &&
+        _playing &&
+        !_buffering &&
+        _danmakuEnabled &&
+        _danmakuAntiFace &&
+        _danmakuComments.isNotEmpty;
+    _danmakuMaskService.sync(
+      active: active,
+      engine: _engine,
+      videoBoundaryKey: _videoViewKey,
+    );
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final eng = _engine;
@@ -443,6 +472,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (_isForeground) {
         _isForeground = false;
         _wasPlayingBeforeBg = _playing;
+        _syncDanmakuMask();
         final pipActive = _inPip || PipService.instance.isInPip.value;
         unawaited(eng.onAppBackground(inPip: pipActive));
       }
@@ -461,6 +491,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         // 回到前台仍在播放页：重新应用播放刷新率策略
         unawaited(PlaybackRefreshRate.reapply());
         _syncPipAutoEnter();
+        _syncDanmakuMask();
       }
     }
   }
@@ -522,10 +553,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         if (mounted) {
           setState(() => _playing = v);
           _syncPipAutoEnter();
+          _syncDanmakuMask();
         }
       }),
       eng.bufferingStream.listen((v) {
-        if (mounted) setState(() => _buffering = v);
+        if (mounted) {
+          setState(() => _buffering = v);
+          _syncDanmakuMask();
+        }
       }),
       eng.positionStream.listen((d) {
         if (mounted && !_draggingSlider) {
@@ -639,6 +674,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
     if (!mounted) return;
     setState(() => _engineReady = true);
+    _danmakuMaskService.reset();
+    _syncDanmakuMask();
   }
 
   static String? _cachedTempDirPath;
@@ -1354,6 +1391,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         _danmakuSourceName = res.sourceName;
         _danmakuLoading = false;
       });
+      _syncDanmakuMask();
       if (manualEpisodeId != null) {
         _showToast('已切换弹幕（${res.comments.length} 条）');
       }
@@ -1624,6 +1662,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _pendingSeekTarget = clamped;
       _seekLockUntil = DateTime.now().add(const Duration(milliseconds: 5000));
     });
+    _danmakuMaskService.reset();
     final sid = _activeProxySessionId;
     if (sid != null && sid.isNotEmpty) {
       StreamProxy.instance.prepareForSeek(
@@ -1686,6 +1725,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               ? nextEp.seriesName!
               : nextEp.name;
     });
+    _danmakuMaskService.reset();
     final startAt = nextEp.playbackPosition.inSeconds > 10
         ? nextEp.playbackPosition
         : null;
@@ -2051,20 +2091,36 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 else
                   const ColoredBox(color: Colors.black),
 
-                // 2. 120Hz 高帧率弹幕渲染层（独立 RepaintBoundary，画中画自动隐藏）
+                // 2. 120Hz 高帧率弹幕渲染层（独立 RepaintBoundary，支持端侧 AI 人像防挡脸遮罩与桌面智能避让，画中画自动隐藏）
                 if (!_inPip && _danmakuEnabled && _danmakuComments.isNotEmpty)
                   Positioned.fill(
                     child: RepaintBoundary(
-                      child: DanmakuOverlay(
-                        comments: _danmakuComments,
-                        positionSec: _position.inMilliseconds / 1000.0,
-                        playing: _playing && !_buffering,
-                        enabled: _danmakuEnabled,
-                        playbackRate: _longPressBoost ? 2.0 : _rate,
-                        opacity: _danmakuOpacity,
-                        fontSize: _danmakuFontSize,
-                        displayArea: _danmakuArea,
-                        speedMultiplier: _danmakuSpeed,
+                      child: ValueListenableBuilder<DanmakuMaskFrame?>(
+                        valueListenable: _danmakuMaskService.maskFrame,
+                        builder: (_, maskFrame, __) {
+                          final useDesktopBandAvoid = _danmakuAntiFace &&
+                              (kIsWeb ||
+                                  !Platform.isAndroid ||
+                                  !_danmakuMaskService.aiAvailable);
+                          return DanmakuOverlay(
+                            comments: _danmakuComments,
+                            positionSec: _position.inMilliseconds / 1000.0,
+                            playing: _playing && !_buffering,
+                            enabled: _danmakuEnabled,
+                            playbackRate: _longPressBoost ? 2.0 : _rate,
+                            opacity: _danmakuOpacity,
+                            fontSize: _danmakuFontSize,
+                            displayArea: _danmakuArea,
+                            speedMultiplier: _danmakuSpeed,
+                            faceMask: _danmakuAntiFace ? maskFrame?.image : null,
+                            faceMaskMatchesViewport:
+                                maskFrame?.matchesViewport ?? false,
+                            videoWidth: _videoInfo.width,
+                            videoHeight: _videoInfo.height,
+                            videoFit: _videoFit,
+                            avoidCenterBand: useDesktopBandAvoid,
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -3446,11 +3502,106 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               activeTrackColor: DongwenColors.accent,
               onChanged: (v) {
                 setState(() => _danmakuEnabled = v);
+                _syncDanmakuMask();
                 unawaited(
                   widget.appState.updateSettings(
                     widget.appState.settings.copyWith(danmakuEnabled: v),
                   ),
                 );
+              },
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+      // 智能防挡脸（Android 离线 AI 人物轮廓实时遮罩，桌面端自动避让画面中心人像区）
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: _danmakuAntiFace
+              ? DongwenColors.accent.withValues(alpha: 0.12)
+              : const Color(0x0EFFFFFF),
+          border: Border.all(
+            color: _danmakuAntiFace
+                ? DongwenColors.accent.withValues(alpha: 0.45)
+                : DongwenColors.hairline,
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        '智能防挡脸',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                      if (!kIsWeb && Platform.isAndroid) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5.5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: DongwenColors.remuxGradient,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: const Text(
+                            'AI 抠图',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF1A1205),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    (!kIsWeb && Platform.isAndroid)
+                        ? '端侧离线 AI 识别人物轮廓，弹幕自动从人脸与主体背后穿过'
+                        : '智能避开画面中心人像区域，优先排布在上下安全轨道',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: DongwenColors.textMutedDark,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            CupertinoSwitch(
+              key: const ValueKey('danmaku_anti_face_switch'),
+              value: _danmakuAntiFace,
+              activeTrackColor: DongwenColors.accent,
+              onChanged: (v) {
+                setState(() => _danmakuAntiFace = v);
+                if (!v) _danmakuMaskService.reset();
+                _syncDanmakuMask();
+                unawaited(
+                  widget.appState.updateSettings(
+                    widget.appState.settings.copyWith(danmakuAntiFace: v),
+                  ),
+                );
+                if (v) {
+                  _showToast(
+                    (!kIsWeb && Platform.isAndroid)
+                        ? '已开启 AI 智能防挡脸弹幕'
+                        : '已开启智能防挡脸轨道避让',
+                  );
+                }
               },
             ),
           ],

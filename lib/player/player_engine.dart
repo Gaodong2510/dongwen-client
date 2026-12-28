@@ -133,6 +133,16 @@ abstract class DongwenPlayerEngine {
   /// 为 true 时由引擎本身绘制图形字幕（PGS/VobSub），关闭 Flutter 文本字幕叠层防止重影
   bool get engineDrawsSubtitles => false;
 
+  /// Android EXO 原生 PlatformView 视图 ID（用于端侧 AI 防挡脸原生 PixelCopy 零拷贝抓帧）
+  int? get exoPlatformViewId => null;
+
+  /// 截取低分辨率当前播放帧（RGBA 字节）供端侧 AI 弹幕防挡脸推理；不支持的引擎返回 null
+  Future<({Uint8List rgba, int width, int height})?> captureLowResFrame({
+    int width = 256,
+    int height = 144,
+  }) async =>
+      null;
+
   Stream<bool> get playingStream;
   Stream<bool> get bufferingStream;
   Stream<Duration> get positionStream;
@@ -1197,6 +1207,22 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   }
 
   @override
+  Future<({Uint8List rgba, int width, int height})?> captureLowResFrame({
+    int width = 256,
+    int height = 144,
+  }) async {
+    final p = _player;
+    if (p == null || _disposed || !_hasLoadedVideo || !_playing) return null;
+    try {
+      final bytes = await p.snapshot(width: width, height: height);
+      if (bytes == null || bytes.length < width * height * 4) return null;
+      return (rgba: bytes, width: width, height: height);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -1295,6 +1321,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
 
   final GlobalKey _androidViewKey = GlobalKey();
   Completer<int> _viewCreated = Completer<int>();
+  int? _platformViewId;
   MethodChannel? _methodChannel;
   StreamSubscription<dynamic>? _eventSub;
   bool _disposed = false;
@@ -1350,8 +1377,12 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     );
   }
 
+  @override
+  int? get exoPlatformViewId => _platformViewId;
+
   void _onPlatformViewCreated(int viewId) {
     if (_disposed) return;
+    _platformViewId = viewId;
     final wasRebuild = _methodChannel != null;
     unawaited(_eventSub?.cancel());
     _methodChannel = MethodChannel('dongwen/exo_player_$viewId');
@@ -1765,6 +1796,7 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _platformViewId = null;
     if (_isHdrStream) {
       _isHdrStream = false;
       unawaited(PlaybackRefreshRate.setHdrColorMode(false));

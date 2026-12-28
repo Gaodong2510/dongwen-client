@@ -218,10 +218,13 @@ class _ContinueCardState extends State<ContinueCard> {
     if (url == null || url.isEmpty) {
       return Container(color: dw.surface);
     }
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 4.0);
     return CachedNetworkImage(
       imageUrl: url,
       httpHeaders: widget.imageHeaders,
+      memCacheWidth: (widget.width * dpr * 1.15).round().clamp(420, 960),
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
       placeholder: (_, __) => const CinemaShimmer(),
       errorWidget: (_, __, ___) => Container(color: dw.surface),
     );

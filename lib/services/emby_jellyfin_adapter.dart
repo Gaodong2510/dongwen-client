@@ -545,12 +545,12 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Primary',
         tag: imageTags['Primary'].toString(),
-        maxWidth: 480,
+        maxWidth: 640,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      posterUrl = _buildImageUrl(seriesId, 'Primary', maxWidth: 480);
+      posterUrl = _buildImageUrl(seriesId, 'Primary', maxWidth: 640);
     } else if (backdropTags.isEmpty) {
-      posterUrl = _buildImageUrl(id, 'Primary', maxWidth: 480);
+      posterUrl = _buildImageUrl(id, 'Primary', maxWidth: 640);
     }
 
     String? backdropUrl;
@@ -559,7 +559,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Backdrop/0',
         tag: backdropTags.first.toString(),
-        maxWidth: 1280,
+        maxWidth: 1600,
       );
     } else if (parentBackdropTags.isNotEmpty &&
         m['ParentBackdropItemId'] != null) {
@@ -567,10 +567,10 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         m['ParentBackdropItemId'].toString(),
         'Backdrop/0',
         tag: parentBackdropTags.first.toString(),
-        maxWidth: 1280,
+        maxWidth: 1600,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      backdropUrl = _buildImageUrl(seriesId, 'Backdrop/0', maxWidth: 1280);
+      backdropUrl = _buildImageUrl(seriesId, 'Backdrop/0', maxWidth: 1600);
     }
 
     String? logoUrl;
@@ -579,7 +579,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Logo',
         tag: imageTags['Logo'].toString(),
-        maxWidth: 640,
+        maxWidth: 800,
       );
     } else if (m['ParentLogoItemId'] != null &&
         m['ParentLogoImageTag'] != null) {
@@ -587,10 +587,10 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         m['ParentLogoItemId'].toString(),
         'Logo',
         tag: m['ParentLogoImageTag'].toString(),
-        maxWidth: 640,
+        maxWidth: 800,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 640);
+      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 800);
     }
 
     final taglines = (m['Taglines'] as List?) ?? const [];
@@ -615,7 +615,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
             role: (pm['Role'] ?? '').toString(),
             type: (pm['Type'] ?? 'Actor').toString(),
             imageUrl: (pid.isNotEmpty && ptag != null && ptag.isNotEmpty)
-                ? _buildImageUrl(pid, 'Primary', tag: ptag, maxWidth: 240)
+                ? _buildImageUrl(pid, 'Primary', tag: ptag, maxWidth: 360)
                 : null,
           );
         })
@@ -627,7 +627,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
             id,
             'Thumb',
             tag: imageTags['Thumb'].toString(),
-            maxWidth: 640,
+            maxWidth: 800,
           )
         : (type == MediaItemType.episode ? posterUrl : (backdropUrl ?? posterUrl));
 
@@ -769,11 +769,11 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     String itemId,
     String imageType, {
     String? tag,
-    int maxWidth = 480,
+    int maxWidth = 640,
   }) {
     final params = <String, String>{
       'maxWidth': '$maxWidth',
-      'quality': '88',
+      'quality': '92',
       if (tag != null && tag.isNotEmpty) 'tag': tag,
     };
     final q = params.entries

@@ -1,15 +1,19 @@
 package cc.dongwen.dongwen
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import java.util.concurrent.ConcurrentHashMap
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -57,8 +61,13 @@ class DongwenExoPlayerViewFactory(
 class DongwenExoPlayerView(
     private val context: Context,
     messenger: BinaryMessenger,
-    viewId: Int
+    private val viewId: Int
 ) : PlatformView, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+
+    companion object {
+        private val activeViews = ConcurrentHashMap<Int, DongwenExoPlayerView>()
+        fun find(viewId: Int): DongwenExoPlayerView? = activeViews[viewId]
+    }
 
     private val rootContainer: FrameLayout = FrameLayout(context).apply {
         setBackgroundColor(Color.BLACK)
@@ -129,6 +138,7 @@ class DongwenExoPlayerView(
     }
 
     init {
+        activeViews[viewId] = this
         aspectFrame.addView(surfaceView)
         aspectFrame.addView(bitmapSubtitleView)
         rootContainer.addView(aspectFrame)
@@ -136,6 +146,53 @@ class DongwenExoPlayerView(
         eventChannel.setStreamHandler(this)
         initExoPlayer()
         mainHandler.postDelayed(pollRunnable, 400L)
+    }
+
+    /** 使用 PixelCopy 从 Media3 SurfaceView 安全抓取低分辨率帧供端侧 AI 弹幕防挡脸使用 */
+    fun captureSurfaceFrame(
+        width: Int,
+        height: Int,
+        copyHandler: Handler,
+        onCaptured: (IntArray?, Int, Int) -> Unit
+    ) {
+        if (disposed || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onCaptured(null, 0, 0)
+            return
+        }
+        val surface = surfaceView.holder?.surface
+        if (surface == null || !surface.isValid || surfaceView.width <= 0 || surfaceView.height <= 0) {
+            onCaptured(null, 0, 0)
+            return
+        }
+        val targetW = width.coerceIn(64, 320)
+        val targetH = height.coerceIn(64, 320)
+        val bitmap = try {
+            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        } catch (_: Throwable) {
+            onCaptured(null, 0, 0)
+            return
+        }
+        try {
+            PixelCopy.request(
+                surfaceView,
+                bitmap,
+                { copyResult ->
+                    if (copyResult == PixelCopy.SUCCESS && !disposed) {
+                        val pixels = IntArray(targetW * targetH)
+                        bitmap.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+                        bitmap.recycle()
+                        onCaptured(pixels, targetW, targetH)
+                    } else {
+                        bitmap.recycle()
+                        onCaptured(null, 0, 0)
+                    }
+                },
+                copyHandler
+            )
+        } catch (_: Throwable) {
+            bitmap.recycle()
+            onCaptured(null, 0, 0)
+        }
     }
 
     private fun initExoPlayer() {
@@ -590,6 +647,7 @@ class DongwenExoPlayerView(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        activeViews.remove(viewId, this)
         mainHandler.removeCallbacks(pollRunnable)
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)

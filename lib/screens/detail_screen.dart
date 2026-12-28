@@ -564,6 +564,7 @@ class _DetailScreenState extends State<DetailScreen> {
       imageUrl: artwork,
       httpHeaders: headers,
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
       alignment: usePortraitPoster
           ? const Alignment(0, -0.35)
           : const Alignment(0, -0.2),
@@ -619,6 +620,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 imageUrl: url,
                 httpHeaders: headers,
                 fit: BoxFit.cover,
+                filterQuality: FilterQuality.medium,
                 alignment: Alignment.center,
                 placeholder: (_, __) => const CinemaShimmer(),
                 errorWidget: (_, __, ___) =>
@@ -880,12 +882,12 @@ class _DetailScreenState extends State<DetailScreen> {
                       child: CinemaRail(
                         title: '更多类似影片',
                         horizontalPadding: hPad,
-                        height: (isWide ? 132.0 : 94.0) * 1.5 + 28,
-                        spacing: isWide ? 12 : 10,
+                        height: (isWide ? 140.0 : 108.0) * 1.5 + 30,
+                        spacing: isWide ? 14 : 11,
                         itemCount: _similarItems.length,
                         itemBuilder: (_, i) => PosterCard(
                           item: _similarItems[i],
-                          width: isWide ? 132.0 : 94.0,
+                          width: isWide ? 140.0 : 108.0,
                           imageHeaders: headers,
                           onTap: () => _openSimilar(_similarItems[i]),
                         ),
@@ -1768,6 +1770,7 @@ class _DetailScreenState extends State<DetailScreen> {
                       imageUrl: p.imageUrl!,
                       httpHeaders: headers,
                       fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
                       placeholder: (_, __) => const CinemaShimmer(),
                       errorWidget: (_, __, ___) => _personInitial(p.name, dw),
                     )
@@ -1909,6 +1912,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                   imageUrl: ep.thumbUrl!,
                                   httpHeaders: headers,
                                   fit: BoxFit.cover,
+                                  filterQuality: FilterQuality.medium,
                                   placeholder: (_, __) => const CinemaShimmer(),
                                   errorWidget: (_, __, ___) => Container(
                                     color: dw.surfaceElevated,

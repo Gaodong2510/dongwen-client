@@ -1182,7 +1182,9 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
             itemCount: widget.items.length,
           );
           _lastMorphDistance = metrics.morphScrollDistance;
-          final decodeW = (metrics.cardWidth * 2.4).round().clamp(180, 380);
+          final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 4.0);
+          final decodeW =
+              (metrics.cardWidth * dpr * 1.45).round().clamp(320, 600);
           final totalExtent = metrics.totalScrollExtent(widget.items.length);
           final listenable = Listenable.merge([
             _scrollCtrl,
@@ -2130,7 +2132,7 @@ class _StarfieldPosterGalaxyState extends State<StarfieldPosterGalaxy>
                   child: _CleanWallPosterSurface(
                     item: item,
                     imageHeaders: widget.imageHeaders,
-                    memCacheWidth: 220,
+                    memCacheWidth: 320,
                   ),
                 ),
               ),
@@ -2355,6 +2357,7 @@ class _CleanWallPosterSurface extends StatelessWidget {
       httpHeaders: imageHeaders,
       memCacheWidth: memCacheWidth,
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.medium,
       fadeInDuration: const Duration(milliseconds: 200),
       placeholder: (_, __) => _placeholder(),
       errorWidget: (_, __, ___) {

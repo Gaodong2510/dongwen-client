@@ -1,4 +1,6 @@
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -28,6 +30,8 @@ class _ActiveBullet {
 /// 120Hz 高帧率 Canvas 弹幕渲染层：
 /// - 独立 Ticker 驱动，支持滚动 / 顶部 / 底部弹幕防重叠轨道分配
 /// - 进度条跳转自动同步清空并重新定位索引，暂停即停、倍速联动
+/// - 智能防挡脸：支持端侧 AI 人像 Alpha 遮罩（[faceMask] + `BlendMode.dstOut` 穿透人像背后）
+///   以及桌面/兜底中心人像安全区智能避让轨道排布（[avoidCenterBand]）
 class DanmakuOverlay extends StatefulWidget {
   const DanmakuOverlay({
     super.key,
@@ -40,6 +44,12 @@ class DanmakuOverlay extends StatefulWidget {
     this.fontSize = 18.0,
     this.displayArea = 0.5,
     this.speedMultiplier = 1.0,
+    this.faceMask,
+    this.faceMaskMatchesViewport = false,
+    this.videoWidth = 0,
+    this.videoHeight = 0,
+    this.videoFit = BoxFit.contain,
+    this.avoidCenterBand = false,
   });
 
   final List<DanmakuComment> comments;
@@ -51,6 +61,83 @@ class DanmakuOverlay extends StatefulWidget {
   final double fontSize;
   final double displayArea;
   final double speedMultiplier;
+
+  /// AI 实时生成的人像前景遮罩（人像处 alpha=255、背景处 alpha=0），非空时通过 dstOut 让弹幕从人像背后穿过
+  final ui.Image? faceMask;
+
+  /// 为 true 表示遮罩本身已是完整视口截图（如 MPV RepaintBoundary）；为 false 表示遮罩仅覆盖视频画幅（需按 fit 对齐）
+  final bool faceMaskMatchesViewport;
+  final int videoWidth;
+  final int videoHeight;
+  final BoxFit videoFit;
+
+  /// 桌面端或 AI 遮罩不可用时的中心人像区轨道避让开关
+  final bool avoidCenterBand;
+
+  /// 计算智能避让模式下的滚动弹幕轨道选择顺序：
+  /// 优先顶部安全带（< 28% 屏高），其次底部非脸部带（> 70% 屏高），仅当安全轨道全满时才回落至中间带（且尽量远离 48% 人脸中轴）。
+  static List<int> buildLaneOrder({
+    required int laneCount,
+    required double canvasHeight,
+    required double laneHeight,
+    required bool avoidCenterBand,
+  }) {
+    if (laneCount <= 0) return const [];
+    final all = List<int>.generate(laneCount, (i) => i);
+    if (!avoidCenterBand || canvasHeight <= 0 || laneCount <= 2) {
+      return all;
+    }
+    const topPad = 14.0;
+    final topSafe = <int>[];
+    final bottomSafe = <int>[];
+    final middle = <int>[];
+    for (final lane in all) {
+      final centerY = topPad + (lane + 0.5) * laneHeight;
+      final frac = centerY / canvasHeight;
+      if (frac <= 0.28) {
+        topSafe.add(lane);
+      } else if (frac >= 0.70) {
+        bottomSafe.add(lane);
+      } else {
+        middle.add(lane);
+      }
+    }
+    middle.sort((a, b) {
+      final fa = ((topPad + (a + 0.5) * laneHeight) / canvasHeight - 0.48).abs();
+      final fb = ((topPad + (b + 0.5) * laneHeight) / canvasHeight - 0.48).abs();
+      return fb.compareTo(fa);
+    });
+    return [...topSafe, ...bottomSafe, ...middle];
+  }
+
+  /// 计算视频画面在弹幕画布内的精确投影矩形，确保 AI 人像遮罩与 BoxFit.contain 黑边 / BoxFit.cover 裁切像素级对齐
+  static Rect computeMaskTargetRect({
+    required Size canvasSize,
+    required int videoWidth,
+    required int videoHeight,
+    required BoxFit videoFit,
+    required bool maskMatchesViewport,
+  }) {
+    if (maskMatchesViewport ||
+        videoWidth <= 0 ||
+        videoHeight <= 0 ||
+        canvasSize.width <= 0 ||
+        canvasSize.height <= 0) {
+      return Offset.zero & canvasSize;
+    }
+    final vw = videoWidth.toDouble();
+    final vh = videoHeight.toDouble();
+    final sx = canvasSize.width / vw;
+    final sy = canvasSize.height / vh;
+    final scale = videoFit == BoxFit.cover ? max(sx, sy) : min(sx, sy);
+    final w = vw * scale;
+    final h = vh * scale;
+    return Rect.fromCenter(
+      center: Offset(canvasSize.width / 2, canvasSize.height / 2),
+      width: w,
+      height: h,
+    );
+  }
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
@@ -282,7 +369,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     final speed = (screenW + textW) / durationSec;
 
     int chosenLane = -1;
-    for (int lane = 0; lane < laneCount; lane++) {
+    final laneOrder = DanmakuOverlay.buildLaneOrder(
+      laneCount: laneCount,
+      canvasHeight: _canvasSize.height,
+      laneHeight: laneHeight,
+      avoidCenterBand: widget.avoidCenterBand && widget.faceMask == null,
+    );
+    for (final lane in laneOrder) {
       bool ok = true;
       for (final b in _scrollBullets) {
         if (b.lane != lane) continue;
@@ -333,17 +426,47 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
       child: LayoutBuilder(
         builder: (context, constraints) {
           _canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
+          Widget painted = CustomPaint(
+            size: _canvasSize,
+            painter: _DanmakuPainter(
+              scrollBullets: _scrollBullets,
+              topBullets: _topBullets,
+              bottomBullets: _bottomBullets,
+              laneHeight: widget.fontSize * 1.42,
+            ),
+          );
+          final mask = widget.faceMask;
+          if (mask != null && mask.width > 0 && mask.height > 0) {
+            final targetRect = DanmakuOverlay.computeMaskTargetRect(
+              canvasSize: _canvasSize,
+              videoWidth: widget.videoWidth,
+              videoHeight: widget.videoHeight,
+              videoFit: widget.videoFit,
+              maskMatchesViewport: widget.faceMaskMatchesViewport,
+            );
+            final sx = targetRect.width / mask.width;
+            final sy = targetRect.height / mask.height;
+            final matrix = Float64List.fromList(<double>[
+              sx, 0, 0, 0,
+              0, sy, 0, 0,
+              0, 0, 1, 0,
+              targetRect.left, targetRect.top, 0, 1,
+            ]);
+            painted = ShaderMask(
+              key: const ValueKey('danmaku_face_mask_shader'),
+              blendMode: BlendMode.dstOut,
+              shaderCallback: (_) => ui.ImageShader(
+                mask,
+                TileMode.decal,
+                TileMode.decal,
+                matrix,
+              ),
+              child: painted,
+            );
+          }
           return Opacity(
             opacity: widget.opacity.clamp(0.0, 1.0),
-            child: CustomPaint(
-              size: _canvasSize,
-              painter: _DanmakuPainter(
-                scrollBullets: _scrollBullets,
-                topBullets: _topBullets,
-                bottomBullets: _bottomBullets,
-                laneHeight: widget.fontSize * 1.42,
-              ),
-            ),
+            child: painted,
           );
         },
       ),

@@ -137,8 +137,10 @@ jobs:
                       "libavcodec.so",
                       "libmdk.so",
                       "libffmpegJNI.so",
+                      "libtensorflowlite_jni.so",
                   ):
                       assert (prefix + req) in names, f"Missing {req} in {apk}"
+                  assert "assets/models/deeplab_v3.tflite" in names, f"Missing deeplab_v3.tflite in {apk}"
                   mpv = z.read(prefix + "libmpv.so")
                   assert b"pl_renderer" in mpv, f"libplacebo missing in {apk}"
                   assert b"gpu-next" in mpv, f"gpu-next missing in {apk}"
@@ -146,7 +148,7 @@ jobs:
                   avc = z.read(prefix + "libavcodec.so")
                   assert b"dca" in avc, f"DTS (dca) decoder missing in {apk} libavcodec.so"
                   assert b"truehd" in avc, f"TrueHD decoder missing in {apk} libavcodec.so"
-                  print(f"OK {apk}: V1+V2+V3 cert ({v1_rsa}) + 16KB aligned + MDK + EXO FFmpeg + full libmpv 0.41")
+                  print(f"OK {apk}: V1+V2+V3 cert ({v1_rsa}) + 16KB aligned + MDK + EXO FFmpeg + full libmpv 0.41 + LiteRT DeepLabV3")
           PY
       - run: |
           mkdir -p dist-android
