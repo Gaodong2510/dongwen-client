@@ -250,7 +250,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       _url('/Users/${profile.userId}/Items/$itemId'),
       queryParameters: const {
         'Fields':
-            'Overview,MediaSources,Genres,Path,OriginalTitle,People,Studios,Taglines',
+            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,OriginalTitle,People,Studios,Taglines',
       },
       options: Options(headers: _authHeaders()),
     );
@@ -533,6 +533,12 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     final parentBackdropTags =
         (m['ParentBackdropImageTags'] as List?) ?? const [];
 
+    final rawAspect = (m['PrimaryImageAspectRatio'] as num?)?.toDouble();
+    final primaryAspectRatio =
+        (rawAspect != null && rawAspect.isFinite && rawAspect > 0)
+            ? rawAspect
+            : null;
+
     String? posterUrl;
     if (imageTags['Primary'] != null) {
       posterUrl = _buildImageUrl(
@@ -543,7 +549,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
       posterUrl = _buildImageUrl(seriesId, 'Primary', maxWidth: 480);
-    } else {
+    } else if (backdropTags.isEmpty) {
       posterUrl = _buildImageUrl(id, 'Primary', maxWidth: 480);
     }
 
@@ -656,6 +662,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       backdropUrl: backdropUrl,
       logoUrl: logoUrl,
       thumbUrl: thumbUrl,
+      primaryAspectRatio: primaryAspectRatio,
       runtimeTicks: (m['RunTimeTicks'] as num?)?.toInt(),
       playbackPositionTicks:
           (userData['PlaybackPositionTicks'] as num?)?.toInt() ?? 0,

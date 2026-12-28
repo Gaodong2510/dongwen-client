@@ -2,8 +2,8 @@
 class AppVersion {
   AppVersion._();
 
-  static const String version = '2.2.26';
-  static const int buildNumber = 33;
+  static const String version = '2.2.27';
+  static const int buildNumber = 34;
   static const String fullVersion = '$version+$buildNumber';
   static const String userAgent = 'DongwenPlayer/$version';
 }

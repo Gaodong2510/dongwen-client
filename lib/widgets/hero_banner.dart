@@ -31,6 +31,13 @@ class HeroBanner extends StatefulWidget {
   final Map<String, String> imageHeaders;
   final ValueListenable<double>? scrollOffset;
 
+  /// 计算手机竖屏 Hero 舞台高度：紧贴标准 2:3 竖版海报比例（~1.46× 宽），同时限制不超屏幕 70%，
+  /// 彻底消除把 16:9 横图硬拉进高竖框导致的 67% 严重裁切。
+  static double computeMobilePortraitHeroHeight(Size size) {
+    final maxByHeight = (size.height * 0.70).clamp(460.0, 640.0);
+    return (size.width * 1.46).clamp(460.0, maxByHeight);
+  }
+
   @override
   State<HeroBanner> createState() => _HeroBannerState();
 }
@@ -148,7 +155,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
   }
 
   Widget _buildMobilePortraitStage(Size size) {
-    final heroH = (size.height * 0.72).clamp(530.0, 680.0);
+    final heroH = HeroBanner.computeMobilePortraitHeroHeight(size);
     final activeItem = _slides[_idx.clamp(0, _slides.length - 1)];
 
     return SizedBox(
@@ -158,7 +165,7 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. 视差滑动电影剧照舞台
+            // 1. 视差滑动电影海报舞台（手机竖屏优先高清 2:3 竖版海报；无竖版海报时柔焦背景 + 完整 16:9 居中展示）
             _wrapParallax(
               heroH: heroH,
               child: NotificationListener<ScrollNotification>(
@@ -182,26 +189,9 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                   },
                   itemBuilder: (_, i) {
                     final item = _slides[i];
-                    final imgUrl = item.backdropUrl ?? item.posterUrl;
                     return GestureDetector(
                       onTap: () => widget.onDetail(item),
-                      child: imgUrl != null && imgUrl.isNotEmpty
-                          ? KenBurnsFrame(
-                              key: ValueKey('mob_kb_${item.id}'),
-                              maxScale: 1.075,
-                              panOffset: const Offset(10, -6),
-                              child: CachedNetworkImage(
-                                imageUrl: imgUrl,
-                                httpHeaders: widget.imageHeaders,
-                                fit: BoxFit.cover,
-                                alignment: const Alignment(0, -0.25),
-                                placeholder: (_, __) => const CinemaShimmer(),
-                                errorWidget: (_, __, ___) => Container(
-                                  color: DongwenColors.bgElevatedDark,
-                                ),
-                              ),
-                            )
-                          : Container(color: DongwenColors.bgElevatedDark),
+                      child: _buildMobilePortraitArtwork(item, heroH),
                     );
                   },
                 ),
@@ -213,13 +203,13 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
               child: Align(
                 alignment: Alignment.topCenter,
                 child: Container(
-                  height: 120,
+                  height: 112,
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Colors.black.withValues(alpha: 0.62),
+                        Colors.black.withValues(alpha: 0.56),
                         Colors.transparent,
                       ],
                     ),
@@ -228,19 +218,19 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
               ),
             ),
 
-            // 3. 底部影院级柔雾过渡（丝滑融入午夜混合色磨砂画布，告别生硬黑边）
+            // 3. 底部影院级柔雾过渡（丝滑融入午夜混合色磨砂画布，保留更多完整海报构图）
             IgnorePointer(
               child: Align(
                 alignment: Alignment.bottomCenter,
                 child: Container(
-                  height: heroH * 0.56,
+                  height: heroH * 0.50,
                   decoration: const BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
                         Color(0x000A0F1E),
-                        Color(0x8A0A0F1E),
+                        Color(0x880A0F1E),
                         Color(0xDC0A0F1E),
                         Color(0xFF0A0F1E),
                       ],
@@ -292,10 +282,90 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
     );
   }
 
+  Widget _buildMobilePortraitArtwork(MediaItem item, double heroH) {
+    final portraitUrl = item.portraitHeroUrl;
+    final fallbackBackdrop = item.backdropUrl;
+    if (portraitUrl == null || portraitUrl.isEmpty) {
+      return Container(color: DongwenColors.bgElevatedDark);
+    }
+    if (!item.hasPortraitPoster) {
+      return _buildMobileLandscapeFallback(portraitUrl, heroH);
+    }
+    return KenBurnsFrame(
+      key: ValueKey('mob_kb_${item.id}'),
+      maxScale: 1.028,
+      panOffset: const Offset(0, -4),
+      child: CachedNetworkImage(
+        imageUrl: portraitUrl,
+        httpHeaders: widget.imageHeaders,
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -0.35),
+        placeholder: (_, __) => const CinemaShimmer(),
+        errorWidget: (_, __, ___) {
+          if (fallbackBackdrop != null &&
+              fallbackBackdrop.isNotEmpty &&
+              fallbackBackdrop != portraitUrl) {
+            return _buildMobileLandscapeFallback(fallbackBackdrop, heroH);
+          }
+          return Container(color: DongwenColors.bgElevatedDark);
+        },
+      ),
+    );
+  }
+
+  /// 无竖版海报（或仅有 16:9 横图）时的兜底舞台：柔焦氛围铺底 + 上部完整 16:9 剧照，杜绝 3 倍暴力横裁
+  Widget _buildMobileLandscapeFallback(String url, double heroH) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+          child: CachedNetworkImage(
+            imageUrl: url,
+            httpHeaders: widget.imageHeaders,
+            fit: BoxFit.cover,
+            errorWidget: (_, __, ___) =>
+                Container(color: DongwenColors.bgElevatedDark),
+          ),
+        ),
+        const ColoredBox(color: Color(0x6B0A0F1E)),
+        Align(
+          alignment: const Alignment(0, -0.32),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ShaderMask(
+              shaderCallback: (rect) => const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+                stops: [0.0, 0.08, 0.86, 1.0],
+              ).createShader(rect),
+              blendMode: BlendMode.dstIn,
+              child: CachedNetworkImage(
+                imageUrl: url,
+                httpHeaders: widget.imageHeaders,
+                fit: BoxFit.cover,
+                alignment: Alignment.center,
+                placeholder: (_, __) => const CinemaShimmer(),
+                errorWidget: (_, __, ___) =>
+                    Container(color: DongwenColors.bgElevatedDark),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildDesktopStage(Size size) {
     final item = _slides[_idx.clamp(0, _slides.length - 1)];
     final heroH = (size.height * 0.72).clamp(510.0, 700.0);
-    final imgUrl = item.backdropUrl ?? item.posterUrl;
+    final imgUrl = item.landscapeHeroUrl;
 
     return MouseRegion(
       onEnter: (_) {
@@ -324,8 +394,8 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                       ? SizedBox.expand(
                           key: ValueKey('desk_stage_${item.id}'),
                           child: KenBurnsFrame(
-                            maxScale: 1.08,
-                            panOffset: const Offset(16, -8),
+                            maxScale: 1.045,
+                            panOffset: const Offset(10, -5),
                             child: CachedNetworkImage(
                               imageUrl: imgUrl,
                               httpHeaders: widget.imageHeaders,

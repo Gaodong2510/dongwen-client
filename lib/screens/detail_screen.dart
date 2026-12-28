@@ -547,6 +547,90 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
+  Widget _buildDetailHeroArtwork({
+    required String? artwork,
+    required Map<String, String> headers,
+    required bool isWide,
+    required bool usePortraitPoster,
+  }) {
+    if (artwork == null || artwork.isEmpty) {
+      return Container(color: DongwenColors.bgElevatedDark);
+    }
+    if (!isWide && !usePortraitPoster) {
+      return _buildMobileBackdropFallback(artwork, headers);
+    }
+    final fallbackBackdrop = _item.backdropUrl;
+    return CachedNetworkImage(
+      imageUrl: artwork,
+      httpHeaders: headers,
+      fit: BoxFit.cover,
+      alignment: usePortraitPoster
+          ? const Alignment(0, -0.35)
+          : const Alignment(0, -0.2),
+      placeholder: (_, __) => const CinemaShimmer(),
+      errorWidget: (_, __, ___) {
+        if (!isWide &&
+            fallbackBackdrop != null &&
+            fallbackBackdrop.isNotEmpty &&
+            fallbackBackdrop != artwork) {
+          return _buildMobileBackdropFallback(fallbackBackdrop, headers);
+        }
+        return Container(color: DongwenColors.bgElevatedDark);
+      },
+    );
+  }
+
+  Widget _buildMobileBackdropFallback(
+    String url,
+    Map<String, String> headers,
+  ) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ImageFiltered(
+          imageFilter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+          child: CachedNetworkImage(
+            imageUrl: url,
+            httpHeaders: headers,
+            fit: BoxFit.cover,
+            errorWidget: (_, __, ___) =>
+                Container(color: DongwenColors.bgElevatedDark),
+          ),
+        ),
+        const ColoredBox(color: Color(0x6B0A0F1E)),
+        Align(
+          alignment: const Alignment(0, -0.30),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: ShaderMask(
+              shaderCallback: (rect) => const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+                stops: [0.0, 0.08, 0.86, 1.0],
+              ).createShader(rect),
+              blendMode: BlendMode.dstIn,
+              child: CachedNetworkImage(
+                imageUrl: url,
+                httpHeaders: headers,
+                fit: BoxFit.cover,
+                alignment: Alignment.center,
+                placeholder: (_, __) => const CinemaShimmer(),
+                errorWidget: (_, __, ___) =>
+                    Container(color: DongwenColors.bgElevatedDark),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final dw = context.dw;
@@ -556,8 +640,12 @@ class _DetailScreenState extends State<DetailScreen> {
     final isWide = size.width >= 800;
     final hPad = isWide ? 48.0 : 20.0;
 
-    final artwork = _item.backdropUrl ?? _item.posterUrl;
-    final heroH = (size.height * (isWide ? 0.65 : 0.65)).clamp(480.0, 660.0);
+    final artwork = isWide ? _item.landscapeHeroUrl : _item.portraitHeroUrl;
+    final usePortraitPoster = !isWide && _item.hasPortraitPoster;
+    final heroH = isWide
+        ? (size.height * 0.65).clamp(480.0, 660.0)
+        : (size.width * 1.42)
+            .clamp(440.0, (size.height * 0.66).clamp(440.0, 620.0));
 
     final sources = _item.mediaSources;
     final currentSource = sources.isNotEmpty
@@ -612,21 +700,12 @@ class _DetailScreenState extends State<DetailScreen> {
                           child: Transform.scale(
                             scale: pullScale,
                             alignment: Alignment.topCenter,
-                            child: artwork != null && artwork.isNotEmpty
-                                ? CachedNetworkImage(
-                                    imageUrl: artwork,
-                                    httpHeaders: headers,
-                                    fit: BoxFit.cover,
-                                    alignment: const Alignment(0, -0.2),
-                                    placeholder: (_, __) =>
-                                        const CinemaShimmer(),
-                                    errorWidget: (_, __, ___) => Container(
-                                      color: DongwenColors.bgElevatedDark,
-                                    ),
-                                  )
-                                : Container(
-                                    color: DongwenColors.bgElevatedDark,
-                                  ),
+                            child: _buildDetailHeroArtwork(
+                              artwork: artwork,
+                              headers: headers,
+                              isWide: isWide,
+                              usePortraitPoster: usePortraitPoster,
+                            ),
                           ),
                         ),
 

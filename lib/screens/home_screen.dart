@@ -130,10 +130,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<MediaItem> get _heroSlides {
-    final withBackdrop = _latestAll
-        .where((i) => i.backdropUrl != null && i.backdropUrl!.isNotEmpty)
+    final withBoth = _latestAll
+        .where(
+          (i) =>
+              i.hasPortraitPoster &&
+              i.backdropUrl != null &&
+              i.backdropUrl!.isNotEmpty,
+        )
         .toList();
-    if (withBackdrop.isNotEmpty) return withBackdrop.take(6).toList();
+    if (withBoth.length >= 3) return withBoth.take(6).toList();
+    final withArt = _latestAll
+        .where(
+          (i) =>
+              i.hasPortraitPoster ||
+              (i.backdropUrl != null && i.backdropUrl!.isNotEmpty),
+        )
+        .toList();
+    if (withArt.isNotEmpty) return withArt.take(6).toList();
     if (_latestAll.isNotEmpty) return _latestAll.take(6).toList();
     return _continueItems.take(6).toList();
   }
@@ -441,7 +454,9 @@ class _HomeScreenState extends State<HomeScreen> {
     DongwenPalette dw,
   ) {
     final size = MediaQuery.sizeOf(context);
-    final heroH = (size.height * (isWide ? 0.62 : 0.58)).clamp(420.0, 580.0);
+    final heroH = isWide
+        ? (size.height * 0.62).clamp(420.0, 580.0)
+        : HeroBanner.computeMobilePortraitHeroHeight(size);
     return ListView(
       key: const ValueKey('home_skeleton'),
       physics: const NeverScrollableScrollPhysics(),

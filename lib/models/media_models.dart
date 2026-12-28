@@ -400,6 +400,7 @@ class MediaItem {
     this.backdropUrl,
     this.logoUrl,
     this.thumbUrl,
+    this.primaryAspectRatio,
     this.runtimeTicks,
     this.playbackPositionTicks = 0,
     this.played = false,
@@ -430,6 +431,7 @@ class MediaItem {
   final String? backdropUrl;
   final String? logoUrl;
   final String? thumbUrl;
+  final double? primaryAspectRatio;
 
   /// Emby ticks (1 tick = 100ns; 10,000,000 ticks = 1s)
   final int? runtimeTicks;
@@ -446,6 +448,70 @@ class MediaItem {
   final List<MediaSourceInfo> mediaSources;
   final bool isRemux;
   final String videoTag;
+
+  /// 升级 Emby / Jellyfin 图片 URL 的 maxWidth / quality，供全屏 Hero 舞台按高清分辨率加载，
+  /// 不影响列表小海报的轻量 480px 缩略图缓存。非 maxWidth 风格 URL（如 Plex）原样返回。
+  static String upgradeImageUrlResolution(
+    String url, {
+    int minMaxWidth = 1080,
+    int quality = 92,
+  }) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.queryParameters.containsKey('maxWidth')) {
+      return url;
+    }
+    final nextParams = Map<String, String>.from(uri.queryParameters);
+    final curW = int.tryParse(nextParams['maxWidth'] ?? '') ?? 0;
+    if (curW < minMaxWidth) {
+      nextParams['maxWidth'] = '$minMaxWidth';
+    }
+    final curQ = int.tryParse(nextParams['quality'] ?? '') ?? 0;
+    if (curQ > 0 && curQ < quality) {
+      nextParams['quality'] = '$quality';
+    }
+    return uri.replace(queryParameters: nextParams).toString();
+  }
+
+  /// 是否拥有适合手机竖屏 Hero（~2:3）的竖版主海报
+  bool get hasPortraitPoster {
+    if (posterUrl == null || posterUrl!.isEmpty) return false;
+    if (type == MediaItemType.episode) return false;
+    if (primaryAspectRatio != null && primaryAspectRatio! > 1.05) {
+      return false;
+    }
+    return true;
+  }
+
+  /// 手机竖屏 Hero / 详情页顶部主视觉图：优先高清 1080px 竖版海报（避免 16:9 横图被裁掉 67%），
+  /// 缺失或为横图时退回横版剧照。
+  String? get portraitHeroUrl {
+    if (hasPortraitPoster) {
+      return upgradeImageUrlResolution(
+        posterUrl!,
+        minMaxWidth: 1080,
+        quality: 92,
+      );
+    }
+    if (backdropUrl != null && backdropUrl!.isNotEmpty) {
+      return backdropUrl;
+    }
+    return posterUrl;
+  }
+
+  /// 桌面端 / 平板横屏 Hero 主视觉图：优先 16:9 横版剧照
+  String? get landscapeHeroUrl {
+    if (backdropUrl != null && backdropUrl!.isNotEmpty) {
+      return backdropUrl;
+    }
+    if (posterUrl != null && posterUrl!.isNotEmpty) {
+      return upgradeImageUrlResolution(
+        posterUrl!,
+        minMaxWidth: 1080,
+        quality: 92,
+      );
+    }
+    return null;
+  }
 
   Duration get runtime =>
       Duration(milliseconds: ((runtimeTicks ?? 0) ~/ 10000));

@@ -2,6 +2,7 @@ import 'package:dongwen/models/media_models.dart';
 import 'package:dongwen/services/danmaku_service.dart';
 import 'package:dongwen/services/subtitle_helper.dart';
 import 'package:dongwen/widgets/danmaku_overlay.dart';
+import 'package:dongwen/widgets/hero_banner.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -221,6 +222,72 @@ void main() {
 
       final opacityAfter = tester.widget<Opacity>(find.byType(Opacity));
       expect(opacityAfter.opacity, closeTo(0.30, 0.001));
+    });
+  });
+
+  group('Mobile portrait hero artwork framing', () {
+    test('upgrades Emby poster maxWidth for portrait hero and respects aspect ratio', () {
+      const movie = MediaItem(
+        id: 'm1',
+        name: '告解',
+        type: MediaItemType.movie,
+        posterUrl:
+            'https://cdn.dongwen.cc/emby/Items/m1/Images/Primary?maxWidth=480&quality=88&tag=abc',
+        backdropUrl:
+            'https://cdn.dongwen.cc/emby/Items/m1/Images/Backdrop/0?maxWidth=1280&quality=88&tag=def',
+        primaryAspectRatio: 0.667,
+      );
+
+      expect(movie.hasPortraitPoster, isTrue);
+      expect(
+        movie.portraitHeroUrl,
+        contains('maxWidth=1080'),
+      );
+      expect(movie.portraitHeroUrl, contains('quality=92'));
+      expect(movie.portraitHeroUrl, contains('tag=abc'));
+      expect(movie.landscapeHeroUrl, equals(movie.backdropUrl));
+
+      const landscapeOnly = MediaItem(
+        id: 'm2',
+        name: '动物成长',
+        type: MediaItemType.series,
+        posterUrl:
+            'https://cdn.dongwen.cc/emby/Items/m2/Images/Primary?maxWidth=480&quality=88',
+        backdropUrl:
+            'https://cdn.dongwen.cc/emby/Items/m2/Images/Backdrop/0?maxWidth=1280&quality=88',
+        primaryAspectRatio: 1.778,
+      );
+      expect(landscapeOnly.hasPortraitPoster, isFalse);
+      expect(landscapeOnly.portraitHeroUrl, equals(landscapeOnly.backdropUrl));
+
+      const episode = MediaItem(
+        id: 'ep1',
+        name: '第一集',
+        type: MediaItemType.episode,
+        posterUrl:
+            'https://cdn.dongwen.cc/emby/Items/ep1/Images/Primary?maxWidth=480&quality=88',
+        backdropUrl:
+            'https://cdn.dongwen.cc/emby/Items/ep1/Images/Backdrop/0?maxWidth=1280&quality=88',
+      );
+      expect(episode.hasPortraitPoster, isFalse);
+      expect(episode.portraitHeroUrl, equals(episode.backdropUrl));
+
+      const plexUrl = 'https://plex.example.com/library/metadata/42/thumb/1';
+      expect(MediaItem.upgradeImageUrlResolution(plexUrl), equals(plexUrl));
+    });
+
+    test('mobile portrait hero height matches 2:3 poster aspect without excessive crop', () {
+      for (final size in const [
+        Size(360, 780),
+        Size(390, 844),
+        Size(412, 915),
+      ]) {
+        final h = HeroBanner.computeMobilePortraitHeroHeight(size);
+        final ratio = size.width / h;
+        // 2:3 = 0.667; stage width/height stays tightly aligned (~0.66 - 0.72)
+        expect(ratio, inInclusiveRange(0.64, 0.75));
+        expect(h, lessThanOrEqualTo(size.height * 0.70 + 0.1));
+      }
     });
   });
 }

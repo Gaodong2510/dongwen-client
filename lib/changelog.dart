@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.27',
+      date: '2026-12-28',
+      items: [
+        '修复手机竖屏首页轮播与详情页顶图海报裁切过于严重的问题：手机竖屏优先加载 1080px 高清竖版 2:3 海报并按 2:3 比例自适应舞台高度（告别 16:9 横图被左右裁掉近 2/3），大幅克制 Ken Burns 缩放避免主体与文字切边',
+        '针对仅有横版剧照而无竖版海报的条目，竖屏兜底改为柔焦氛围底 + 完整 16:9 剧照居中羽化呈现，彻底消除人物与标题被暴力裁切；桌面/平板横屏继续保持 16:9 宽银幕剧照',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.26',
       date: '2026-12-27',
       items: [
