@@ -1,6 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +28,46 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "dongwen/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](
+          const flutter::MethodCall<flutter::EncodableValue>& call,
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              result) {
+        if (call.method_name() == "isFullscreen") {
+          result->Success(flutter::EncodableValue(is_fullscreen_));
+          return;
+        }
+        if (call.method_name() == "setFullscreen") {
+          bool enable = false;
+          if (call.arguments() != nullptr) {
+            if (const auto* b = std::get_if<bool>(call.arguments())) {
+              enable = *b;
+            } else if (const auto* map = std::get_if<flutter::EncodableMap>(
+                           call.arguments())) {
+              const auto it = map->find(flutter::EncodableValue("enabled"));
+              if (it != map->end()) {
+                if (const auto* eb = std::get_if<bool>(&it->second)) {
+                  enable = *eb;
+                }
+              }
+            }
+          }
+          result->Success(flutter::EncodableValue(SetFullscreen(enable)));
+          return;
+        }
+        if (call.method_name() == "toggleFullscreen") {
+          result->Success(
+              flutter::EncodableValue(SetFullscreen(!is_fullscreen_)));
+          return;
+        }
+        result->NotImplemented();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,11 +83,52 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+bool FlutterWindow::SetFullscreen(bool enable) {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr || enable == is_fullscreen_) {
+    return is_fullscreen_;
+  }
+  if (enable) {
+    saved_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_ex_style_ = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+    saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    GetWindowPlacement(hwnd, &saved_placement_);
+
+    MONITORINFO mi = {sizeof(mi)};
+    if (GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY),
+                       &mi)) {
+      SetWindowLongPtr(
+          hwnd, GWL_STYLE,
+          saved_style_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+                           WS_MAXIMIZEBOX | WS_SYSMENU));
+      SetWindowLongPtr(
+          hwnd, GWL_EXSTYLE,
+          saved_ex_style_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
+                              WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+      SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                   mi.rcMonitor.right - mi.rcMonitor.left,
+                   mi.rcMonitor.bottom - mi.rcMonitor.top,
+                   SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      is_fullscreen_ = true;
+    }
+  } else {
+    SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_);
+    SetWindowLongPtr(hwnd, GWL_EXSTYLE, saved_ex_style_);
+    SetWindowPlacement(hwnd, &saved_placement_);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    is_fullscreen_ = false;
+  }
+  return is_fullscreen_;
 }
 
 LRESULT

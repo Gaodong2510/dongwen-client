@@ -10,8 +10,11 @@ void main() {
     final versions = AppChangelog.entries.map((e) => e.version).toList();
     expect(versions.toSet().length, versions.length);
     expect(versions, contains(AppVersion.version));
-    expect(versions.first, '2.2.29');
+    expect(versions.first, '2.2.30');
     expect(AppChangelog.entries.first.unreleased, isFalse);
+    final latestNotes = AppChangelog.entries.first.items.join('\n');
+    expect(latestNotes, contains('Old howan'));
+    expect(latestNotes, contains('muxhei'));
     List<int> parse(String v) => v.split('.').map(int.parse).toList();
     for (var i = 1; i < versions.length; i++) {
       final a = parse(versions[i - 1]);
@@ -37,10 +40,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('更新日志'), findsOneWidget);
-    expect(find.text('v2.2.29'), findsOneWidget);
-    expect(find.text('v2.2.28'), findsOneWidget);
+    expect(find.text('v2.2.30'), findsOneWidget);
     expect(find.text('待发布'), findsNothing);
     expect(find.text('当前版本'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('v2.2.29'), 300);
+    expect(find.text('v2.2.29'), findsOneWidget);
 
     await tester.scrollUntilVisible(find.text('v2.2.18'), 300);
     expect(find.text('v2.2.18'), findsOneWidget);

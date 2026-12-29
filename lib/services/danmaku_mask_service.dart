@@ -73,16 +73,15 @@ class DanmakuMaskStatus {
 }
 
 /// 端侧 AI 弹幕防挡脸调度器（Android 离线 LiteRT + DeepLabV3）：
-/// - 单飞节拍（~6.25 FPS / 160ms），全链路带严格超时保护，绝不阻塞或卡死
-/// - 全三引擎真原生取帧（彻底告别 Android RepaintBoundary.toImage 抓外部纹理全黑问题）：
-///   - EXO：原生 Media3 `SurfaceView` + `PixelCopy`（纯净视频画面）
-///   - MDK：优先 `mdk.Player.snapshot(256, 144)`（350ms 超时）；若返回空/超时/黑帧自动无缝切换原生 `Window PixelCopy`
-///   - MPV：Android 原生 `Window PixelCopy`（硬件直采 Flutter SurfaceProducer 合成帧，3ms 零黑屏）
-/// - 双槽延迟释放旧 `ui.Image`，杜绝 Impeller/Skia 渲染线程读到已释放纹理
+/// - 单飞节拍（~4.5 FPS / 220ms），全链路带严格超时保护，绝不阻塞或卡死
+/// - 全三引擎真原生取帧（彻底告别 Android RepaintBoundary.toImage 全黑与 fvp MdkSnapshot 空指针闪退）：
+///   - EXO：原生 Media3 `SurfaceView` + `PixelCopy`（纯净视频画面），失败自动回退窗口直采
+///   - MDK / MPV：Android 原生 `Window PixelCopy`（硬件直采合成画面，3ms 零黑屏、零 GL 渲染线程阻塞、零闪退）
+/// - 延迟安全释放旧 `ui.Image`（320ms 缓冲窗），杜绝 Impeller/Skia 渲染线程读到已释放纹理
 class DanmakuMaskService {
   static const MethodChannel _channel = MethodChannel('dongwen/danmaku_mask');
-  static const Duration _interval = Duration(milliseconds: 160);
-  static const Duration _snapshotTimeout = Duration(milliseconds: 350);
+  static const Duration _interval = Duration(milliseconds: 220);
+  static const Duration _imageDisposeDelay = Duration(milliseconds: 320);
 
   final ValueNotifier<DanmakuMaskFrame?> maskFrame =
       ValueNotifier<DanmakuMaskFrame?>(null);
@@ -97,12 +96,12 @@ class DanmakuMaskService {
   bool _inFlight = false;
   bool _disposed = false;
   int _generation = 0;
-  int _mdkSnapshotConsecutiveFails = 0;
   int _consecutiveErrors = 0;
 
   DongwenPlayerEngine? _engine;
   Timer? _timer;
-  ui.Image? _retiredImage;
+  final Set<Timer> _pendingDisposeTimers = <Timer>{};
+  final Set<ui.Image> _pendingDisposeImages = <ui.Image>{};
 
   bool get aiAvailable => _aiAvailable;
 
@@ -149,7 +148,6 @@ class DanmakuMaskService {
     final engineChanged = _engine != engine;
     _engine = engine;
     if (engineChanged) {
-      _mdkSnapshotConsecutiveFails = 0;
       _consecutiveErrors = 0;
     }
 
@@ -174,7 +172,6 @@ class DanmakuMaskService {
   void reset() {
     if (_disposed) return;
     _generation++;
-    _mdkSnapshotConsecutiveFails = 0;
     _swapMask(null);
     _emitStatus(personDetected: false, coveragePct: 0);
     if (!kIsWeb && Platform.isAndroid) {
@@ -244,53 +241,27 @@ class DanmakuMaskService {
             'captureExoAndSegment',
             {'viewId': viewId, 'width': 256, 'height': 144},
           );
-          matchesViewport = false;
-          captureSource = 'EXO Surface';
-        }
-      } else if (eng.kind == EngineKind.mdk && _mdkSnapshotConsecutiveFails < 2) {
-        ({Uint8List rgba, int width, int height})? frame;
-        try {
-          frame = await eng
-              .captureLowResFrame(width: 256, height: 144)
-              .timeout(_snapshotTimeout, onTimeout: () => null);
-        } catch (_) {
-          frame = null;
-        }
-        if (frame != null && !_disposed && _active && gen == _generation) {
-          final rowStride = frame.height > 0
-              ? (frame.rgba.length ~/ frame.height)
-              : (frame.width * 4);
-          res = await _channel.invokeMapMethod<dynamic, dynamic>(
-            'segmentRgba',
-            {
-              'bytes': frame.rgba,
-              'width': frame.width,
-              'height': frame.height,
-              'rowStride': rowStride,
-            },
-          );
           if (res != null && res['frameBlack'] == true) {
-            _mdkSnapshotConsecutiveFails++;
             res = null;
-          } else if (res != null) {
-            _mdkSnapshotConsecutiveFails = 0;
-            matchesViewport = false;
-            captureSource = 'MDK 直采';
           } else {
-            _mdkSnapshotConsecutiveFails++;
+            matchesViewport = false;
+            captureSource = 'EXO Surface';
           }
-        } else {
-          _mdkSnapshotConsecutiveFails++;
         }
       }
 
-      // MDK snapshot 超时/全黑 或 MPV 引擎：直接通过原生 Window PixelCopy 硬件直采合成画面（杜绝全黑）
+      // MDK / MPV（以及 EXO 黑帧兜底）：直接走原生 Window PixelCopy 硬件直采，
+      // 严禁调用 fvp 0.40 的 mdk.Player.snapshot（其在失败回调 ret==nullptr 时会空指针解引用闪退并卡住 GL 线程）
       if (res == null && !_disposed && _active && gen == _generation) {
         res = await _channel.invokeMapMethod<dynamic, dynamic>(
           'captureWindowAndSegment',
         );
         matchesViewport = true;
-        captureSource = eng.kind == EngineKind.mpv ? 'MPV 视口' : '窗口直采';
+        captureSource = switch (eng.kind) {
+          EngineKind.mpv => 'MPV 视口',
+          EngineKind.mdk => 'MDK 视口',
+          EngineKind.exo => '窗口直采',
+        };
       }
 
       if (_disposed || !_active || gen != _generation) return;
@@ -375,9 +346,22 @@ class DanmakuMaskService {
   void _swapMask(DanmakuMaskFrame? next) {
     final prev = maskFrame.value;
     maskFrame.value = next;
-    // 延迟一个周期释放旧纹理，确保正在提交的合成帧绝不会引用已销毁的 ui.Image
-    _retiredImage?.dispose();
-    _retiredImage = prev?.image;
+    _scheduleImageDispose(prev?.image);
+  }
+
+  void _scheduleImageDispose(ui.Image? img) {
+    if (img == null) return;
+    _pendingDisposeImages.add(img);
+    late Timer timer;
+    timer = Timer(_imageDisposeDelay, () {
+      _pendingDisposeTimers.remove(timer);
+      if (_pendingDisposeImages.remove(img)) {
+        try {
+          img.dispose();
+        } catch (_) {}
+      }
+    });
+    _pendingDisposeTimers.add(timer);
   }
 
   void dispose() {
@@ -387,15 +371,25 @@ class DanmakuMaskService {
     _generation++;
     _timer?.cancel();
     _timer = null;
+    for (final t in _pendingDisposeTimers) {
+      t.cancel();
+    }
+    _pendingDisposeTimers.clear();
     final cur = maskFrame.value?.image;
-    final retired = _retiredImage;
-    _retiredImage = null;
+    final toDispose = <ui.Image>[
+      if (cur != null) cur,
+      ..._pendingDisposeImages,
+    ];
+    _pendingDisposeImages.clear();
     maskFrame.value = null;
     maskFrame.dispose();
     status.dispose();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      cur?.dispose();
-      retired?.dispose();
+      for (final img in toDispose) {
+        try {
+          img.dispose();
+        } catch (_) {}
+      }
     });
     if (!kIsWeb && Platform.isAndroid) {
       unawaited(_channel.invokeMethod<void>('release').catchError((_) {}));

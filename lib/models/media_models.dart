@@ -482,32 +482,40 @@ class MediaItem {
     return true;
   }
 
-  /// 手机竖屏 Hero / 详情页顶部主视觉图：优先高清 1080px 竖版海报（避免 16:9 横图被裁掉 67%），
-  /// 缺失或为横图时退回横版剧照。
+  /// 手机竖屏 Hero / 详情页顶部主视觉图：优先 1440px / Q95 超清竖版海报（匹配旗舰 3x-3.5x 屏原生像素），
+  /// 缺失或为横图时退回超清横版剧照。
   String? get portraitHeroUrl {
     if (hasPortraitPoster) {
       return upgradeImageUrlResolution(
         posterUrl!,
-        minMaxWidth: 1080,
-        quality: 92,
+        minMaxWidth: 1440,
+        quality: 95,
       );
     }
     if (backdropUrl != null && backdropUrl!.isNotEmpty) {
-      return backdropUrl;
+      return upgradeImageUrlResolution(
+        backdropUrl!,
+        minMaxWidth: 1920,
+        quality: 94,
+      );
     }
     return posterUrl;
   }
 
-  /// 桌面端 / 平板横屏 Hero 主视觉图：优先 16:9 横版剧照
+  /// 桌面端 / 平板横屏 Hero 主视觉图：优先 1920px / Q94 超清 16:9 横版剧照
   String? get landscapeHeroUrl {
     if (backdropUrl != null && backdropUrl!.isNotEmpty) {
-      return backdropUrl;
+      return upgradeImageUrlResolution(
+        backdropUrl!,
+        minMaxWidth: 1920,
+        quality: 94,
+      );
     }
     if (posterUrl != null && posterUrl!.isNotEmpty) {
       return upgradeImageUrlResolution(
         posterUrl!,
-        minMaxWidth: 1080,
-        quality: 92,
+        minMaxWidth: 1440,
+        quality: 95,
       );
     }
     return null;

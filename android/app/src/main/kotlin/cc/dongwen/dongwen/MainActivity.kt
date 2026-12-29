@@ -18,6 +18,7 @@ import android.util.Rational
 import android.view.Display
 import android.view.PixelCopy
 import android.view.WindowManager
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -41,6 +42,9 @@ class MainActivity : FlutterActivity() {
     private var danmakuMaskEngine: DanmakuMaskEngine? = null
     private var pixelCopyThread: HandlerThread? = null
     private var pixelCopyHandler: Handler? = null
+    private var windowCopyBitmap: Bitmap? = null
+    private var windowCopyPixels: IntArray? = null
+    private var windowCopyInFlight: Boolean = false
 
     private fun getOrCreateDanmakuMaskEngine(): DanmakuMaskEngine {
         return danmakuMaskEngine ?: DanmakuMaskEngine(applicationContext).also {
@@ -48,8 +52,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun getOrCreatePixelCopyHandler(): Handler {
-        pixelCopyHandler?.let { return it }
+    private fun getOrCreatePixelCopyHandler(): Handler? {
+        if (isFinishing || isDestroyed) return null
+        val existingThread = pixelCopyThread
+        val existingHandler = pixelCopyHandler
+        if (existingThread != null && existingThread.isAlive && existingHandler != null) {
+            return existingHandler
+        }
         val thread = HandlerThread("dongwen-pixelcopy").apply { start() }
         pixelCopyThread = thread
         return Handler(thread.looper).also { pixelCopyHandler = it }
@@ -259,21 +268,24 @@ class MainActivity : FlutterActivity() {
                     val width = call.argument<Int>("width") ?: 256
                     val height = call.argument<Int>("height") ?: 144
                     val exoView = DongwenExoPlayerView.find(viewId)
-                    if (exoView == null) {
+                    val copyHandler = getOrCreatePixelCopyHandler()
+                    if (exoView == null || copyHandler == null) {
                         result.success(mapOf("hasPerson" to false, "error" to "exo_view_not_found"))
                         return@setMethodCallHandler
                     }
-                    exoView.captureSurfaceFrame(width, height, getOrCreatePixelCopyHandler()) { pixels, w, h ->
-                        if (pixels == null || w <= 0 || h <= 0) {
-                            runOnUiThread {
-                                runCatching {
-                                    result.success(mapOf("hasPerson" to false, "frameBlack" to true))
-                                }
-                            }
+                    val replied = AtomicBoolean(false)
+                    fun replyOnce(payload: Map<String, Any?>) {
+                        if (replied.compareAndSet(false, true)) {
+                            runOnUiThread { runCatching { result.success(payload) } }
+                        }
+                    }
+                    exoView.captureSurfaceFrame(width, height, copyHandler) { pixels, w, h ->
+                        if (pixels == null || w <= 0 || h <= 0 || isFinishing || isDestroyed) {
+                            replyOnce(mapOf("hasPerson" to false, "frameBlack" to true))
                             return@captureSurfaceFrame
                         }
                         getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(pixels, w, h) { payload ->
-                            runCatching { result.success(payload) }
+                            replyOnce(payload)
                         }
                     }
                 }
@@ -282,11 +294,16 @@ class MainActivity : FlutterActivity() {
                         result.success(mapOf("hasPerson" to false, "error" to "api_below_26"))
                         return@setMethodCallHandler
                     }
+                    if (isFinishing || isDestroyed || windowCopyInFlight) {
+                        result.success(mapOf("hasPerson" to false, "frameBlack" to true))
+                        return@setMethodCallHandler
+                    }
                     val win = window
                     val decor = win?.decorView
                     val vw = decor?.width ?: 0
                     val vh = decor?.height ?: 0
-                    if (win == null || vw <= 0 || vh <= 0) {
+                    val copyHandler = getOrCreatePixelCopyHandler()
+                    if (win == null || decor == null || !decor.isAttachedToWindow || vw <= 0 || vh <= 0 || copyHandler == null) {
                         result.success(mapOf("hasPerson" to false, "frameBlack" to true))
                         return@setMethodCallHandler
                     }
@@ -299,48 +316,68 @@ class MainActivity : FlutterActivity() {
                         targetH = 256
                         targetW = (256f * vw.toFloat() / vh.toFloat()).roundToInt().coerceIn(96, 256)
                     }
-                    val bitmap = try {
-                        Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    } catch (e: Throwable) {
-                        result.success(mapOf("hasPerson" to false, "error" to "bitmap_oom"))
-                        return@setMethodCallHandler
+                    // 复用单张低分辨率 Bitmap，彻底消除每秒多次创建/回收 Bitmap 引起的 GC 抖动与原生内存碎片
+                    val existing = windowCopyBitmap
+                    val bitmap = if (existing != null && !existing.isRecycled && existing.width == targetW && existing.height == targetH) {
+                        existing
+                    } else {
+                        runCatching { existing?.recycle() }
+                        windowCopyBitmap = null
+                        try {
+                            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also {
+                                windowCopyBitmap = it
+                            }
+                        } catch (_: Throwable) {
+                            result.success(mapOf("hasPerson" to false, "error" to "bitmap_oom"))
+                            return@setMethodCallHandler
+                        }
                     }
+                    val pixelCount = targetW * targetH
+                    val reusablePixels = windowCopyPixels?.takeIf { it.size == pixelCount }
+                        ?: IntArray(pixelCount).also { windowCopyPixels = it }
+                    val replied = AtomicBoolean(false)
+                    fun replyOnce(payload: Map<String, Any?>) {
+                        if (replied.compareAndSet(false, true)) {
+                            runOnUiThread {
+                                windowCopyInFlight = false
+                                runCatching { result.success(payload) }
+                            }
+                        }
+                    }
+                    windowCopyInFlight = true
                     try {
                         PixelCopy.request(
                             win,
                             bitmap,
                             { copyResult ->
-                                if (copyResult == PixelCopy.SUCCESS) {
-                                    val pixels = IntArray(targetW * targetH)
-                                    bitmap.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
-                                    bitmap.recycle()
-                                    getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(
-                                        pixels,
-                                        targetW,
-                                        targetH
-                                    ) { payload ->
-                                        runCatching { result.success(payload) }
+                                if (copyResult == PixelCopy.SUCCESS && !isFinishing && !isDestroyed && !bitmap.isRecycled) {
+                                    try {
+                                        bitmap.getPixels(reusablePixels, 0, targetW, 0, 0, targetW, targetH)
+                                        val snapshotPixels = reusablePixels.copyOf()
+                                        getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(
+                                            snapshotPixels,
+                                            targetW,
+                                            targetH
+                                        ) { payload ->
+                                            replyOnce(payload)
+                                        }
+                                    } catch (e: Throwable) {
+                                        replyOnce(mapOf("hasPerson" to false, "error" to "pixel_read: ${e.javaClass.simpleName}"))
                                     }
                                 } else {
-                                    bitmap.recycle()
-                                    runOnUiThread {
-                                        runCatching {
-                                            result.success(
-                                                mapOf(
-                                                    "hasPerson" to false,
-                                                    "frameBlack" to true,
-                                                    "copyResult" to copyResult
-                                                )
-                                            )
-                                        }
-                                    }
+                                    replyOnce(
+                                        mapOf(
+                                            "hasPerson" to false,
+                                            "frameBlack" to true,
+                                            "copyResult" to copyResult
+                                        )
+                                    )
                                 }
                             },
-                            getOrCreatePixelCopyHandler()
+                            copyHandler
                         )
                     } catch (e: Throwable) {
-                        bitmap.recycle()
-                        result.success(
+                        replyOnce(
                             mapOf(
                                 "hasPerson" to false,
                                 "error" to "pixelcopy: ${e.javaClass.simpleName}: ${e.message}"
@@ -367,6 +404,10 @@ class MainActivity : FlutterActivity() {
         pixelCopyThread?.quitSafely()
         pixelCopyThread = null
         pixelCopyHandler = null
+        windowCopyInFlight = false
+        runCatching { windowCopyBitmap?.recycle() }
+        windowCopyBitmap = null
+        windowCopyPixels = null
         super.onDestroy()
     }
 

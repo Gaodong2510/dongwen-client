@@ -302,6 +302,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
   int _activeTexWidth = 0;
   int _activeTexHeight = 0;
   bool _textureResizeInFlight = false;
+  bool _textureUpgradedOnce = false;
   String _lastUrl = '';
   Map<String, String> _lastHeaders = const {};
   MediaSourceInfo? _lastSource;
@@ -573,10 +574,11 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
           _videoHeight = (v.height / (v.par > 0 ? v.par : 1.0));
           final (wantW, wantH) = _resolveSafeTextureSize();
           if (_hasLoadedVideo &&
+              !_textureUpgradedOnce &&
               !_textureResizeInFlight &&
+              _activeTexWidth > 0 &&
               (p.textureId.value ?? -1) >= 0 &&
-              ((wantW - _activeTexWidth).abs() > 64 ||
-                  (wantH - _activeTexHeight).abs() > 64)) {
+              (wantW > _activeTexWidth + 64 || wantH > _activeTexHeight + 64)) {
             unawaited(_upgradeTextureResolutionIfNeeded(p, wantW, wantH));
           }
         }
@@ -716,6 +718,7 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
         (hintVideo?.height ?? 0) > 16 ? hintVideo!.height!.toDouble() : 1080;
     _activeTexWidth = 0;
     _activeTexHeight = 0;
+    _textureUpgradedOnce = false;
     _lastPolledPosMs = -1;
     _posAdvanceTicks = 0;
     _userPausedAfterOpen = !play;
@@ -884,7 +887,8 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     int wantW,
     int wantH,
   ) async {
-    if (_disposed || _textureResizeInFlight || _player != p) return;
+    if (_disposed || _textureResizeInFlight || _textureUpgradedOnce || _player != p) return;
+    _textureUpgradedOnce = true;
     _textureResizeInFlight = true;
     try {
       final tid = await p
@@ -943,6 +947,10 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     final p = _player;
     if (p == null || _disposed) return;
     _userPausedAfterOpen = false;
+    // 暂停恢复播放前显式重申正常倍速，防止 AMediaCodec 暂停再播时停留在异常步进/卡帧状态
+    if ((p.playbackRate - _playbackRate).abs() > 0.01) {
+      p.playbackRate = _playbackRate;
+    }
     p.state = mdk.PlaybackState.playing;
   }
 
@@ -1255,6 +1263,9 @@ class MdkPlayerEngine extends DongwenPlayerEngine {
     int width = 256,
     int height = 144,
   }) async {
+    // fvp 0.40 的原生 MdkSnapshot 在失败回调 ret==nullptr 时直接解引用 ret->stride 导致 SIGSEGV 闪退，
+    // 且高频 snapshot 会阻塞 MDK GL 渲染线程；Android 端统一走安全零闪退的原生 Window PixelCopy。
+    if (!kIsWeb && Platform.isAndroid) return null;
     final p = _player;
     if (p == null || _disposed || !_hasLoadedVideo || !_playing) return null;
     try {

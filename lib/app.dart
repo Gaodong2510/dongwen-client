@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -56,6 +57,7 @@ class _DongwenAppState extends State<DongwenApp> {
           child: MaterialApp(
             title: 'Dongwen Player',
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const _DongwenScrollBehavior(),
             theme: DongwenTheme.dark(),
             darkTheme: DongwenTheme.dark(),
             themeMode: ThemeMode.dark,
@@ -94,4 +96,18 @@ class _DongwenAppState extends State<DongwenApp> {
       },
     );
   }
+}
+
+/// 桌面端全局允许鼠标拖拽 / 触控板滑动横向列表（如多季选择器、海报货架、HUD 芯片栏）
+class _DongwenScrollBehavior extends MaterialScrollBehavior {
+  const _DongwenScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
 }

@@ -27,6 +27,8 @@ class PlayerSettings {
     this.autoPipOnBackground = true,
     this.starfieldCinemaEffects = true,
     this.starfieldGyroParallax = true,
+    this.playerVolume,
+    this.playerMuted = false,
   });
 
   final bool hardwareDecode;
@@ -72,6 +74,20 @@ class PlayerSettings {
   /// 手机陀螺仪裸眼 3D 景深视差（仅在高阶视效开启时生效）
   final bool starfieldGyroParallax;
 
+  /// 记忆的播放音量（0–100）；为 null 表示尚未手动调节过（桌面端默认 60%，移动端默认 100% 跟随系统媒体音量）
+  final double? playerVolume;
+
+  /// 记忆的静音状态
+  final bool playerMuted;
+
+  /// 计算当前平台应恢复的初始音量（桌面端首次不再默认 100% 爆音，已调过则精确记忆上次音量）
+  double resolveInitialVolume({required bool isDesktop}) {
+    if (playerVolume != null && playerVolume!.isFinite) {
+      return playerVolume!.clamp(0.0, 100.0);
+    }
+    return isDesktop ? 60.0 : 100.0;
+  }
+
   PlayerSettings copyWith({
     bool? hardwareDecode,
     int? bufferSizeMb,
@@ -93,6 +109,8 @@ class PlayerSettings {
     bool? autoPipOnBackground,
     bool? starfieldCinemaEffects,
     bool? starfieldGyroParallax,
+    double? playerVolume,
+    bool? playerMuted,
   }) {
     return PlayerSettings(
       hardwareDecode: hardwareDecode ?? this.hardwareDecode,
@@ -117,6 +135,8 @@ class PlayerSettings {
           starfieldCinemaEffects ?? this.starfieldCinemaEffects,
       starfieldGyroParallax:
           starfieldGyroParallax ?? this.starfieldGyroParallax,
+      playerVolume: playerVolume ?? this.playerVolume,
+      playerMuted: playerMuted ?? this.playerMuted,
     );
   }
 
@@ -149,6 +169,8 @@ class PlayerSettings {
       autoPipOnBackground: json['autoPipOnBackground'] != false,
       starfieldCinemaEffects: json['starfieldCinemaEffects'] != false,
       starfieldGyroParallax: json['starfieldGyroParallax'] != false,
+      playerVolume: (json['playerVolume'] as num?)?.toDouble().clamp(0.0, 100.0),
+      playerMuted: json['playerMuted'] == true,
     );
   }
 
@@ -174,6 +196,8 @@ class PlayerSettings {
         'autoPipOnBackground': autoPipOnBackground,
         'starfieldCinemaEffects': starfieldCinemaEffects,
         'starfieldGyroParallax': starfieldGyroParallax,
+        if (playerVolume != null) 'playerVolume': playerVolume,
+        'playerMuted': playerMuted,
       };
 }
 

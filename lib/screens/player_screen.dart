@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -16,6 +17,7 @@ import '../player/player_engine.dart';
 import '../providers/app_state.dart';
 import '../services/danmaku_mask_service.dart';
 import '../services/danmaku_service.dart';
+import '../services/desktop_window_service.dart';
 import '../services/pip_service.dart';
 import '../services/playback_refresh_rate.dart';
 import '../services/stream_proxy.dart';
@@ -96,7 +98,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   Duration _buffered = Duration.zero;
-  double _volume = 100;
+  double _volume = 60;
+  bool _muted = false;
+  Timer? _volumeSaveDebounce;
+  bool _isFullscreen = false;
   double _rate = 1.0;
   bool _longPressBoost = false;
   BoxFit _videoFit = BoxFit.contain;
@@ -192,11 +197,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onHardwareKeyEvent);
     PipService.instance.isInPip.addListener(_onPipChanged);
 
     _currentItem = widget.item;
     final settings = widget.appState.settings;
     _engineKind = EngineKind.resolve(settings.playerEngine);
+    _volume = settings.resolveInitialVolume(
+      isDesktop: DesktopWindowService.isDesktopPlatform,
+    );
+    _muted = settings.playerMuted;
     _activeToneMapping = settings.toneMapping;
     _activeDvMode = settings.dolbyVisionMode;
     _showStats = settings.showPlaybackStats;
@@ -210,6 +220,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         (_currentItem.seriesName != null && _currentItem.seriesName!.isNotEmpty)
             ? _currentItem.seriesName!
             : _currentItem.name;
+
+    if (DesktopWindowService.supportsFullscreen) {
+      unawaited(
+        DesktopWindowService.isFullscreen().then((fs) {
+          if (mounted) setState(() => _isFullscreen = fs);
+        }),
+      );
+    }
 
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 播放页降刷新率：三引擎共用，先回落 60Hz，拿到视频帧率后再匹配
@@ -267,6 +285,17 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void dispose() {
     _openGeneration++;
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onHardwareKeyEvent);
+    if (_volumeSaveDebounce?.isActive ?? false) {
+      _volumeSaveDebounce?.cancel();
+      _persistVolumeNow();
+    } else {
+      _volumeSaveDebounce?.cancel();
+    }
+    if (_isFullscreen) {
+      _isFullscreen = false;
+      unawaited(DesktopWindowService.setFullscreen(false));
+    }
     // 退出播放页恢复界面最高刷新率
     unawaited(PlaybackRefreshRate.exitPlayback());
     PipService.instance.isInPip.removeListener(_onPipChanged);
@@ -348,6 +377,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     });
     _syncDanmakuMask();
     unawaited(_engine?.pause());
+    if (_isFullscreen) {
+      _isFullscreen = false;
+      await DesktopWindowService.setFullscreen(false);
+    }
     if (_activeProxySessionId != null) {
       StreamProxy.instance.closeSession(_activeProxySessionId!);
       _activeProxySessionId = null;
@@ -928,6 +961,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     });
     _syncPlaybackRefreshRate();
 
+    // 起播前先预置记忆音量（含静音态），杜绝 Windows/Linux 启动瞬间 100% 爆音
+    await eng.setVolume(_effectiveVolume);
     await eng.open(
       url: prepared.playUrl,
       headers: prepared.playHeaders,
@@ -939,9 +974,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if ((_rate - 1.0).abs() > 0.001) {
       unawaited(eng.setRate(_rate));
     }
-    if ((_volume - 100.0).abs() > 0.5) {
-      unawaited(eng.setVolume(_volume));
-    }
+    unawaited(eng.setVolume(_effectiveVolume));
 
     if (prepared.isLocal) {
       _showToast('离线缓存播放中');
@@ -1108,6 +1141,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       if (!mounted || gen != _openGeneration) return;
       setState(() => _loading = false);
 
+      await _engine?.setVolume(_effectiveVolume);
       await _engine?.open(
         url: playUrl,
         headers: playHeaders,
@@ -1117,7 +1151,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       );
       if (!mounted || gen != _openGeneration) return;
       await _engine?.setRate(_rate);
-      await _engine?.setVolume(_volume);
+      await _engine?.setVolume(_effectiveVolume);
       await _engine?.setFit(_videoFit);
       if (_subtitleDelaySec.abs() > 0.01) {
         await _engine?.setSubtitleDelay(_subtitleDelaySec);
@@ -1793,59 +1827,228 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     // 恢复后不再重新布防：maxRecoveries=1，防止反复重载
   }
 
-  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+  double get _effectiveVolume => _muted ? 0.0 : _volume.clamp(0.0, 100.0);
+
+  void _persistVolumeNow() {
+    unawaited(
+      widget.appState.updateSettings(
+        widget.appState.settings.copyWith(
+          playerVolume: _volume.clamp(0.0, 100.0),
+          playerMuted: _muted,
+        ),
+      ),
+    );
+  }
+
+  void _scheduleVolumePersist({bool immediate = false}) {
+    _volumeSaveDebounce?.cancel();
+    if (immediate) {
+      _persistVolumeNow();
+      return;
+    }
+    _volumeSaveDebounce = Timer(const Duration(milliseconds: 250), () {
+      _persistVolumeNow();
+    });
+  }
+
+  void _setVolumeAndPersist(
+    double nextVol, {
+    bool? muted,
+    bool showHud = true,
+    bool immediateSave = false,
+  }) {
+    final clamped = nextVol.clamp(0.0, 100.0);
+    final nextMuted = muted ?? (clamped > 0.0 ? false : _muted);
+    setState(() {
+      _volume = clamped;
+      _muted = nextMuted;
+    });
+    unawaited(_engine?.setVolume(_effectiveVolume));
+    if (showHud) {
+      _triggerAdjustHud(_VerticalAdjustKind.volume);
+    }
+    _scheduleVolumePersist(immediate: immediateSave);
+  }
+
+  void _toggleMute() {
+    final nextMuted = !_muted;
+    double nextVol = _volume;
+    if (!nextMuted && nextVol < 1.0) {
+      nextVol = 60.0;
+    }
+    _setVolumeAndPersist(
+      nextVol,
+      muted: nextMuted,
+      showHud: true,
+      immediateSave: true,
+    );
+  }
+
+  Future<void> _setFullscreen(bool enabled) async {
+    if (!DesktopWindowService.supportsFullscreen) return;
+    final actual = await DesktopWindowService.setFullscreen(enabled);
+    if (!mounted) return;
+    if (_isFullscreen != actual) {
+      setState(() => _isFullscreen = actual);
+    }
+    _showToast(
+      actual ? '已进入全屏（按 Esc 或 F 退出）' : '已退出全屏',
+      duration: const Duration(milliseconds: 1800),
+    );
+    _revealControls();
+  }
+
+  Future<void> _toggleFullscreen() => _setFullscreen(!_isFullscreen);
+
+  void _stepPlaybackRate(int direction) {
+    const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+    int idx = speeds.indexWhere((s) => (s - _rate).abs() < 0.01);
+    if (idx < 0) idx = 2;
+    final nextIdx = (idx + direction).clamp(0, speeds.length - 1);
+    final next = speeds[nextIdx];
+    if ((next - _rate).abs() < 0.01) return;
+    setState(() => _rate = next);
+    unawaited(_engine?.setRate(next));
+    _showToast('播放倍速 ${next}x', duration: const Duration(milliseconds: 1400));
+  }
+
+  MediaItem? _findAdjacentEpisode(int delta) {
+    final eps = widget.playlist;
+    if (eps == null || eps.length <= 1) return null;
+    final idx = eps.indexWhere((e) => e.id == _currentItem.id);
+    if (idx < 0) return null;
+    final target = idx + delta;
+    if (target < 0 || target >= eps.length) return null;
+    return eps[target];
+  }
+
+  bool _isTextInputFocused() {
+    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    return focusWidget is EditableText;
+  }
+
+  /// 全局硬件键盘监听：即使点击 HUD 按钮或开关抽屉导致 FocusNode 失焦，
+  /// Windows / Linux / macOS 快捷键（空格、左右快进退、上下音量、M 静音、F/F11 全屏、Esc、[] 倍速）依然 100% 灵敏生效。
+  bool _onHardwareKeyEvent(KeyEvent event) {
+    if (!mounted || _exiting || _inPip) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+
+    final isDown = event is KeyDownEvent;
+    final isRepeat = event is KeyRepeatEvent;
+    if (!isDown && !isRepeat) return false;
+
     final key = event.logicalKey;
+
+    // 锁屏态：仅允许唤出与触发解锁按钮
     if (_screenLocked) {
+      if (!isDown) return true;
       if ((key == LogicalKeyboardKey.select ||
               key == LogicalKeyboardKey.enter ||
               key == LogicalKeyboardKey.numpadEnter) &&
-          _unlockBtnVisible &&
-          _unlockFocusNode.hasFocus) {
+          _unlockBtnVisible) {
         _unlockScreen();
-        return KeyEventResult.handled;
+        return true;
       }
       _revealUnlockButton();
-      return KeyEventResult.handled;
+      return true;
     }
-    // 在弹幕搜索框输入时不拦截快捷键
-    if (_drawer == _DrawerKind.danmaku) return KeyEventResult.ignored;
-    if (key == LogicalKeyboardKey.space) {
+
+    // 弹幕搜索框等文本输入框正在输入时放行所有常规字符，仅保留 Esc 退出输入/关闭抽屉
+    if (_isTextInputFocused()) {
+      if (isDown && key == LogicalKeyboardKey.escape) {
+        FocusManager.instance.primaryFocus?.unfocus();
+        if (_drawer != _DrawerKind.none) {
+          setState(() => _drawer = _DrawerKind.none);
+          _scheduleAutoHide();
+        }
+        return true;
+      }
+      return false;
+    }
+
+    // 抽屉打开时，仅拦截 Esc 关闭抽屉，其余方向键交由抽屉列表导航
+    if (_drawer != _DrawerKind.none) {
+      if (isDown && key == LogicalKeyboardKey.escape) {
+        setState(() => _drawer = _DrawerKind.none);
+        _scheduleAutoHide();
+        return true;
+      }
+      return false;
+    }
+
+    if (isDown && key == LogicalKeyboardKey.space) {
       _engine?.playOrPause();
       _revealControls();
-      return KeyEventResult.handled;
+      return true;
     }
+
     if (key == LogicalKeyboardKey.arrowRight) {
-      _seekBy(const Duration(seconds: 10));
-      return KeyEventResult.handled;
+      final step = HardwareKeyboard.instance.isShiftPressed ? 30 : 10;
+      _seekBy(Duration(seconds: step));
+      return true;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
-      _seekBy(const Duration(seconds: -10));
-      return KeyEventResult.handled;
+      final step = HardwareKeyboard.instance.isShiftPressed ? -30 : -10;
+      _seekBy(Duration(seconds: step));
+      return true;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      final next = (_volume + 10).clamp(0.0, 100.0);
-      setState(() => _volume = next);
-      _engine?.setVolume(next);
-      _triggerAdjustHud(_VerticalAdjustKind.volume);
-      return KeyEventResult.handled;
+      _setVolumeAndPersist(_volume + 5, muted: false);
+      return true;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      final next = (_volume - 10).clamp(0.0, 100.0);
-      setState(() => _volume = next);
-      _engine?.setVolume(next);
-      _triggerAdjustHud(_VerticalAdjustKind.volume);
-      return KeyEventResult.handled;
+      _setVolumeAndPersist(_volume - 5, muted: false);
+      return true;
     }
-    if (key == LogicalKeyboardKey.escape) {
-      if (_drawer != _DrawerKind.none) {
-        setState(() => _drawer = _DrawerKind.none);
+    if (isDown && key == LogicalKeyboardKey.keyM) {
+      _toggleMute();
+      return true;
+    }
+    if (isDown &&
+        (key == LogicalKeyboardKey.keyF ||
+            key == LogicalKeyboardKey.f11 ||
+            ((key == LogicalKeyboardKey.enter ||
+                    key == LogicalKeyboardKey.numpadEnter) &&
+                HardwareKeyboard.instance.isAltPressed))) {
+      if (DesktopWindowService.supportsFullscreen) {
+        unawaited(_toggleFullscreen());
+        return true;
+      }
+    }
+    if (isDown && key == LogicalKeyboardKey.bracketLeft) {
+      _stepPlaybackRate(-1);
+      return true;
+    }
+    if (isDown && key == LogicalKeyboardKey.bracketRight) {
+      _stepPlaybackRate(1);
+      return true;
+    }
+    if (isDown &&
+        (key == LogicalKeyboardKey.pageDown || key == LogicalKeyboardKey.keyN)) {
+      final nextEp = _findAdjacentEpisode(1);
+      if (nextEp != null) {
+        unawaited(_switchEpisode(nextEp));
+        return true;
+      }
+    }
+    if (isDown &&
+        (key == LogicalKeyboardKey.pageUp || key == LogicalKeyboardKey.keyP)) {
+      final prevEp = _findAdjacentEpisode(-1);
+      if (prevEp != null) {
+        unawaited(_switchEpisode(prevEp));
+        return true;
+      }
+    }
+    if (isDown && key == LogicalKeyboardKey.escape) {
+      if (_isFullscreen) {
+        unawaited(_setFullscreen(false));
       } else {
         unawaited(_exitPlayer());
       }
-      return KeyEventResult.handled;
+      return true;
     }
-    return KeyEventResult.ignored;
+    return false;
   }
 
   void _applyWindowBrightness(double? value) {
@@ -1954,10 +2157,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       final nextVol = nextNorm * 100.0;
       setState(() {
         _volume = nextVol;
+        if (nextVol > 0) _muted = false;
         _hudAdjustKind = _VerticalAdjustKind.volume;
         _showAdjustHud = true;
       });
-      _engine?.setVolume(nextVol);
+      _engine?.setVolume(_effectiveVolume);
+      _scheduleVolumePersist();
     }
   }
 
@@ -1965,6 +2170,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (_adjustKind == _VerticalAdjustKind.none) return;
     final kind = _adjustKind;
     _adjustKind = _VerticalAdjustKind.none;
+    if (kind == _VerticalAdjustKind.volume) {
+      _scheduleVolumePersist(immediate: true);
+    }
     if (_showAdjustHud) {
       _triggerAdjustHud(kind);
     }
@@ -2010,11 +2218,24 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       child: Focus(
       focusNode: _focusNode,
       autofocus: true,
-      onKeyEvent: _handleKey,
       child: Scaffold(
         backgroundColor:
             (!_inPip && seeThrough) ? Colors.transparent : Colors.black,
-        body: MouseRegion(
+        body: Listener(
+          onPointerSignal: (event) {
+            if (!DesktopWindowService.isDesktopPlatform) return;
+            if (event is PointerScrollEvent &&
+                !_inPip &&
+                !_screenLocked &&
+                _drawer == _DrawerKind.none &&
+                _error == null) {
+              if (event.scrollDelta.dy.abs() > 0.5) {
+                final delta = event.scrollDelta.dy < 0 ? 5.0 : -5.0;
+                _setVolumeAndPersist(_volume + delta, muted: false);
+              }
+            }
+          },
+          child: MouseRegion(
           onHover: (_) {
             if (_screenLocked) {
               _revealUnlockButton();
@@ -2047,8 +2268,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             onDoubleTap: (_inPip || _screenLocked)
                 ? null
                 : () {
-                    _engine?.playOrPause();
-                    _revealControls();
+                    if (DesktopWindowService.supportsFullscreen) {
+                      unawaited(_toggleFullscreen());
+                    } else {
+                      _engine?.playOrPause();
+                      _revealControls();
+                    }
                   },
             onLongPressStart: (_inPip || _screenLocked)
                 ? null
@@ -2273,6 +2498,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             ),
           ),
         ),
+        ),
       ),
       ),
     );
@@ -2376,20 +2602,20 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     final isBrightness = _hudAdjustKind == _VerticalAdjustKind.brightness;
     final ratio = isBrightness
         ? (_windowBrightness ?? 0.5).clamp(0.0, 1.0)
-        : (_volume / 100.0).clamp(0.0, 1.0);
+        : (_effectiveVolume / 100.0).clamp(0.0, 1.0);
     final pct = (ratio * 100).round();
     final icon = isBrightness
         ? (ratio > 0.55
             ? Icons.wb_sunny_rounded
             : Icons.brightness_medium_rounded)
-        : (pct == 0
+        : (_muted || pct == 0
             ? Icons.volume_off_rounded
             : (pct < 50
                 ? Icons.volume_down_rounded
                 : Icons.volume_up_rounded));
     final accentColor =
         isBrightness ? DongwenColors.remuxGold : DongwenColors.accent;
-    final label = isBrightness ? '亮度' : '音量';
+    final label = isBrightness ? '亮度' : (_muted ? '静音' : '音量');
 
     return Align(
       alignment: const Alignment(0, -0.45),
@@ -2851,20 +3077,72 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   Row(
                     children: [
                       IconButton(
+                        key: const ValueKey('player_mute_btn'),
+                        tooltip: _muted ? '取消静音 (M)' : '静音 (M)',
                         icon: Icon(
-                          _volume == 0
+                          _muted || _volume <= 0.5
                               ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded,
+                              : (_volume < 50
+                                  ? Icons.volume_down_rounded
+                                  : Icons.volume_up_rounded),
                           color: Colors.white,
                           size: 20,
                         ),
                         onPressed: () {
-                          final next = _volume == 0 ? 100.0 : 0.0;
-                          setState(() => _volume = next);
-                          _engine?.setVolume(next);
+                          _toggleMute();
                           _revealControls();
                         },
                       ),
+                      if (DesktopWindowService.isDesktopPlatform ||
+                          MediaQuery.sizeOf(context).width >= 760) ...[
+                        SizedBox(
+                          width: 88,
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackHeight: 3,
+                              activeTrackColor: DongwenColors.accent,
+                              inactiveTrackColor:
+                                  Colors.white.withValues(alpha: 0.22),
+                              thumbColor: Colors.white,
+                              thumbShape: const RoundSliderThumbShape(
+                                enabledThumbRadius: 5.5,
+                              ),
+                              overlayShape: const RoundSliderOverlayShape(
+                                overlayRadius: 12,
+                              ),
+                            ),
+                            child: Slider(
+                              key: const ValueKey('player_volume_slider'),
+                              value: _effectiveVolume,
+                              min: 0,
+                              max: 100,
+                              onChangeStart: (_) => _hideTimer?.cancel(),
+                              onChanged: (v) {
+                                _setVolumeAndPersist(
+                                  v,
+                                  muted: v <= 0.5,
+                                  showHud: false,
+                                );
+                              },
+                              onChangeEnd: (_) {
+                                _scheduleVolumePersist(immediate: true);
+                                _scheduleAutoHide();
+                              },
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 34,
+                          child: Text(
+                            '${_effectiveVolume.round()}%',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.white70,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 4),
                       Expanded(
                         child: SingleChildScrollView(
@@ -2918,6 +3196,21 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                           ),
                         ),
                       ),
+                      if (DesktopWindowService.supportsFullscreen) ...[
+                        const SizedBox(width: 4),
+                        IconButton(
+                          key: const ValueKey('player_fullscreen_btn'),
+                          tooltip: _isFullscreen ? '退出全屏 (F / Esc)' : '全屏播放 (F / F11)',
+                          icon: Icon(
+                            _isFullscreen
+                                ? Icons.fullscreen_exit_rounded
+                                : Icons.fullscreen_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                          onPressed: () => unawaited(_toggleFullscreen()),
+                        ),
+                      ],
                     ],
                   ),
                 ],

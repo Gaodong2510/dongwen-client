@@ -241,11 +241,13 @@ void main() {
       expect(movie.hasPortraitPoster, isTrue);
       expect(
         movie.portraitHeroUrl,
-        contains('maxWidth=1080'),
+        contains('maxWidth=1440'),
       );
-      expect(movie.portraitHeroUrl, contains('quality=92'));
+      expect(movie.portraitHeroUrl, contains('quality=95'));
       expect(movie.portraitHeroUrl, contains('tag=abc'));
-      expect(movie.landscapeHeroUrl, equals(movie.backdropUrl));
+      expect(movie.landscapeHeroUrl, contains('maxWidth=1920'));
+      expect(movie.landscapeHeroUrl, contains('quality=94'));
+      expect(movie.landscapeHeroUrl, contains('tag=def'));
 
       const landscapeOnly = MediaItem(
         id: 'm2',
@@ -258,7 +260,8 @@ void main() {
         primaryAspectRatio: 1.778,
       );
       expect(landscapeOnly.hasPortraitPoster, isFalse);
-      expect(landscapeOnly.portraitHeroUrl, equals(landscapeOnly.backdropUrl));
+      expect(landscapeOnly.portraitHeroUrl, contains('maxWidth=1920'));
+      expect(landscapeOnly.portraitHeroUrl, contains('/Backdrop/0'));
 
       const episode = MediaItem(
         id: 'ep1',
@@ -270,7 +273,8 @@ void main() {
             'https://cdn.dongwen.cc/emby/Items/ep1/Images/Backdrop/0?maxWidth=1280&quality=88',
       );
       expect(episode.hasPortraitPoster, isFalse);
-      expect(episode.portraitHeroUrl, equals(episode.backdropUrl));
+      expect(episode.portraitHeroUrl, contains('maxWidth=1920'));
+      expect(episode.portraitHeroUrl, contains('/Backdrop/0'));
 
       const plexUrl = 'https://plex.example.com/library/metadata/42/thumb/1';
       expect(MediaItem.upgradeImageUrlResolution(plexUrl), equals(plexUrl));

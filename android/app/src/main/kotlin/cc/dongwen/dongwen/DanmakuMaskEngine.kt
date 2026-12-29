@@ -5,12 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import org.tensorflow.lite.Interpreter
-import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.MappedByteBuffer
-import java.nio.channels.FileChannel
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,6 +46,8 @@ class DanmakuMaskEngine(private val appContext: Context) {
 
     // 以下字段仅在单线程 executor 内读写，零锁竞争
     private var interpreter: Interpreter? = null
+    // 必须强引用模型 DirectByteBuffer 直至 interpreter.close() 之后，防止 ART GC 回收导致底层 FlatBuffer 指针悬空闪退
+    private var modelBuffer: ByteBuffer? = null
     private var initAttempted = false
     @Volatile
     var lastInitError: String? = null
@@ -80,20 +79,24 @@ class DanmakuMaskEngine(private val appContext: Context) {
         onDone: (Map<String, Any?>) -> Unit
     ) {
         val effStride = if (rowStride >= width * 4) rowStride else width * 4
-        if (closed.get() || width <= 0 || height <= 0 || rgba.size < effStride * height) {
+        if (closed.get() || executor.isShutdown || width <= 0 || height <= 0 || rgba.size < effStride * height) {
             postResult(mapOf("hasPerson" to false, "error" to "invalid_rgba_buffer"), onDone)
             return
         }
-        executor.execute {
-            val res = try {
-                runInferenceFromRgba(rgba, width, height, effStride)
-            } catch (e: Throwable) {
-                mapOf(
-                    "hasPerson" to false,
-                    "error" to "${e.javaClass.simpleName}: ${e.message ?: "inference_failed"}"
-                )
+        try {
+            executor.execute {
+                val res = try {
+                    runInferenceFromRgba(rgba, width, height, effStride)
+                } catch (e: Throwable) {
+                    mapOf(
+                        "hasPerson" to false,
+                        "error" to "${e.javaClass.simpleName}: ${e.message ?: "inference_failed"}"
+                    )
+                }
+                postResult(res, onDone)
             }
-            postResult(res, onDone)
+        } catch (_: Throwable) {
+            postResult(mapOf("hasPerson" to false, "error" to "executor_closed"), onDone)
         }
     }
 
@@ -103,56 +106,68 @@ class DanmakuMaskEngine(private val appContext: Context) {
         height: Int,
         onDone: (Map<String, Any?>) -> Unit
     ) {
-        if (closed.get() || width <= 0 || height <= 0 || argb.size < width * height) {
+        if (closed.get() || executor.isShutdown || width <= 0 || height <= 0 || argb.size < width * height) {
             postResult(mapOf("hasPerson" to false, "error" to "invalid_argb_buffer"), onDone)
             return
         }
-        executor.execute {
-            val res = try {
-                runInferenceFromArgb(argb, width, height)
-            } catch (e: Throwable) {
-                mapOf(
-                    "hasPerson" to false,
-                    "error" to "${e.javaClass.simpleName}: ${e.message ?: "inference_failed"}"
-                )
+        try {
+            executor.execute {
+                val res = try {
+                    runInferenceFromArgb(argb, width, height)
+                } catch (e: Throwable) {
+                    mapOf(
+                        "hasPerson" to false,
+                        "error" to "${e.javaClass.simpleName}: ${e.message ?: "inference_failed"}"
+                    )
+                }
+                postResult(res, onDone)
             }
-            postResult(res, onDone)
+        } catch (_: Throwable) {
+            postResult(mapOf("hasPerson" to false, "error" to "executor_closed"), onDone)
         }
     }
 
     fun resetTemporalState() {
-        if (closed.get()) return
-        executor.execute {
-            hasEma = false
-            emaMask.fill(0f)
+        if (closed.get() || executor.isShutdown) return
+        runCatching {
+            executor.execute {
+                hasEma = false
+                emaMask.fill(0f)
+            }
         }
     }
 
     fun releaseModelOnly() {
-        if (closed.get()) return
-        executor.execute {
-            hasEma = false
-            emaMask.fill(0f)
-            runCatching { interpreter?.close() }
-            interpreter = null
-            initAttempted = false
-            lastInitError = null
-            inputBuffer = null
-            inputFloats = null
-            outputBuffer = null
-            outputFloats = null
+        if (closed.get() || executor.isShutdown) return
+        runCatching {
+            executor.execute {
+                hasEma = false
+                emaMask.fill(0f)
+                runCatching { interpreter?.close() }
+                interpreter = null
+                modelBuffer = null
+                initAttempted = false
+                lastInitError = null
+                inputBuffer = null
+                inputFloats = null
+                outputBuffer = null
+                outputFloats = null
+            }
         }
     }
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        executor.execute {
-            runCatching { interpreter?.close() }
-            interpreter = null
-            inputBuffer = null
-            inputFloats = null
-            outputBuffer = null
-            outputFloats = null
+        runCatching {
+            executor.execute {
+                runCatching { interpreter?.close() }
+                interpreter = null
+                modelBuffer = null
+                inputBuffer = null
+                inputFloats = null
+                outputBuffer = null
+                outputFloats = null
+            }
         }
         executor.shutdown()
     }
@@ -196,10 +211,20 @@ class DanmakuMaskEngine(private val appContext: Context) {
         }
 
         return try {
-            val inBuf = ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * 3 * 4)
+            val expectedInBytes = INPUT_SIZE * INPUT_SIZE * 3 * 4
+            val expectedOutBytes = INPUT_SIZE * INPUT_SIZE * NUM_CLASSES * 4
+            val actualInBytes = interp.getInputTensor(0).numBytes()
+            val actualOutBytes = interp.getOutputTensor(0).numBytes()
+            if (actualInBytes != expectedInBytes || actualOutBytes != expectedOutBytes) {
+                runCatching { interp.close() }
+                lastInitError = "tensor_mismatch: in=$actualInBytes out=$actualOutBytes"
+                return null
+            }
+            val inBuf = ByteBuffer.allocateDirect(expectedInBytes)
                 .order(ByteOrder.nativeOrder())
-            val outBuf = ByteBuffer.allocateDirect(INPUT_SIZE * INPUT_SIZE * NUM_CLASSES * 4)
+            val outBuf = ByteBuffer.allocateDirect(expectedOutBytes)
                 .order(ByteOrder.nativeOrder())
+            modelBuffer = modelBuf
             inputBuffer = inBuf
             inputFloats = inBuf.asFloatBuffer()
             outputBuffer = outBuf
@@ -208,30 +233,20 @@ class DanmakuMaskEngine(private val appContext: Context) {
             interp
         } catch (e: Throwable) {
             runCatching { interp.close() }
+            modelBuffer = null
             lastInitError = "buffer_alloc: ${e.javaClass.simpleName}: ${e.message}"
             null
         }
     }
 
     private fun loadModelBuffer(): ByteBuffer {
-        try {
-            appContext.assets.openFd(MODEL_ASSET).use { afd ->
-                FileInputStream(afd.fileDescriptor).use { fis ->
-                    val mapped: MappedByteBuffer = fis.channel.map(
-                        FileChannel.MapMode.READ_ONLY,
-                        afd.startOffset,
-                        afd.declaredLength
-                    )
-                    return mapped
-                }
-            }
-        } catch (_: Throwable) {
-            val bytes = appContext.assets.open(MODEL_ASSET).use { it.readBytes() }
-            val direct = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-            direct.put(bytes)
-            direct.rewind()
-            return direct
-        }
+        // 统一拷入自有 DirectByteBuffer（仅 2.65MB），由 modelBuffer 字段强引用托管生命周期，
+        // 避免 Android 15/16 16KB 页设备上 APK mmap 偏移对齐或 Cleaner 提前 munmap 引发 native 闪退
+        val bytes = appContext.assets.open(MODEL_ASSET).use { it.readBytes() }
+        val direct = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+        direct.put(bytes)
+        direct.rewind()
+        return direct
     }
 
     private data class Letterbox(val padX: Int, val padY: Int, val boxW: Int, val boxH: Int)

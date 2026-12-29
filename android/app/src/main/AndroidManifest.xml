@@ -41,10 +41,7 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <!-- 显式声明启用 Impeller，让 fvp (MDK) 走现代 SurfaceProducer 零拷贝管线而非遗留 SurfaceTexture -->
-        <meta-data
-            android:name="io.flutter.embedding.android.EnableImpeller"
-            android:value="true" />
+        <!-- 不显式写 EnableImpeller=true：避免 fvp (MDK) 切到 Android ImageReaderSurfaceProducer 引发暂停再播后一帧一帧卡顿；Flutter 自身渲染器保持默认，MDK 使用稳定的 SurfaceTexture 管线 + FilterQuality.medium 高清缩放 -->
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

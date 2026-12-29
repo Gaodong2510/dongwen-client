@@ -9,6 +9,7 @@ import '../models/media_models.dart';
 import '../theme/dongwen_theme.dart';
 import 'cinema_motion.dart';
 import 'cinema_spec_badges.dart';
+import 'progressive_blur_hero.dart';
 
 /// 2.0 旗舰影院级 120Hz 首屏主视觉舞台（Apple TV+ × Infuse 8 Pro）：
 /// - 滚动视差景深（下滑 0.36x 视差上移、下拉弹性微放大）
@@ -218,23 +219,23 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
               ),
             ),
 
-            // 3. 底部影院级柔雾过渡（丝滑融入午夜混合色磨砂画布，保留更多完整海报构图）
+            // 3. 底部影院级柔雾过渡（配合海报渐进模糊层，保留柔和色彩光晕融入午夜画布）
             IgnorePointer(
               child: Align(
                 alignment: Alignment.bottomCenter,
                 child: Container(
-                  height: heroH * 0.50,
+                  height: heroH * 0.56,
                   decoration: const BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
                         Color(0x000A0F1E),
-                        Color(0x880A0F1E),
-                        Color(0xDC0A0F1E),
+                        Color(0x520A0F1E),
+                        Color(0xCA0A0F1E),
                         Color(0xFF0A0F1E),
                       ],
-                      stops: [0.0, 0.48, 0.84, 1.0],
+                      stops: [0.0, 0.40, 0.78, 1.0],
                     ),
                   ),
                 ),
@@ -295,21 +296,26 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
       key: ValueKey('mob_kb_${item.id}'),
       maxScale: 1.028,
       panOffset: const Offset(0, -4),
-      child: CachedNetworkImage(
-        imageUrl: portraitUrl,
-        httpHeaders: widget.imageHeaders,
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
-        alignment: const Alignment(0, -0.35),
-        placeholder: (_, __) => const CinemaShimmer(),
-        errorWidget: (_, __, ___) {
-          if (fallbackBackdrop != null &&
-              fallbackBackdrop.isNotEmpty &&
-              fallbackBackdrop != portraitUrl) {
-            return _buildMobileLandscapeFallback(fallbackBackdrop, heroH);
-          }
-          return Container(color: DongwenColors.bgElevatedDark);
-        },
+      child: ProgressiveBlurHeroArtwork(
+        blurSigma: 24.0,
+        startFraction: 0.40,
+        fullBlurFraction: 0.72,
+        artwork: CachedNetworkImage(
+          imageUrl: portraitUrl,
+          httpHeaders: widget.imageHeaders,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+          alignment: const Alignment(0, -0.35),
+          placeholder: (_, __) => const CinemaShimmer(),
+          errorWidget: (_, __, ___) {
+            if (fallbackBackdrop != null &&
+                fallbackBackdrop.isNotEmpty &&
+                fallbackBackdrop != portraitUrl) {
+              return _buildMobileLandscapeFallback(fallbackBackdrop, heroH);
+            }
+            return Container(color: DongwenColors.bgElevatedDark);
+          },
+        ),
       ),
     );
   }
@@ -398,15 +404,20 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                           child: KenBurnsFrame(
                             maxScale: 1.045,
                             panOffset: const Offset(10, -5),
-                            child: CachedNetworkImage(
-                              imageUrl: imgUrl,
-                              httpHeaders: widget.imageHeaders,
-                              fit: BoxFit.cover,
-                              filterQuality: FilterQuality.medium,
-                              alignment: const Alignment(0, -0.2),
-                              placeholder: (_, __) => const CinemaShimmer(),
-                              errorWidget: (_, __, ___) => Container(
-                                color: DongwenColors.bgElevatedDark,
+                            child: ProgressiveBlurHeroArtwork(
+                              blurSigma: 16.0,
+                              startFraction: 0.62,
+                              fullBlurFraction: 0.94,
+                              artwork: CachedNetworkImage(
+                                imageUrl: imgUrl,
+                                httpHeaders: widget.imageHeaders,
+                                fit: BoxFit.cover,
+                                filterQuality: FilterQuality.medium,
+                                alignment: const Alignment(0, -0.2),
+                                placeholder: (_, __) => const CinemaShimmer(),
+                                errorWidget: (_, __, ___) => Container(
+                                  color: DongwenColors.bgElevatedDark,
+                                ),
                               ),
                             ),
                           ),

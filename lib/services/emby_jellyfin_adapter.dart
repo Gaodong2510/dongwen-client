@@ -579,7 +579,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Logo',
         tag: imageTags['Logo'].toString(),
-        maxWidth: 800,
+        maxWidth: 1000,
       );
     } else if (m['ParentLogoItemId'] != null &&
         m['ParentLogoImageTag'] != null) {
@@ -587,10 +587,10 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         m['ParentLogoItemId'].toString(),
         'Logo',
         tag: m['ParentLogoImageTag'].toString(),
-        maxWidth: 800,
+        maxWidth: 1000,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 800);
+      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 1000);
     }
 
     final taglines = (m['Taglines'] as List?) ?? const [];

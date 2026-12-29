@@ -4,16 +4,20 @@ import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/media_models.dart';
 import '../providers/app_state.dart';
+import '../services/desktop_window_service.dart';
 import '../services/download_service.dart';
 import '../theme/dongwen_theme.dart';
 import '../widgets/cinema_motion.dart';
 import '../widgets/cinema_rail.dart';
 import '../widgets/cinema_spec_badges.dart';
 import '../widgets/poster_card.dart';
+import '../widgets/progressive_blur_hero.dart';
 import 'downloads_screen.dart';
 import 'player_screen.dart';
 
@@ -37,6 +41,7 @@ class DetailScreen extends StatefulWidget {
 
 class _DetailScreenState extends State<DetailScreen> {
   final _scrollCtrl = ScrollController();
+  final _seasonScrollCtrl = ScrollController();
   double _scrollOffset = 0;
 
   late MediaItem _item;
@@ -46,9 +51,12 @@ class _DetailScreenState extends State<DetailScreen> {
 
   int _selectedSourceIdx = 0;
   List<MediaItem> _seasons = [];
+  final Map<String, GlobalKey> _seasonKeys = {};
   String? _selectedSeasonId;
   List<MediaItem> _episodes = [];
   bool _loadingEpisodes = false;
+  bool _canScrollSeasonsLeft = false;
+  bool _canScrollSeasonsRight = false;
 
   List<MediaItem> _similarItems = [];
 
@@ -58,14 +66,104 @@ class _DetailScreenState extends State<DetailScreen> {
     _item = widget.item;
     _isFavorite = widget.item.isFavorite;
     _scrollCtrl.addListener(_onScroll);
+    _seasonScrollCtrl.addListener(_syncSeasonScrollArrows);
+    HardwareKeyboard.instance.addHandler(_onDetailHardwareKey);
     _loadDetail();
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onDetailHardwareKey);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
+    _seasonScrollCtrl.removeListener(_syncSeasonScrollArrows);
+    _seasonScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncSeasonScrollArrows() {
+    if (!mounted || !_seasonScrollCtrl.hasClients) return;
+    final pos = _seasonScrollCtrl.position;
+    final left = pos.pixels > 4;
+    final right = pos.pixels < pos.maxScrollExtent - 4;
+    if (left != _canScrollSeasonsLeft || right != _canScrollSeasonsRight) {
+      setState(() {
+        _canScrollSeasonsLeft = left;
+        _canScrollSeasonsRight = right;
+      });
+    }
+  }
+
+  void _scrollSeasonBarBy(double delta) {
+    if (!_seasonScrollCtrl.hasClients) return;
+    final pos = _seasonScrollCtrl.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    _seasonScrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _scrollSeasonIntoView(String seasonId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _seasonKeys[seasonId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.45,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      } else if (_seasonScrollCtrl.hasClients && _seasons.isNotEmpty) {
+        final idx = _seasons.indexWhere((s) => s.id == seasonId);
+        if (idx >= 0) {
+          final maxExt = _seasonScrollCtrl.position.maxScrollExtent;
+          final frac = _seasons.length > 1
+              ? (idx / (_seasons.length - 1)).clamp(0.0, 1.0)
+              : 0.0;
+          _seasonScrollCtrl.animateTo(
+            maxExt * frac,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      }
+      _syncSeasonScrollArrows();
+    });
+  }
+
+  void _stepSeason(int delta) {
+    if (_seasons.length <= 1) return;
+    final curIdx = _seasons.indexWhere((s) => s.id == _selectedSeasonId);
+    final baseIdx = curIdx < 0 ? 0 : curIdx;
+    final nextIdx = (baseIdx + delta).clamp(0, _seasons.length - 1);
+    if (nextIdx == curIdx) return;
+    final target = _seasons[nextIdx];
+    unawaited(_selectSeason(target.id));
+    _scrollSeasonIntoView(target.id);
+  }
+
+  bool _onDetailHardwareKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent || _seasons.length <= 1) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusWidget is EditableText) return false;
+    // 桌面端（Windows / Linux / macOS）在剧集详情页直接支持左右方向键切换多季，彻底解决十几季无法切换问题
+    if (!DesktopWindowService.isDesktopPlatform) return false;
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      _stepSeason(1);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      _stepSeason(-1);
+      return true;
+    }
+    return false;
   }
 
   void _onScroll() {
@@ -119,7 +217,14 @@ class _DetailScreenState extends State<DetailScreen> {
     try {
       final seasons = await adapter.getSeasons(seriesId);
       if (!mounted) return;
-      setState(() => _seasons = seasons);
+      setState(() {
+        _seasons = seasons;
+        _seasonKeys.clear();
+        for (final s in seasons) {
+          _seasonKeys[s.id] = GlobalKey();
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncSeasonScrollArrows());
       if (seasons.isNotEmpty) {
         await _selectSeason(seasons.first.id);
       } else {
@@ -560,7 +665,7 @@ class _DetailScreenState extends State<DetailScreen> {
       return _buildMobileBackdropFallback(artwork, headers);
     }
     final fallbackBackdrop = _item.backdropUrl;
-    return CachedNetworkImage(
+    final image = CachedNetworkImage(
       imageUrl: artwork,
       httpHeaders: headers,
       fit: BoxFit.cover,
@@ -578,6 +683,12 @@ class _DetailScreenState extends State<DetailScreen> {
         }
         return Container(color: DongwenColors.bgElevatedDark);
       },
+    );
+    return ProgressiveBlurHeroArtwork(
+      artwork: image,
+      blurSigma: isWide ? 16.0 : 24.0,
+      startFraction: isWide ? 0.62 : 0.40,
+      fullBlurFraction: isWide ? 0.94 : 0.72,
     );
   }
 
@@ -733,12 +844,12 @@ class _DetailScreenState extends State<DetailScreen> {
                           ),
                         ),
 
-                        // 底部柔和电影渐黑幕
+                        // 底部柔和电影渐黑幕（配合渐进式模糊层自然融入画布，保留氛围光感）
                         Positioned(
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          height: heroH * 0.64,
+                          height: heroH * (isWide ? 0.60 : 0.58),
                           child: IgnorePointer(
                             child: DecoratedBox(
                               decoration: BoxDecoration(
@@ -746,12 +857,12 @@ class _DetailScreenState extends State<DetailScreen> {
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
                                   colors: const [
-                                    Color(0x00000000),
-                                    Color(0x880A0F1E),
-                                    Color(0xE00A0F1E),
+                                    Color(0x000A0F1E),
+                                    Color(0x520A0F1E),
+                                    Color(0xCA0A0F1E),
                                     Color(0xFF0A0F1E),
                                   ],
-                                  stops: const [0.0, 0.45, 0.84, 1.0],
+                                  stops: const [0.0, 0.40, 0.78, 1.0],
                                 ),
                               ),
                             ),
@@ -1821,55 +1932,347 @@ class _DetailScreenState extends State<DetailScreen> {
     );
   }
 
+  void _showAllSeasonsPicker(DongwenPalette dw) {
+    if (_seasons.isEmpty) return;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 520,
+                  maxHeight: 480,
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: dw.isDark ? const Color(0xFF141822) : dw.canvas,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: dw.hairline, width: 0.7),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: dw.textFaint,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Text(
+                            '选择季数（共 ${_seasons.length} 季）',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: dw.textPrimary,
+                            ),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: dw.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final s in _seasons)
+                                Builder(
+                                  builder: (_) {
+                                    final active = s.id == _selectedSeasonId;
+                                    return InkWell(
+                                      key: ValueKey('season_picker_item_${s.id}'),
+                                      borderRadius: BorderRadius.circular(10),
+                                      onTap: () {
+                                        Navigator.of(ctx).pop();
+                                        unawaited(_selectSeason(s.id));
+                                        _scrollSeasonIntoView(s.id);
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 9,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? dw.accent.withValues(alpha: 0.22)
+                                              : dw.surface,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: active
+                                                ? dw.accent
+                                                : dw.hairline,
+                                            width: active ? 1.2 : 0.6,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          s.name,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: active
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: active
+                                                ? dw.accent
+                                                : dw.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _seasonArrowButton({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    required DongwenPalette dw,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: dw.hairline, width: 0.6),
+            ),
+            child: Icon(icon, size: 15, color: dw.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSeriesSection(
     Map<String, String> headers,
     bool isWide,
     DongwenPalette dw,
   ) {
+    final showAllPicker = _seasons.length > 4 ||
+        _canScrollSeasonsLeft ||
+        _canScrollSeasonsRight;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_seasons.isNotEmpty) ...[
           SizedBox(
-            height: 36,
-            child: ListView.separated(
-              padding: EdgeInsets.zero,
-              physics: const BouncingScrollPhysics(),
-              scrollDirection: Axis.horizontal,
-              itemCount: _seasons.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 20),
-              itemBuilder: (_, i) {
-                final s = _seasons[i];
-                final active = s.id == _selectedSeasonId;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _selectSeason(s.id),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        s.name,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight:
-                              active ? FontWeight.w700 : FontWeight.w500,
-                          color: active ? dw.textPrimary : dw.textMuted,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        width: active ? 20 : 0,
-                        height: 2.5,
-                        decoration: BoxDecoration(
-                          color: dw.textPrimary,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                      ),
-                    ],
+            height: 40,
+            child: Row(
+              children: [
+                if (_canScrollSeasonsLeft) ...[
+                  _seasonArrowButton(
+                    key: const ValueKey('detail_seasons_scroll_left'),
+                    icon: CupertinoIcons.chevron_left,
+                    tooltip: '向左查看前面季数',
+                    onTap: () => _scrollSeasonBarBy(-260),
+                    dw: dw,
                   ),
-                );
-              },
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Listener(
+                    onPointerSignal: (event) {
+                      if (event is PointerScrollEvent &&
+                          _seasonScrollCtrl.hasClients &&
+                          _seasonScrollCtrl.position.maxScrollExtent > 0) {
+                        final rawDelta = event.scrollDelta.dx.abs() > 0.1
+                            ? event.scrollDelta.dx
+                            : event.scrollDelta.dy;
+                        if (rawDelta.abs() > 0.1) {
+                          GestureBinding.instance.pointerSignalResolver
+                              .register(event, (PointerSignalEvent e) {
+                            if (!_seasonScrollCtrl.hasClients) return;
+                            final pos = _seasonScrollCtrl.position;
+                            final next = (pos.pixels + rawDelta)
+                                .clamp(0.0, pos.maxScrollExtent);
+                            _seasonScrollCtrl.jumpTo(next);
+                            _syncSeasonScrollArrows();
+                          });
+                        }
+                      }
+                    },
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (_) {
+                        _syncSeasonScrollArrows();
+                        return false;
+                      },
+                      child: ListView.separated(
+                        key: const ValueKey('detail_seasons_list'),
+                        controller: _seasonScrollCtrl,
+                        padding: EdgeInsets.zero,
+                        physics: const BouncingScrollPhysics(),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _seasons.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 20),
+                        itemBuilder: (_, i) {
+                          final s = _seasons[i];
+                          final active = s.id == _selectedSeasonId;
+                          return MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: Focus(
+                              onKeyEvent: (_, ev) {
+                                if (ev is! KeyDownEvent) {
+                                  return KeyEventResult.ignored;
+                                }
+                                if (ev.logicalKey ==
+                                    LogicalKeyboardKey.arrowRight) {
+                                  _stepSeason(1);
+                                  return KeyEventResult.handled;
+                                }
+                                if (ev.logicalKey ==
+                                    LogicalKeyboardKey.arrowLeft) {
+                                  _stepSeason(-1);
+                                  return KeyEventResult.handled;
+                                }
+                                if (ev.logicalKey == LogicalKeyboardKey.enter ||
+                                    ev.logicalKey ==
+                                        LogicalKeyboardKey.select ||
+                                    ev.logicalKey == LogicalKeyboardKey.space) {
+                                  unawaited(_selectSeason(s.id));
+                                  return KeyEventResult.handled;
+                                }
+                                return KeyEventResult.ignored;
+                              },
+                              child: GestureDetector(
+                                key: _seasonKeys[s.id],
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  unawaited(_selectSeason(s.id));
+                                  _scrollSeasonIntoView(s.id);
+                                },
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      s.name,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                        color: active
+                                            ? dw.textPrimary
+                                            : dw.textMuted,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 5),
+                                    AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 200),
+                                      width: active ? 20 : 0,
+                                      height: 2.5,
+                                      decoration: BoxDecoration(
+                                        color: dw.textPrimary,
+                                        borderRadius: BorderRadius.circular(99),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+                if (_canScrollSeasonsRight) ...[
+                  const SizedBox(width: 8),
+                  _seasonArrowButton(
+                    key: const ValueKey('detail_seasons_scroll_right'),
+                    icon: CupertinoIcons.chevron_right,
+                    tooltip: '向右查看后续季数',
+                    onTap: () => _scrollSeasonBarBy(260),
+                    dw: dw,
+                  ),
+                ],
+                if (showAllPicker) ...[
+                  const SizedBox(width: 8),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: const ValueKey('detail_all_seasons_btn'),
+                      onTap: () => _showAllSeasonsPicker(dw),
+                      child: Container(
+                        height: 28,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: dw.hairline, width: 0.6),
+                        ),
+                        alignment: Alignment.center,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '共 ${_seasons.length} 季',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: dw.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Icon(
+                              CupertinoIcons.chevron_down,
+                              size: 11,
+                              color: dw.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           const SizedBox(height: 4),
