@@ -1798,6 +1798,11 @@ class ExoPlayerEngine extends DongwenPlayerEngine {
     if (kIsWeb || !Platform.isAndroid) {
       return const ColoredBox(color: Colors.black);
     }
+    // 等待 PlayerPageRoute 130ms 纯黑入场淡入彻底完成后再挂载原生 PlatformView，
+    // 防止 FlutterView.convertToImageView() 在淡入中途将竖屏详情页冻结在底层 FlutterSurfaceView 上。
+    if (!routeTransitionDone) {
+      return const ColoredBox(color: Colors.black);
+    }
     // 1. 必须强制使用真原生视图层级合成（Android 14+ Vulkan 用 HCPP initHybridAndroidView，
     //    其余设备/盒子用 Hybrid Composition initExpensiveAndroidView），彻底杜绝默认 AndroidView
     //    在非 HCPP 设备上把 SurfaceView 退化进 8-bit SDR VirtualDisplay 导致 HDR 严重发暗。

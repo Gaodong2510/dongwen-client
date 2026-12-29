@@ -91,6 +91,21 @@ class DongwenExoPlayerView(
     }
 
     private val surfaceView: SurfaceView = SurfaceView(context).apply {
+        // 提升至 MediaOverlay 子层（-1），严格位于 FlutterView 底层暂停态 FlutterSurfaceView（-2）之上，
+        // 同时仍严格位于窗口层（0：纯黑快门、PGS 图形字幕、Flutter HUD 控件与弹幕）及 HCPP Overlay（+1000）之下，
+        // 彻底根治 Hybrid Composition / HCPP 下与 FlutterSurfaceView 同处 -2 层导致有声无画、透出上一页残影的问题。
+        setZOrderMediaOverlay(true)
+        isClickable = false
+        isFocusable = false
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+
+    // 首帧渲染前纯黑快门（对标 Media3 PlayerView exo_shutter），防止起播缓冲或切集瞬间露出未初始化表面
+    private val shutterView: View = View(context).apply {
+        setBackgroundColor(Color.BLACK)
         isClickable = false
         isFocusable = false
         layoutParams = FrameLayout.LayoutParams(
@@ -140,6 +155,7 @@ class DongwenExoPlayerView(
     init {
         activeViews[viewId] = this
         aspectFrame.addView(surfaceView)
+        aspectFrame.addView(shutterView)
         aspectFrame.addView(bitmapSubtitleView)
         rootContainer.addView(aspectFrame)
         methodChannel.setMethodCallHandler(this)
@@ -255,6 +271,14 @@ class DongwenExoPlayerView(
                 )
             }
 
+            override fun onRenderedFirstFrame() {
+                mainHandler.post {
+                    if (!disposed) {
+                        shutterView.visibility = View.INVISIBLE
+                    }
+                }
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     val ratio = (videoSize.width * videoSize.pixelWidthHeightRatio) /
@@ -360,6 +384,7 @@ class DongwenExoPlayerView(
                 lastHeaders = headers
                 externalSubs.clear()
                 pendingExternalSubId = null
+                shutterView.visibility = View.VISIBLE
                 bitmapSubtitleView.setCues(emptyList())
                 httpFactory.setDefaultRequestProperties(headers)
 

@@ -18,6 +18,13 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.33',
+      date: '2026-12-29',
+      items: [
+        '彻底修复 Android 端 EXO 内核播放「有声无画、画面透出上一页竖屏详情页残影」的严重渲染问题：将 Media3 SurfaceView 提升至 MediaOverlay 子层（setZOrderMediaOverlay(true)），严格置于暂停态 FlutterSurfaceView 之上与 PGS 字幕 / Flutter 弹幕控件之下；同时补齐首帧纯黑快门（onRenderedFirstFrame 即时揭幕）并等待路由纯黑淡入完成后再挂载原生视图，完整保留 10-bit HDR / 杜比视界硬件直通高亮度',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.32',
       date: '2026-12-29',
       items: [
