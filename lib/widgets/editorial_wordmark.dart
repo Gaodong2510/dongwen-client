@@ -27,6 +27,8 @@ class EditorialLibraryWordmark extends StatelessWidget {
       name.toUpperCase().contains('REMUX') ||
       name.contains('原盘');
 
+  bool get _isDiy => name.toUpperCase().contains('DIY');
+
   bool get _isAnime =>
       name.contains('动画') || name.contains('动漫') || name.contains('日番');
 
@@ -35,7 +37,7 @@ class EditorialLibraryWordmark extends StatelessWidget {
     final dw = context.dw;
     final isDark = forceDark || dw.isDark;
 
-    if (_isRemux) {
+    if (_isRemux || _isDiy) {
       return _RemuxSculptedWordmark(
         label: name,
         fontSize: fontSize,
@@ -128,17 +130,20 @@ class _RemuxSculptedWordmark extends StatelessWidget {
             shaderCallback: (bounds) => gradient.createShader(
               Rect.fromLTWH(0, 0, bounds.width, bounds.height),
             ),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: fontSize,
-                fontWeight: FontWeight.w800,
-                fontStyle: FontStyle.italic,
-                letterSpacing: fontSize >= 24 ? 0.4 : 0.3,
-                color: Colors.white,
-                height: 1.15,
+            child: Padding(
+              padding: EdgeInsets.only(right: fontSize >= 24 ? 5 : 2.5),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w800,
+                  fontStyle: FontStyle.italic,
+                  letterSpacing: fontSize >= 24 ? 0.5 : 0.3,
+                  color: Colors.white,
+                  height: 1.15,
+                ),
               ),
             ),
           ),

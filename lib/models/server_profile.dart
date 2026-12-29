@@ -215,6 +215,19 @@ class ServerProfile {
 
   String get normalizedUrl => serverUrl.replaceAll(RegExp(r'/+$'), '');
 
+  /// 是否具备三网优化（含 DIY 专区播放）权益；第三方非冬温服务器默认不限。
+  bool get hasPremiumAccess {
+    if (type != ServerType.dongwen) return true;
+    final dw = dongwen;
+    if (dw == null) return true;
+    if (dw.isAdmin) return true;
+    final tier = (dw.planTier ?? '').toLowerCase();
+    if (tier.contains('premium') || tier.contains('pro') || tier.contains('vip')) {
+      return true;
+    }
+    return dw.lines.any((l) => l.key == 'premium');
+  }
+
   String get subtitle {
     if (type == ServerType.dongwen) {
       final lineName = dongwen?.activeLine?.name ?? '冬温线路';

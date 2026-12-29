@@ -15,6 +15,7 @@ import '../widgets/poster_card.dart';
 import '../widgets/dongwen_pull_refresh.dart';
 import 'collection_screen.dart';
 import 'detail_screen.dart';
+import 'diy_zone_screen.dart';
 import 'player_screen.dart';
 
 /// 2.0 旗舰影院级 120Hz 首屏：
@@ -95,7 +96,10 @@ class _HomeScreenState extends State<HomeScreen> {
       ]);
       if (!mounted || widget.appState.sessionEpoch != epoch) return;
 
-      final libs = results[0] as List<MediaLibrary>;
+      final rawLibs = results[0] as List<MediaLibrary>;
+      final diyLibs = rawLibs.where((l) => l.isDiyLibrary).toList();
+      final otherLibs = rawLibs.where((l) => !l.isDiyLibrary).toList();
+      final libs = [...diyLibs, ...otherLibs];
       final cont = results[1] as List<MediaItem>;
       final latest = results[2] as List<MediaItem>;
 
@@ -188,6 +192,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _playItem(MediaItem item) {
+    if (item.isDiyItem && !widget.appState.canPlayDiy) {
+      showDiyUpgradeSheet(context);
+      return;
+    }
     if (item.type == MediaItemType.series) {
       _openDetail(item);
       return;
@@ -361,9 +369,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                       title: _libraries[idx].name,
                                       artTitle: true,
                                       isRemux: _libraries[idx].isRemuxLibrary,
-                                      subtitle: _libraries[idx].isRemuxLibrary
-                                          ? '无损蓝光原盘'
-                                          : null,
+                                      subtitle: _libraries[idx].isDiyLibrary
+                                          ? '典藏工坊 · 4K 杜比视界'
+                                          : _libraries[idx].isRemuxLibrary
+                                              ? '无损蓝光原盘'
+                                              : null,
                                       horizontalPadding: hPad,
                                       height: railH,
                                       spacing: posterSpacing,

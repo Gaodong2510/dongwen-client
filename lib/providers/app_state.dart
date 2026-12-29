@@ -45,6 +45,9 @@ class AppState extends ChangeNotifier {
   MediaServerAdapter? _adapter;
   MediaServerAdapter? get adapter => _adapter;
 
+  /// 当前账号是否可播放 DIY 专区（管理员或三网优化套餐为 true，普通套餐仅预览）
+  bool get canPlayDiy => activeProfile?.hasPremiumAccess ?? true;
+
   PlayerSettings _settings = const PlayerSettings();
   PlayerSettings get settings => _settings;
 

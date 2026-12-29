@@ -10,6 +10,7 @@ import '../widgets/editorial_wordmark.dart';
 import '../widgets/poster_card.dart';
 import 'collection_screen.dart';
 import 'detail_screen.dart';
+import 'diy_zone_screen.dart';
 
 /// 极简杂志感片库页（纯净网格视图）：
 /// - 通透无框横向排印分类导航条（底部细指示条）
@@ -147,7 +148,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (adapter == null) return;
     _loadedEpoch = widget.appState.sessionEpoch;
     try {
-      final libs = await adapter.getLibraries();
+      final rawLibs = await adapter.getLibraries();
+      final libs = [
+        ...rawLibs.where((l) => l.isDiyLibrary),
+        ...rawLibs.where((l) => !l.isDiyLibrary),
+      ];
       if (!mounted) return;
       setState(() {
         _libraries = libs;
@@ -428,11 +433,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
+        final targetLib = _findLibraryById(id);
+        if (targetLib != null && targetLib.isDiyLibrary) {
+          Navigator.of(context).push(
+            CinemaPageRoute<void>(
+              builder: (_) => DiyZoneScreen(
+                appState: widget.appState,
+                library: targetLib,
+              ),
+            ),
+          );
+          return;
+        }
         setState(() {
           _onlyFavorites = false;
           _selectedLibId = id;
           if (!_userPickedSort) {
-            _sortBy = _defaultSortForLibrary(_findLibraryById(id));
+            _sortBy = _defaultSortForLibrary(targetLib);
           }
         });
         _reloadItems();

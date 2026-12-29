@@ -36,6 +36,8 @@ class _CategoryTileState extends State<CategoryTile> {
     final dw = context.dw;
     final lib = widget.library;
     final remux = lib.isRemuxLibrary;
+    final diy = lib.isDiyLibrary;
+    final prestige = remux || diy;
     final h = widget.width * 9 / 16;
     final artStyle = CategoryArtStyle.forName(lib.name, isRemux: remux);
     final cleanArt = widget.artUrl;
@@ -70,13 +72,13 @@ class _CategoryTileState extends State<CategoryTile> {
               ],
               border: Border.all(
                 color: _hovered
-                    ? (remux
-                        ? DongwenColors.remuxGold.withValues(alpha: 0.7)
+                    ? (prestige
+                        ? DongwenColors.remuxGold.withValues(alpha: 0.72)
                         : Colors.white.withValues(alpha: 0.42))
-                    : (remux
-                        ? DongwenColors.remuxGold.withValues(alpha: 0.35)
+                    : (prestige
+                        ? DongwenColors.remuxGold.withValues(alpha: 0.36)
                         : Colors.white.withValues(alpha: 0.12)),
-                width: _hovered ? 1.0 : 0.6,
+                width: _hovered ? 1.0 : 0.65,
               ),
             ),
             child: ClipRRect(

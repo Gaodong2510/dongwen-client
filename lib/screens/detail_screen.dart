@@ -18,6 +18,7 @@ import '../widgets/cinema_rail.dart';
 import '../widgets/cinema_spec_badges.dart';
 import '../widgets/poster_card.dart';
 import '../widgets/progressive_blur_hero.dart';
+import 'diy_zone_screen.dart';
 import 'downloads_screen.dart';
 import 'player_screen.dart';
 
@@ -273,6 +274,10 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   void _startPlay(MediaItem target, {String? mediaSourceId}) {
+    if ((_item.isDiyItem || target.isDiyItem) && !widget.appState.canPlayDiy) {
+      showDiyUpgradeSheet(context);
+      return;
+    }
     Navigator.of(context).push(
       PlayerPageRoute<void>(
         builder: (_) => PlayerScreen(
@@ -297,6 +302,10 @@ class _DetailScreenState extends State<DetailScreen> {
     MediaItem target, {
     MediaSourceInfo? preferredSource,
   }) async {
+    if ((_item.isDiyItem || target.isDiyItem) && !widget.appState.canPlayDiy) {
+      await showDiyUpgradeSheet(context);
+      return;
+    }
     final profile = widget.appState.activeProfile;
     if (profile == null) return;
     if (!DownloadService.canDownloadForProfile(profile)) {

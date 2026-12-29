@@ -347,6 +347,15 @@ class CategoryArtStyle {
         subtitle: '动画与二次元',
       );
     }
+    if (name.toUpperCase().contains('DIY')) {
+      return const CategoryArtStyle(
+        darkGradient: [Color(0xFFFFFFFF), Color(0xFFF3E2B8), Color(0xFFD6AE64)],
+        lightGradient: [Color(0xFFB38222), Color(0xFF9C660C)],
+        glowColor: DongwenColors.remuxGold,
+        icon: CupertinoIcons.viewfinder,
+        subtitle: 'DIY 典藏 · 4K 杜比视界',
+      );
+    }
     if (name.contains('外语') || name.contains('电影')) {
       return const CategoryArtStyle(
         darkGradient: [Color(0xFF70E1FF), Color(0xFF0A84FF), Color(0xFF7C6BFF)],

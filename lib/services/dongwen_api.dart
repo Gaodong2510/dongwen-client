@@ -29,6 +29,67 @@ class DongwenLoginException implements Exception {
   String toString() => message;
 }
 
+class DiyZoneItemMeta {
+  const DiyZoneItemMeta({
+    required this.embyId,
+    required this.name,
+    required this.type,
+    required this.category,
+    required this.specLine,
+    this.year,
+    this.rating,
+    this.overview = '',
+    this.genres = const [],
+    this.dateCreated = '',
+    this.episodeCount,
+  });
+
+  final String embyId;
+  final String name;
+  final String type;
+  final String category; // webdl | remux | encode
+  final String specLine;
+  final int? year;
+  final double? rating;
+  final String overview;
+  final List<String> genres;
+  final String dateCreated;
+  final int? episodeCount;
+
+  factory DiyZoneItemMeta.fromJson(Map<String, dynamic> j) {
+    final rawGenres = (j['genres'] as List?) ?? const [];
+    return DiyZoneItemMeta(
+      embyId: (j['emby_id'] ?? '').toString(),
+      name: (j['name'] ?? '').toString(),
+      type: (j['type'] ?? 'Movie').toString(),
+      category: (j['category'] ?? 'encode').toString(),
+      specLine: (j['spec_line'] ?? '').toString(),
+      year: (j['year'] as num?)?.toInt(),
+      rating: (j['rating'] as num?)?.toDouble(),
+      overview: (j['overview'] ?? '').toString(),
+      genres: rawGenres.map((e) => e.toString()).where((s) => s.isNotEmpty).toList(),
+      dateCreated: (j['date_created'] ?? '').toString(),
+      episodeCount: (j['episode_count'] as num?)?.toInt(),
+    );
+  }
+}
+
+class DiyZonePayload {
+  const DiyZonePayload({
+    required this.libraryId,
+    required this.total,
+    required this.updatedAt,
+    required this.canPlay,
+    required this.items,
+  });
+
+  final String libraryId;
+  final int total;
+  final String updatedAt;
+  final bool canPlay;
+  final List<DiyZoneItemMeta> items;
+}
+
 /// 冬温官方门户 API（免填服务器地址，自动拉取用户套餐线路、流量与测速）
 class DongwenPortalApi {
   DongwenPortalApi({
@@ -149,6 +210,37 @@ class DongwenPortalApi {
         limitBytes: limit,
         month: (data['month'] ?? '').toString(),
         extraLines: data,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 拉取冬温官网 DIY 典藏片库元数据（与网页端 100% 同步分类、规格标签、归档日期与三网优化播放权限）
+  Future<DiyZonePayload?> fetchDiyZone(String portalToken) async {
+    if (portalToken.trim().isEmpty) return null;
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        '/api/media/diy',
+        options: Options(
+          headers: {'Authorization': 'Bearer $portalToken'},
+          receiveTimeout: const Duration(seconds: 25),
+        ),
+      );
+      final data = resp.data;
+      if (data == null) return null;
+      final rawItems = (data['items'] as List?) ?? const [];
+      final items = rawItems
+          .whereType<Map>()
+          .map((e) => DiyZoneItemMeta.fromJson(Map<String, dynamic>.from(e)))
+          .where((e) => e.embyId.isNotEmpty)
+          .toList();
+      return DiyZonePayload(
+        libraryId: (data['library_id'] ?? 'diy').toString(),
+        total: (data['total'] as num?)?.toInt() ?? items.length,
+        updatedAt: (data['updated_at'] ?? '').toString(),
+        canPlay: data['can_play'] != false,
+        items: items,
       );
     } catch (_) {
       return null;

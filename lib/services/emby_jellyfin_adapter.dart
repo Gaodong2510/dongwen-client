@@ -162,7 +162,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         'Limit': limit,
         'Recursive': true,
         'MediaTypes': 'Video',
-        'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines',
+        'Fields':
+            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
         'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
       },
       options: Options(headers: _authHeaders()),
@@ -184,7 +185,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       queryParameters: {
         if (parentId != null && parentId.isNotEmpty) 'ParentId': parentId,
         'Limit': limit,
-        'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines',
+        'Fields':
+            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
         'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
       },
       options: Options(headers: _authHeaders()),
@@ -227,7 +229,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         if (searchTerm != null && searchTerm.trim().isNotEmpty)
           'SearchTerm': searchTerm.trim(),
         if (onlyFavorites == true) 'Filters': 'IsFavorite',
-        'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines',
+        'Fields':
+            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
         'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
       },
       options: Options(headers: _authHeaders()),
@@ -676,6 +679,9 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       mediaSources: sources,
       isRemux: isRemux,
       videoTag: videoTag,
+      path: pathStr,
+      parentId: (m['ParentId'] ?? '').toString(),
+      dateCreated: (m['DateCreated'] ?? '').toString(),
     );
   }
 

@@ -18,6 +18,7 @@ import '../widgets/editorial_wordmark.dart';
 import '../widgets/line_switcher_sheet.dart';
 import '../widgets/update_dialog.dart';
 import 'account_screen.dart';
+import 'diy_zone_screen.dart';
 import 'downloads_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
@@ -118,6 +119,17 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _openLibrary(MediaLibrary? lib, {bool favoritesOnly = false}) {
+    if (!favoritesOnly && lib != null && lib.isDiyLibrary) {
+      Navigator.of(context).push(
+        CinemaPageRoute<void>(
+          builder: (_) => DiyZoneScreen(
+            appState: widget.appState,
+            library: lib,
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
       _jumpLibrary = lib;
       _jumpFavoritesOnly = favoritesOnly;
@@ -377,6 +389,9 @@ class _MainShellState extends State<MainShell> {
                         });
                       },
                     ),
+                  if (_hasDongwenPortal ||
+                      _sidebarLibraries.any((l) => l.isDiyLibrary))
+                    _buildSidebarDiyItem(dw),
                   if (_isDongwenAdmin)
                     _sidebarItem(
                       dw: dw,
@@ -433,6 +448,48 @@ class _MainShellState extends State<MainShell> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSidebarDiyItem(DongwenPalette dw) {
+    final diyLib = _sidebarLibraries.cast<MediaLibrary?>().firstWhere(
+          (l) => l != null && l.isDiyLibrary,
+          orElse: () => const MediaLibrary(
+            id: 'diy',
+            name: 'DIY专区',
+            collectionType: 'mixed',
+          ),
+        )!;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: CinemaPressScale(
+          pressedScale: 0.975,
+          onTap: () => _openLibrary(diyLib),
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: EditorialLibraryWordmark(
+                      name: 'DIY 专区',
+                      active: true,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

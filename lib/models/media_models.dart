@@ -42,6 +42,9 @@ class MediaLibrary {
   bool get isRemuxLibrary =>
       name.toUpperCase().contains('REMUX') || name.contains('原盘');
 
+  bool get isDiyLibrary =>
+      id == 'diy' || name.toUpperCase().contains('DIY');
+
   bool get isBoxSetLibrary => collectionType.trim().toLowerCase() == 'boxsets';
 }
 
@@ -413,6 +416,9 @@ class MediaItem {
     this.mediaSources = const [],
     this.isRemux = false,
     this.videoTag = '',
+    this.path = '',
+    this.parentId = '',
+    this.dateCreated = '',
   });
 
   final String id;
@@ -448,6 +454,15 @@ class MediaItem {
   final List<MediaSourceInfo> mediaSources;
   final bool isRemux;
   final String videoTag;
+  final String path;
+  final String parentId;
+  final String dateCreated;
+
+  bool get isDiyItem =>
+      parentId == 'diy' ||
+      path.contains('/DIY专区/') ||
+      path.endsWith('/DIY专区') ||
+      mediaSources.any((s) => s.path.contains('/DIY专区/'));
 
   /// 升级 Emby / Jellyfin 图片 URL 的 maxWidth / quality，供全屏 Hero 舞台按高清分辨率加载，
   /// 不影响列表小海报的轻量 480px 缩略图缓存。非 maxWidth 风格 URL（如 Plex）原样返回。
