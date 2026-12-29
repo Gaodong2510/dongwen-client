@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.31',
+      date: '2026-12-29',
+      items: [
+        '片库页面回归纯净极速网格视图：移除星海漫游、深空海报墙入场聚合动效与陀螺仪 3D 视差，精简「我的」页冗余视效开关并移除 sensors_plus 传感器依赖，浏览更轻快省电',
+        '精简详情页分季栏视觉：手机端移除右侧箭头与「共 N 季」胶囊遮挡，恢复全宽极简横向滑动切季；桌面宽屏端保留滚轮、拖拽与键盘切季，并将翻页箭头与长剧跳季入口改为极简无框样式',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.30',
       date: '2026-12-29',
       items: [

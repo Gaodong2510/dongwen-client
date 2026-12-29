@@ -326,6 +326,47 @@ void main() {
         expect(find.textContaining('第 15 季第 1 集'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'mobile season strip stays pure borderless swipe without arrow or total-season pill buttons',
+      (tester) async {
+        final seasons = List<MediaItem>.generate(
+          6,
+          (i) => MediaItem(
+            id: 'season_${i + 1}',
+            name: '第 ${i + 1} 季',
+            type: MediaItemType.season,
+          ),
+        );
+        final adapter = _FakeMultiSeasonAdapter(seasons);
+        final appState = _StubAppState(adapter);
+        addTearDown(appState.dispose);
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DongwenTheme.dark(),
+            home: DetailScreen(
+              appState: appState,
+              item: const MediaItem(
+                id: 'series_mobile',
+                name: '大楼里只有谋杀',
+                type: MediaItemType.series,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('detail_seasons_list')), findsOneWidget);
+        expect(find.byKey(const ValueKey('detail_seasons_scroll_left')), findsNothing);
+        expect(find.byKey(const ValueKey('detail_seasons_scroll_right')), findsNothing);
+        expect(find.byKey(const ValueKey('detail_all_seasons_btn')), findsNothing);
+      },
+    );
   });
 
   group('v2.2.30 Progressive blur hero artwork', () {

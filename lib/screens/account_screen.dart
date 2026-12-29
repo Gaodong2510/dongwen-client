@@ -505,6 +505,9 @@ class AccountScreen extends StatelessWidget {
                       ),
                       _sep(dw),
                       InkWell(
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(16),
+                        ),
                         onTap: () => _editCustomDanmakuApi(context, settings.danmakuCustomApi),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -554,32 +557,6 @@ class AccountScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      _sep(dw),
-                      _switchRow(
-                        dw: dw,
-                        icon: CupertinoIcons.sparkles,
-                        iconColor: const Color(0xFF93C5FD),
-                        title: '星海高阶影院视效',
-                        subtitle: '光学景深拉焦、动态极光星云与胶片列差弹性（关闭则进入省电轻量模式）',
-                        value: settings.starfieldCinemaEffects,
-                        onChanged: (v) => appState.updateSettings(
-                          settings.copyWith(starfieldCinemaEffects: v),
-                        ),
-                      ),
-                      if (settings.starfieldCinemaEffects) ...[
-                        _sep(dw),
-                        _switchRow(
-                          dw: dw,
-                          icon: CupertinoIcons.compass_fill,
-                          iconColor: const Color(0xFF64D2FF),
-                          title: '陀螺仪裸眼 3D 视差',
-                          subtitle: '轻晃手机时星海与海报随景深分层微动',
-                          value: settings.starfieldGyroParallax,
-                          onChanged: (v) => appState.updateSettings(
-                            settings.copyWith(starfieldGyroParallax: v),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
 

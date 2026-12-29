@@ -2074,16 +2074,12 @@ class _DetailScreenState extends State<DetailScreen> {
           key: key,
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
-            width: 28,
+          child: SizedBox(
+            width: 26,
             height: 28,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: dw.hairline, width: 0.6),
+            child: Center(
+              child: Icon(icon, size: 16, color: dw.textMuted),
             ),
-            child: Icon(icon, size: 15, color: dw.textPrimary),
           ),
         ),
       ),
@@ -2095,9 +2091,11 @@ class _DetailScreenState extends State<DetailScreen> {
     bool isWide,
     DongwenPalette dw,
   ) {
-    final showAllPicker = _seasons.length > 4 ||
-        _canScrollSeasonsLeft ||
-        _canScrollSeasonsRight;
+    // 手机端原生左右触控滑动切季，绝不堆砌箭头与「共 N 季」胶囊遮挡排印；
+    // 桌面宽屏在季数溢出时提供极简无框左右微箭头，并在超长剧集（≥8 季）时提供轻量文本跳季入口。
+    final showLeftArrow = isWide && _canScrollSeasonsLeft;
+    final showRightArrow = isWide && _canScrollSeasonsRight;
+    final showAllPicker = isWide && _seasons.length >= 8;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2106,7 +2104,7 @@ class _DetailScreenState extends State<DetailScreen> {
             height: 40,
             child: Row(
               children: [
-                if (_canScrollSeasonsLeft) ...[
+                if (showLeftArrow) ...[
                   _seasonArrowButton(
                     key: const ValueKey('detail_seasons_scroll_left'),
                     icon: CupertinoIcons.chevron_left,
@@ -2114,7 +2112,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     onTap: () => _scrollSeasonBarBy(-260),
                     dw: dw,
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 4),
                 ],
                 Expanded(
                   child: Listener(
@@ -2223,8 +2221,8 @@ class _DetailScreenState extends State<DetailScreen> {
                     ),
                   ),
                 ),
-                if (_canScrollSeasonsRight) ...[
-                  const SizedBox(width: 8),
+                if (showRightArrow) ...[
+                  const SizedBox(width: 4),
                   _seasonArrowButton(
                     key: const ValueKey('detail_seasons_scroll_right'),
                     icon: CupertinoIcons.chevron_right,
@@ -2234,37 +2232,34 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 ],
                 if (showAllPicker) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   MouseRegion(
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
                       key: const ValueKey('detail_all_seasons_btn'),
+                      behavior: HitTestBehavior.opaque,
                       onTap: () => _showAllSeasonsPicker(dw),
-                      child: Container(
-                        height: 28,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: dw.hairline, width: 0.6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
                         ),
-                        alignment: Alignment.center,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
                               '共 ${_seasons.length} 季',
                               style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: dw.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: dw.textMuted,
                               ),
                             ),
                             const SizedBox(width: 3),
                             Icon(
                               CupertinoIcons.chevron_down,
                               size: 11,
-                              color: dw.textMuted,
+                              color: dw.textFaint,
                             ),
                           ],
                         ),
