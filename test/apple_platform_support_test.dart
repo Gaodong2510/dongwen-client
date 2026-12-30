@@ -46,8 +46,9 @@ void main() {
       final player = File('lib/screens/player_screen.dart').readAsStringSync();
       expect(player, contains('_engineReady = true;'));
       expect(player, contains('Platform.isAndroid || Platform.isIOS'));
-      expect(player, contains('高级色彩与诊断'));
+      expect(player, contains('EngineKind.availableOnCurrentPlatform().length > 1'));
       expect(player, contains('_drawerSegmentedBar'));
+      expect(player, isNot(contains('高级色彩与诊断')));
     });
 
     test('v2.2.35 iOS 4K DV crash safeguards and full-width desktop DIY zone', () {

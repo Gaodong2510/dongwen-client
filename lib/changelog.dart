@@ -18,6 +18,13 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.36',
+      date: '2026-12-30',
+      items: [
+        '极致精简播放器操控栏与内核菜单：彻底移除播放器内冗余的亮度滑杆、解码策略、HDR 色调映射与诊断浮窗等极客选项（完整保留在「我的 → 播放设置」与左半屏手势调亮度）；多内核端仅保留一行干净的「内核」分段切换条，iOS / macOS 单内核端直接隐藏冗余入口',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.35',
       date: '2026-12-30',
       items: [
