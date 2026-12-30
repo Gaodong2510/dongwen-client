@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:dongwen/screens/player_screen.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -61,6 +63,79 @@ void main() {
 
       final diy = File('lib/screens/diy_zone_screen.dart').readAsStringSync();
       expect(diy, isNot(contains('maxWidth: 1180')));
+    });
+
+    test('v2.2.37 iOS stuck 2x long-press safeguards and safe zone filtering', () {
+      final player = File('lib/screens/player_screen.dart').readAsStringSync();
+      expect(player, contains('onLongPressCancel: _endLongPressBoost'));
+      expect(player, contains('onLongPressUp: _endLongPressBoost'));
+      expect(player, contains('onPointerCancel:'));
+      expect(player, contains('onPointerUp:'));
+      expect(player, contains('didChangeMetrics()'));
+      expect(player, contains('AppLifecycleState.inactive'));
+      expect(player, contains('isWithinLongPressSafeZone'));
+
+      const iphone13MiniLandscape = Size(812, 375);
+      // Central playback zone passes
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(406, 188),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: false,
+        ),
+        isTrue,
+      );
+      // Thin left/right bezel grip rejected
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(18, 188),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(798, 188),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: false,
+        ),
+        isFalse,
+      );
+      // Home indicator / bottom HUD bar rejected
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(406, 355),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(406, 290),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: true,
+        ),
+        isFalse,
+      );
+      // Top status bar / HUD bar rejected
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(406, 40),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: false,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerScreen.isWithinLongPressSafeZone(
+          localPosition: const Offset(406, 70),
+          viewportSize: iphone13MiniLandscape,
+          controlsVisible: true,
+        ),
+        isFalse,
+      );
     });
   });
 }

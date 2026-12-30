@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.37',
+      date: '2026-12-30',
+      items: [
+        '彻底修复 iOS 端未点击屏幕或未手动切倍速时却一直卡在「2.0x 倍速播放中」的问题：补全 onLongPressCancel / onLongPressUp 与原始指针层 onPointerUp / onPointerCancel 实时追踪，新增横竖屏过渡 900ms 防误触冷却、手机窄边框 / 系统边缘 / 上下操控栏安全区过滤，并在切后台、拉控制中心、多指误触、旋转、暂停与点击画面时即时复位真实倍速',
+        '修复播放中触发缓冲时中央转圈与网速胶囊重叠压住暂停按钮的视觉错位问题：控制栏展开期间缓冲提示改为简洁紧凑胶囊并优雅置于暂停键下方，互不遮挡',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.36',
       date: '2026-12-30',
       items: [

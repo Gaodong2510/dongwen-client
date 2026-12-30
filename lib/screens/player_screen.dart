@@ -67,6 +67,26 @@ class PlayerScreen extends StatefulWidget {
   final String? initialMediaSourceId;
   final List<MediaItem>? playlist;
 
+  /// 判断长按触点是否落在中央安全播放区，避开手机窄边框握持误触、顶部状态栏/灵动岛、
+  /// 底部 Home Indicator 手势条及展开态上下控制栏，避免 iOS / Android 误触发 2.0x 倍速。
+  @visibleForTesting
+  static bool isWithinLongPressSafeZone({
+    required Offset localPosition,
+    required Size viewportSize,
+    required bool controlsVisible,
+  }) {
+    if (viewportSize.width <= 160 || viewportSize.height <= 200) {
+      return true;
+    }
+    const sideMargin = 36.0;
+    final topMargin = controlsVisible ? 88.0 : 56.0;
+    final bottomMargin = controlsVisible ? 116.0 : 64.0;
+    return localPosition.dx >= sideMargin &&
+        localPosition.dx <= viewportSize.width - sideMargin &&
+        localPosition.dy >= topMargin &&
+        localPosition.dy <= viewportSize.height - bottomMargin;
+  }
+
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
@@ -104,6 +124,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   bool _isFullscreen = false;
   double _rate = 1.0;
   bool _longPressBoost = false;
+  final Set<int> _activePointers = <int>{};
+  int? _longPressBoostPointer;
+  DateTime _longPressGuardUntil = DateTime.now().add(
+    const Duration(milliseconds: 900),
+  );
   BoxFit _videoFit = BoxFit.contain;
 
   // 播放窗口亮度（Android 左半屏上下滑动 / 画质抽屉调节，退出自动恢复系统亮度）与音量手势（右半屏）
@@ -194,6 +219,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   @override
   void initState() {
     super.initState();
+    _armLongPressGuard();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onHardwareKeyEvent);
     PipService.instance.isInPip.addListener(_onPipChanged);
@@ -342,8 +368,69 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     super.dispose();
   }
 
+  void _armLongPressGuard([
+    Duration duration = const Duration(milliseconds: 900),
+  ]) {
+    _longPressGuardUntil = DateTime.now().add(duration);
+  }
+
+  void _startLongPressBoost(LongPressStartDetails details, Size viewportSize) {
+    if (_inPip ||
+        _screenLocked ||
+        _exiting ||
+        !_engineReady ||
+        _loading ||
+        !_playing ||
+        _error != null ||
+        _drawer != _DrawerKind.none ||
+        _draggingSlider ||
+        _adjustKind != _VerticalAdjustKind.none ||
+        _rate >= 2.0) {
+      return;
+    }
+    if (DateTime.now().isBefore(_longPressGuardUntil)) return;
+    // 必须存在且仅有 1 根真实按下的指针，彻底免疫 iOS 旋转/悬空事件误触发
+    if (_activePointers.length != 1) return;
+    if (!PlayerScreen.isWithinLongPressSafeZone(
+      localPosition: details.localPosition,
+      viewportSize: viewportSize,
+      controlsVisible: _controlsVisible,
+    )) {
+      return;
+    }
+    _longPressBoostPointer = _activePointers.single;
+    unawaited(_engine?.setRate(2.0));
+    setState(() => _longPressBoost = true);
+  }
+
+  void _endLongPressBoost({bool restoreRate = true}) {
+    _longPressBoostPointer = null;
+    if (!_longPressBoost) return;
+    if (restoreRate) {
+      unawaited(_engine?.setRate(_rate));
+    }
+    if (mounted) {
+      setState(() => _longPressBoost = false);
+    } else {
+      _longPressBoost = false;
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // 屏幕旋转 / 分屏尺寸变化时短暂冷却并清除悬空长按，杜绝 iOS 横竖屏过渡期卡死 2.0x
+    _armLongPressGuard();
+    if (_longPressBoost) {
+      _activePointers.clear();
+      _endLongPressBoost();
+    }
+  }
+
   void _applyOrientation({required bool landscape}) {
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    _armLongPressGuard();
+    _endLongPressBoost();
     _isLandscape = landscape;
     if (landscape) {
       SystemChrome.setPreferredOrientations(const [
@@ -364,6 +451,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   Future<void> _exitPlayer() async {
     if (_exiting) return;
     _unlockHideTimer?.cancel();
+    _activePointers.clear();
+    _endLongPressBoost(restoreRate: false);
     setState(() {
       _exiting = true;
       _screenLocked = false;
@@ -445,6 +534,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void _onPipChanged() {
     final active = PipService.instance.isInPip.value;
     if (!mounted || active == _inPip) return;
+    if (active) {
+      _activePointers.clear();
+      _endLongPressBoost();
+    }
     setState(() {
       _inPip = active;
       if (active) {
@@ -493,6 +586,14 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      // iOS 控制中心 / 通知中心 / 切换应用 / 锁屏会中断触控，立即清空指针并结束 2.0x 倍速
+      _activePointers.clear();
+      _endLongPressBoost();
+    }
     final eng = _engine;
     if (eng == null) return;
     if (state == AppLifecycleState.paused ||
@@ -557,8 +658,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     final old = _engine;
     _engine = null;
     if (mounted) {
+      _longPressBoostPointer = null;
       setState(() {
         _engineReady = false;
+        _longPressBoost = false;
         _engineKind = kind;
         _engineVideoFps = null;
         _audioTracks = const [];
@@ -579,6 +682,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     _engineSubs.addAll([
       eng.playingStream.listen((v) {
         if (mounted) {
+          if (!v && _longPressBoost) {
+            _endLongPressBoost();
+          }
           setState(() => _playing = v);
           _syncPipAutoEnter();
           _syncDanmakuMask();
@@ -1611,9 +1717,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _lockScreen() {
     _hideTimer?.cancel();
-    if (_longPressBoost) {
-      _engine?.setRate(_rate);
-    }
+    _activePointers.clear();
+    _endLongPressBoost();
     setState(() {
       _screenLocked = true;
       _controlsVisible = false;
@@ -1894,7 +1999,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     final nextIdx = (idx + direction).clamp(0, speeds.length - 1);
     final next = speeds[nextIdx];
     if ((next - _rate).abs() < 0.01) return;
-    setState(() => _rate = next);
+    _longPressBoostPointer = null;
+    setState(() {
+      _rate = next;
+      _longPressBoost = false;
+    });
     unawaited(_engine?.setRate(next));
     _showToast('播放倍速 ${next}x', duration: const Duration(milliseconds: 1400));
   }
@@ -2081,6 +2190,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   void _handleVerticalDragStart(DragStartDetails details, Size viewSize) {
+    if (_longPressBoost) _endLongPressBoost();
     if (_inPip ||
         _screenLocked ||
         _drawer != _DrawerKind.none ||
@@ -2209,6 +2319,30 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         backgroundColor:
             (!_inPip && seeThrough) ? Colors.transparent : Colors.black,
         body: Listener(
+          onPointerDown: (event) {
+            _activePointers.add(event.pointer);
+            if (_longPressBoost && _activePointers.length > 1) {
+              _endLongPressBoost();
+            }
+          },
+          onPointerUp: (event) {
+            _activePointers.remove(event.pointer);
+            if (_longPressBoost &&
+                (_longPressBoostPointer == null ||
+                    _longPressBoostPointer == event.pointer ||
+                    _activePointers.isEmpty)) {
+              _endLongPressBoost();
+            }
+          },
+          onPointerCancel: (event) {
+            _activePointers.remove(event.pointer);
+            if (_longPressBoost &&
+                (_longPressBoostPointer == null ||
+                    _longPressBoostPointer == event.pointer ||
+                    _activePointers.isEmpty)) {
+              _endLongPressBoost();
+            }
+          },
           onPointerSignal: (event) {
             if (!DesktopWindowService.isDesktopPlatform) return;
             if (event is PointerScrollEvent &&
@@ -2235,6 +2369,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             onTap: _inPip
                 ? null
                 : () {
+                    if (_longPressBoost) _endLongPressBoost();
                     if (_screenLocked) {
                       if (_unlockBtnVisible) {
                         _unlockHideTimer?.cancel();
@@ -2255,6 +2390,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             onDoubleTap: (_inPip || _screenLocked)
                 ? null
                 : () {
+                    if (_longPressBoost) _endLongPressBoost();
                     if (DesktopWindowService.supportsFullscreen) {
                       unawaited(_toggleFullscreen());
                     } else {
@@ -2264,16 +2400,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                   },
             onLongPressStart: (_inPip || _screenLocked)
                 ? null
-                : (_) {
-                    _engine?.setRate(2.0);
-                    setState(() => _longPressBoost = true);
-                  },
-            onLongPressEnd: (_inPip || _screenLocked)
-                ? null
-                : (_) {
-                    _engine?.setRate(_rate);
-                    setState(() => _longPressBoost = false);
-                  },
+                : (d) => _startLongPressBoost(d, viewportSize),
+            onLongPressEnd: (_) => _endLongPressBoost(),
+            onLongPressUp: _endLongPressBoost,
+            onLongPressCancel: _endLongPressBoost,
             onVerticalDragStart: canVerticalGesture
                 ? (d) => _handleVerticalDragStart(d, viewportSize)
                 : null,
@@ -2425,39 +2555,84 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 if (!_inPip && _toastMsg != null && !_longPressBoost && !_aiSubTranslating)
                   _buildTopPill(_toastMsg!),
 
-                // 8. 缓冲 / 加载中
+                // 8. 缓冲 / 加载中（HUD 展开且非初次加载时，将缓冲胶囊下移避开中央暂停键防重叠）
                 if (!_inPip && (_loading || _buffering))
-                  Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          color: Colors.white,
-                        ),
-                        if (_downloadBytesPerSec > 0)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: GlassSurface(
-                              borderRadius: BorderRadius.circular(999),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 5,
-                              ),
-                              tint: Colors.black.withValues(alpha: 0.55),
-                              child: Text(
-                                _formatSpeed(_downloadBytesPerSec),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                  fontFeatures: [FontFeature.tabularFigures()],
+                  IgnorePointer(
+                    child: (!_loading && _controlsVisible && !_screenLocked)
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 112),
+                              child: GlassSurface(
+                                borderRadius: BorderRadius.circular(999),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 5,
+                                ),
+                                tint: Colors.black.withValues(alpha: 0.62),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 7),
+                                    Text(
+                                      _downloadBytesPerSec > 0
+                                          ? '缓冲中 · ${_formatSpeed(_downloadBytesPerSec)}'
+                                          : '缓冲中',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
+                          )
+                        : Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: Colors.white,
+                                ),
+                                if (_downloadBytesPerSec > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 12),
+                                    child: GlassSurface(
+                                      borderRadius: BorderRadius.circular(999),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 5,
+                                      ),
+                                      tint: Colors.black.withValues(alpha: 0.55),
+                                      child: Text(
+                                        _formatSpeed(_downloadBytesPerSec),
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                      ],
-                    ),
                   ),
 
                 // 9. 致命错误覆盖层（支持一键热切其他播放内核重试）
@@ -3212,6 +3387,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _openDrawer(_DrawerKind kind) {
     _hideTimer?.cancel();
+    if (_longPressBoost) _endLongPressBoost();
     setState(() {
       _drawer = _drawer == kind ? _DrawerKind.none : kind;
       _controlsVisible = true;
@@ -3432,9 +3608,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             '${s}x',
             selected: active,
             onTap: () {
+              _longPressBoostPointer = null;
               _engine?.setRate(s);
               setState(() {
                 _rate = s;
+                _longPressBoost = false;
                 _drawer = _DrawerKind.none;
               });
               _scheduleAutoHide();
