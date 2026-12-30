@@ -271,7 +271,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-linux-x64.tar.gz
 
   build-macos:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: analyze-and-test
     runs-on: macos-latest
     steps:
@@ -283,10 +283,13 @@ jobs:
       - run: flutter config --no-enable-swift-package-manager
       - run: flutter pub get
       - run: flutter build macos --release
-      - run: |
+      - name: Verify macOS bundle contains Mpv.framework and package zip
+        run: |
           cd build/macos/Build/Products/Release
           APP_DIR=$(ls -d *.app | head -n 1)
+          test -d "$APP_DIR/Contents/Frameworks/Mpv.framework" || { echo "Mpv.framework missing in macOS bundle!" >&2; exit 1; }
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" ../../../../../Dongwen-Player-macos.zip
+          ls -lh ../../../../../Dongwen-Player-macos.zip
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
@@ -309,7 +312,7 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Dongwen-Player-macos.zip
 
   build-ios-unsigned:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: analyze-and-test
     runs-on: macos-latest
     steps:
@@ -321,10 +324,14 @@ jobs:
       - run: flutter config --no-enable-swift-package-manager
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
-      - run: |
+      - name: Verify iOS bundle contains Mpv.framework and package unsigned IPA
+        run: |
+          test -d "build/ios/iphoneos/Runner.app/Frameworks/Mpv.framework" || { echo "Mpv.framework missing in iOS bundle!" >&2; exit 1; }
+          rm -rf Payload Dongwen-Player-ios-unsigned.ipa
           mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
-          zip -r Dongwen-Player-ios-unsigned.ipa Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry Dongwen-Player-ios-unsigned.ipa Payload
+          ls -lh Dongwen-Player-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
@@ -352,6 +359,8 @@ jobs:
       - build-android
       - build-windows
       - build-linux
+      - build-macos
+      - build-ios-unsigned
     runs-on: ubuntu-latest
     steps:
       - name: Verify release assets and publish
@@ -363,7 +372,7 @@ jobs:
           set -euo pipefail
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
           echo "$assets"
-          for f in Dongwen-Player-android-arm64.apk Dongwen-Player-android-armv7.apk Dongwen-Player-android-x86_64.apk Dongwen-Player-windows-x64.zip Dongwen-Player-linux-x64.tar.gz; do
+          for f in Dongwen-Player-android-arm64.apk Dongwen-Player-android-armv7.apk Dongwen-Player-android-x86_64.apk Dongwen-Player-windows-x64.zip Dongwen-Player-linux-x64.tar.gz Dongwen-Player-macos.zip Dongwen-Player-ios-unsigned.ipa; do
             echo "$assets" | grep -qx "$f" || { echo "Missing release asset: $f" >&2; exit 1; }
           done
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.34',
+      date: '2026-12-30',
+      items: [
+        '新增 iOS（无签自签 IPA 尝鲜版）与 macOS 全原生支持：内置 MPV + libplacebo (Metal EDR) 硬件 HDR / 杜比视界直通渲染管线，并修复 iOS / macOS 上 HdrVideo 平台视图初始化挂载顺序避免 5 秒超时回退非 HDR',
+        '补齐 iOS 原生影音体验：自动激活 AVAudioSession 电影播放音频会话（侧边静音键拨下依旧有声，支持隔空播放与蓝牙音频）、ATS 本地代理与 HTTP 媒体服放行、播放防息屏常亮、左半屏滑动及画质抽屉屏幕亮度调节与退出自动还原',
+        '补齐 macOS 正式沙盒本地代理端口权限（com.apple.security.network.server）、ATS 放行及原生窗口真全屏快捷键（F / 双击 / Esc），CI 标签发布同步自动构建全 7 端安装包',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.33',
       date: '2026-12-29',
       items: [

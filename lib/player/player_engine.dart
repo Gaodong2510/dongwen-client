@@ -2675,10 +2675,14 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   }) {
     switch (_outputMode) {
       case _MpvOutputMode.hdrSurface when _hdrController != null:
-        return HdrVideo(
+        final hdrView = HdrVideo(
           controller: _hdrController!,
           fit: fit == BoxFit.cover ? HdrVideoFit.cover : HdrVideoFit.contain,
         );
+        if (!kIsWeb && (Platform.isIOS || Platform.isMacOS)) {
+          return IgnorePointer(child: hdrView);
+        }
+        return hdrView;
       case _MpvOutputMode.texture when _textureController != null:
         return Video(
           controller: _textureController!,

@@ -18,7 +18,7 @@ class DesktopWindowService {
 
   static bool get supportsFullscreen =>
       debugForceSupported ??
-      (!kIsWeb && (Platform.isWindows || Platform.isLinux));
+      (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS));
 
   static Future<bool> isFullscreen() async {
     if (!supportsFullscreen) return false;

@@ -30,6 +30,10 @@ class PlaybackRefreshRate {
   static bool get _supported =>
       debugForceSupported ?? (!kIsWeb && Platform.isAndroid);
 
+  static bool get _displaySupported =>
+      debugForceSupported ??
+      (!kIsWeb && (Platform.isAndroid || Platform.isIOS));
+
   /// 计算竖向滑动手势调节后的归一化值（上滑增加、下滑减小，自动钳制在 [min, max]）
   static double computeGestureAdjustedValue({
     required double startValue,
@@ -106,15 +110,17 @@ class PlaybackRefreshRate {
 
   /// 进入播放页
   static Future<void> enterPlayback() async {
-    if (!_supported) return;
+    if (!_displaySupported) return;
     _holders++;
     if (_holders > 1) return;
     _videoFps = null;
     _appliedModeId = 0;
     try {
-      // 原生侧先回落到 60Hz，避免在拿到模式列表前继续停留在 120Hz
+      // 原生侧开启屏幕常亮锁（Android 同时先回落 60Hz，iOS 同时激活 AVAudioSession.playback）
       await _channel.invokeMethod<dynamic>('enterPlayback');
-      await _applyChoice();
+      if (_supported) {
+        await _applyChoice();
+      }
     } catch (_) {}
   }
 
@@ -135,7 +141,7 @@ class PlaybackRefreshRate {
 
   /// 退出播放页（恢复最高刷新率、关闭 HDR 窗口模式与常亮锁、还原系统屏幕亮度）
   static Future<void> exitPlayback() async {
-    if (!_supported) return;
+    if (!_displaySupported) return;
     if (_holders > 0) _holders--;
     if (_holders > 0) return;
     _videoFps = null;
@@ -159,7 +165,7 @@ class PlaybackRefreshRate {
 
   /// 读取当前播放窗口或系统的归一化屏幕亮度（0.02 ~ 1.0）
   static Future<double?> getScreenBrightness() async {
-    if (!_supported) return null;
+    if (!_displaySupported) return null;
     try {
       final raw = await _channel.invokeMethod<dynamic>('getScreenBrightness');
       if (raw is num && raw.isFinite) {
@@ -171,7 +177,7 @@ class PlaybackRefreshRate {
 
   /// 设置当前播放窗口亮度（0.01 ~ 1.0）；传 null 恢复跟随系统亮度
   static Future<void> setScreenBrightness(double? brightness) async {
-    if (!_supported) return;
+    if (!_displaySupported) return;
     try {
       await _channel.invokeMethod<dynamic>('setScreenBrightness', {
         'brightness': brightness != null ? brightness.clamp(0.01, 1.0) : -1.0,

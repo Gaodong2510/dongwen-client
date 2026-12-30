@@ -232,7 +232,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     // 播放页降刷新率：三引擎共用，先回落 60Hz，拿到视频帧率后再匹配
     unawaited(PlaybackRefreshRate.enterPlayback());
-    if (!kIsWeb && Platform.isAndroid) {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       unawaited(
         PlaybackRefreshRate.getScreenBrightness().then((b) {
           if (mounted && b != null && !_brightnessOverridden) {
@@ -695,7 +695,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         if (mounted) _onPlaybackCompleted();
       }),
       eng.surfaceChangedStream.listen((_) {
-        if (mounted) setState(() {});
+        if (mounted) {
+          setState(() {
+            // iOS / macOS 的 media_kit_hdr (UiKitView / AppKitView) 需在 initialize 期间
+            // 先把 HdrVideo 挂上树才能触发 onViewCreated 完成 attach，避免 5 秒超时回退非 HDR。
+            _engineReady = true;
+          });
+        }
       }),
     ]);
 
@@ -2113,7 +2119,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
     final isLeftHalf = local.dx < viewSize.width * 0.5;
     if (isLeftHalf) {
-      if (kIsWeb || !Platform.isAndroid) {
+      if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) {
         _adjustKind = _VerticalAdjustKind.none;
         return;
       }
@@ -3350,7 +3356,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 onTap: () => _setLiveToneMapping(val),
               ),
           ],
-          if (!kIsWeb && Platform.isAndroid) ...[
+          if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) ...[
             const SizedBox(height: 10),
             Row(
               children: [
