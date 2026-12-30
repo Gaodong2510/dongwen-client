@@ -46,6 +46,20 @@ void main() {
       final player = File('lib/screens/player_screen.dart').readAsStringSync();
       expect(player, contains('_engineReady = true;'));
       expect(player, contains('Platform.isAndroid || Platform.isIOS'));
+      expect(player, contains('高级色彩与诊断'));
+      expect(player, contains('_drawerSegmentedBar'));
+    });
+
+    test('v2.2.35 iOS 4K DV crash safeguards and full-width desktop DIY zone', () {
+      final engine = File('lib/player/player_engine.dart').readAsStringSync();
+      expect(engine, contains("if (Platform.isIOS) return 'videotoolbox,videotoolbox-copy';"));
+      expect(engine, contains("'hdr-compute-peak': 'no'"));
+      expect(engine, contains('start == HdrOutputStart.failed || start == HdrOutputStart.lost'));
+      expect(engine, contains("('wid', '0')"));
+      expect(engine, contains("('vo', 'libmpv')"));
+
+      final diy = File('lib/screens/diy_zone_screen.dart').readAsStringSync();
+      expect(diy, isNot(contains('maxWidth: 1180')));
     });
   });
 }

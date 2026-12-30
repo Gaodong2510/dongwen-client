@@ -549,18 +549,22 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
     final featured =
         spotlightPool.isNotEmpty ? spotlightPool[safeSpotIdx] : null;
 
-    // 竖版大海报画册列数：手机 2 列大海报（首屏直接可见），平板 3 列，桌面 4~5 列
-    final cols = width >= 1200
-        ? 5
-        : width >= 880
-            ? 4
-            : width >= 600
-                ? 3
-                : 2;
+    // 竖版大海报画册列数：手机 2 列大海报（首屏直接可见），平板 3-4 列，桌面全宽自适应 5-7 列
+    final cols = width >= 1640
+        ? 7
+        : width >= 1320
+            ? 6
+            : width >= 1040
+                ? 5
+                : width >= 780
+                    ? 4
+                    : width >= 540
+                        ? 3
+                        : 2;
     final crossSpacing = isWide ? 18.0 : 14.0;
-    final contentW = math.min(width, 1180.0) - hPad * 2;
+    final contentW = width - hPad * 2;
     final cellW =
-        ((contentW - crossSpacing * (cols - 1)) / cols).clamp(110.0, 260.0);
+        ((contentW - crossSpacing * (cols - 1)) / cols).clamp(110.0, 280.0);
     final cellExtent = cellW * 1.5 + 48;
 
     return DongwenAtmosphericCanvas(
@@ -570,155 +574,149 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
         body: Stack(
           fit: StackFit.expand,
           children: [
-            // 主内容滚动画布（居中 1180px 最大宽，手机满宽）
+            // 主内容滚动画布（全宽铺满，桌面与移动端均无左右黑紫留白）
             SafeArea(
               bottom: false,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1180),
-                  child: DongwenPullRefresh(
-                    onRefresh: _load,
-                    child: CustomScrollView(
-                      controller: _scrollCtrl,
-                      physics: const BouncingScrollPhysics(
-                        parent: AlwaysScrollableScrollPhysics(),
-                      ),
-                      slivers: [
-                        // 给顶部悬浮返回胶囊留出紧致间距
-                        SliverToBoxAdapter(
-                          child: SizedBox(height: isWide ? 52 : 46),
-                        ),
+              child: DongwenPullRefresh(
+                onRefresh: _load,
+                child: CustomScrollView(
+                  controller: _scrollCtrl,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  slivers: [
+                    // 给顶部悬浮返回胶囊留出紧致间距
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: isWide ? 52 : 46),
+                    ),
 
-                        // 1. 扉页抬头（左：与原盘专区一脉相承的雕塑香槟金艺术字「DIY 专区」+ 作品数/更新日；右：原创冬温曜石香槟棱镜徽章）
+                    // 1. 扉页抬头（左：与原盘专区一脉相承的雕塑香槟金艺术字「DIY 专区」+ 作品数/更新日；右：原创冬温曜石香槟棱镜徽章）
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          hPad,
+                          isWide ? 8 : 2,
+                          hPad,
+                          16,
+                        ),
+                        child: _buildMasthead(isWide, dw),
+                      ),
+                    ),
+
+                    // 2. 原生磨砂玻璃分段规格筛选栏（全部 / WEB-DL / REMUX / 精压）
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 18),
+                        child: _buildSegmentedFilterBar(
+                          isWide: isWide,
+                          canPlay: canPlay,
+                          dw: dw,
+                        ),
+                      ),
+                    ),
+
+                    // 加载骨架屏（同构满幅横版大海报 + 2 列竖版大海报网格）
+                    if (_loading && !_hasLoaded)
+                      SliverToBoxAdapter(
+                        child: _buildSkeleton(
+                          hPad: hPad,
+                          isWide: isWide,
+                          cols: cols,
+                          crossSpacing: crossSpacing,
+                        ),
+                      )
+                    else ...[
+                      // 3. 横着的大海报：满幅圆角电影宽幅主视觉卡（渐进柔焦底衬 + ClearLogo/片名 + 规格 + Apple 纯白播放胶囊）
+                      if (featured != null)
                         SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.fromLTRB(
                               hPad,
-                              isWide ? 8 : 2,
+                              0,
                               hPad,
-                              16,
+                              spotlightPool.length > 1 ? 18 : 24,
                             ),
-                            child: _buildMasthead(isWide, dw),
-                          ),
-                        ),
-
-                        // 2. 原生磨砂玻璃分段规格筛选栏（全部 / WEB-DL / REMUX / 精压）
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 18),
-                            child: _buildSegmentedFilterBar(
+                            child: _HeroLandscapeSpotlight(
+                              entries: spotlightPool,
+                              currentIndex: safeSpotIdx,
+                              imageHeaders: headers,
                               isWide: isWide,
                               canPlay: canPlay,
-                              dw: dw,
+                              onSelectIndex: (idx) {
+                                if (idx == safeSpotIdx) return;
+                                HapticFeedback.selectionClick();
+                                setState(() => _spotlightIdx = idx);
+                              },
+                              onPlay: () => _handleQuickPlay(featured),
+                              onDetail: () => _openDetail(featured.item),
                             ),
                           ),
                         ),
 
-                        // 加载骨架屏（同构满幅横版大海报 + 2 列竖版大海报网格）
-                        if (_loading && !_hasLoaded)
-                          SliverToBoxAdapter(
-                            child: _buildSkeleton(
-                              hPad: hPad,
-                              isWide: isWide,
-                              cols: cols,
-                              crossSpacing: crossSpacing,
-                            ),
-                          )
-                        else ...[
-                          // 3. 横着的大海报：满幅圆角电影宽幅主视觉卡（渐进柔焦底衬 + ClearLogo/片名 + 规格 + Apple 纯白播放胶囊）
-                          if (featured != null)
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  hPad,
-                                  0,
-                                  hPad,
-                                  spotlightPool.length > 1 ? 18 : 24,
-                                ),
-                                child: _HeroLandscapeSpotlight(
-                                  entries: spotlightPool,
-                                  currentIndex: safeSpotIdx,
-                                  imageHeaders: headers,
-                                  isWide: isWide,
-                                  canPlay: canPlay,
-                                  onSelectIndex: (idx) {
-                                    if (idx == safeSpotIdx) return;
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _spotlightIdx = idx);
-                                  },
-                                  onPlay: () => _handleQuickPlay(featured),
-                                  onDetail: () => _openDetail(featured.item),
+                      // 4. 全部作品标题行
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Text(
+                                _sectionTitleOf(_activeCat),
+                                style: TextStyle(
+                                  fontSize: 18.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.2,
+                                  color: dw.textPrimary,
                                 ),
                               ),
-                            ),
-
-                          // 4. 全部作品标题行
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.baseline,
-                                textBaseline: TextBaseline.alphabetic,
-                                children: [
-                                  Text(
-                                    _sectionTitleOf(_activeCat),
-                                    style: TextStyle(
-                                      fontSize: 18.5,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: -0.2,
-                                      color: dw.textPrimary,
-                                    ),
+                              if (filtered.isNotEmpty)
+                                Text(
+                                  '${filtered.length} 部',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: dw.textMuted,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
-                                  if (filtered.isNotEmpty)
-                                    Text(
-                                      '${filtered.length} 部',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w500,
-                                        color: dw.textMuted,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // 5. 竖着的大海报：手机 2 列 / 桌面全宽 5-7 列大尺寸零角标纯净 2:3 海报墙
+                      if (filtered.isEmpty)
+                        SliverToBoxAdapter(
+                          child: _buildEmptyState(hPad, dw),
+                        )
+                      else
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 88),
+                          sliver: SliverGrid(
+                            gridDelegate:
+                                SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: cols,
+                              crossAxisSpacing: crossSpacing,
+                              mainAxisSpacing: 20,
+                              mainAxisExtent: cellExtent,
+                            ),
+                            delegate: SliverChildBuilderDelegate(
+                              (_, i) => _LargePosterCard(
+                                entry: filtered[i],
+                                width: cellW,
+                                imageHeaders: headers,
+                                onTap: () => _openDetail(filtered[i].item),
                               ),
+                              childCount: filtered.length,
                             ),
                           ),
-
-                          // 5. 竖着的大海报：手机 2 列 / 桌面 4-5 列大尺寸零角标纯净 2:3 海报墙
-                          if (filtered.isEmpty)
-                            SliverToBoxAdapter(
-                              child: _buildEmptyState(hPad, dw),
-                            )
-                          else
-                            SliverPadding(
-                              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 88),
-                              sliver: SliverGrid(
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: cols,
-                                  crossAxisSpacing: crossSpacing,
-                                  mainAxisSpacing: 20,
-                                  mainAxisExtent: cellExtent,
-                                ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (_, i) => _LargePosterCard(
-                                    entry: filtered[i],
-                                    width: cellW,
-                                    imageHeaders: headers,
-                                    onTap: () => _openDetail(filtered[i].item),
-                                  ),
-                                  childCount: filtered.length,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ],
-                    ),
-                  ),
+                        ),
+                    ],
+                  ],
                 ),
               ),
             ),
@@ -753,12 +751,9 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
         valueListenable: _scrollOffset,
         builder: (_, offset, __) {
           final t = ((offset - 40) / 80).clamp(0.0, 1.0);
-          final inner = Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1180),
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(hPad, topInset + 8, hPad, 8),
-                child: Row(
+          final inner = Padding(
+            padding: EdgeInsets.fromLTRB(hPad, topInset + 8, hPad, 8),
+            child: Row(
                   children: [
                     MouseRegion(
                       cursor: SystemMouseCursors.click,
@@ -821,8 +816,6 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                       ),
                   ],
                 ),
-              ),
-            ),
           );
 
           final bar = Container(
@@ -1774,7 +1767,8 @@ class _HeroLandscapeSpotlightState extends State<_HeroLandscapeSpotlight> {
                 borderRadius: BorderRadius.circular(19.2),
                 child: widget.isWide
                     ? SizedBox(
-                        height: 332,
+                        height: (MediaQuery.sizeOf(context).width * 0.24)
+                            .clamp(332.0, 430.0),
                         width: double.infinity,
                         child: cardBody,
                       )

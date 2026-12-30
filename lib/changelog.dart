@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.35',
+      date: '2026-12-30',
+      items: [
+        '根治 iOS 端播放 4K 杜比视界（DV）片源时「缓冲一会儿无画面并闪退」的问题：修复 awaitVideoOutput 2 秒缓冲/着色器编译超时（timedOut）误触发 Texture 回退导致 media_kit_video 底层调用 exit(1) 退出的缺陷；回退路径彻底重置 wid / gpu-api / gpu-context / vo，并针对 iPhone 4GB 内存机型优化 iOS 解复用缓冲（≤32MB）、代理盘缓存（≤128MB）与轻量化 Metal EDR 着色器参数（videotoolbox,videotoolbox-copy + hdr-compute-peak=no），保留真 HDR / 杜比视界高亮直通',
+        '重构精简播放器「画质与播放」抽屉菜单：底部入口精简为「画质」，多内核平台采用紧凑胶囊分段条切换（iOS 单内核不再显示冗余切换列表），屏幕亮度调节置顶，解码模式改为三段式胶囊，「HDR 色调映射」与「实时参数浮窗」默认收进可折叠的「高级色彩与诊断」中',
+        '修复 Windows / 桌面端「DIY 专区」左右留空未全屏的问题：移除 1180px 居中最大宽度约束，全面自适应桌面宽屏全幅铺满与 5–7 列大海报网格布局',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.34',
       date: '2026-12-30',
       items: [

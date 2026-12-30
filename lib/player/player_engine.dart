@@ -2007,25 +2007,47 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
           : 'mediacodec,mediacodec-copy';
     }
     if (Platform.isWindows) return 'd3d11va';
-    if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox';
+    if (Platform.isIOS) return 'videotoolbox,videotoolbox-copy';
+    if (Platform.isMacOS) return 'videotoolbox';
     return 'auto-safe';
   }
 
   List<(String, String)> _buildHdrAttachOptions(MediaSourceInfo? source) {
     final base = defaultHdrAttachOptions();
     final wantHwdec = _resolveHwdecString(source);
+    final isIos = !kIsWeb && Platform.isIOS;
+    // iOS (尤其 4GB 内存机型) 播放 4K 杜比视界时关闭重型 Vulkan 计算着色器与高开销上采样，
+    // 防止 MoltenVK/shaderc 首帧编译超时、内存飙升或计算着色器异常，同时完整保留 Metal EDR 高亮直通。
+    final iosOverrides = <String, String>{
+      'scale': 'bilinear',
+      'dscale': 'mitchell',
+      'correct-downscaling': 'no',
+      'linear-downscaling': 'no',
+      'sigmoid-upscaling': 'no',
+      'hdr-compute-peak': 'no',
+    };
     final opts = <(String, String)>[];
-    bool replaced = false;
+    bool replacedHwdec = false;
+    final seen = <String>{};
     for (final entry in base) {
-      if (entry.$1 == 'hwdec') {
+      final k = entry.$1;
+      seen.add(k);
+      if (k == 'hwdec') {
         opts.add(('hwdec', wantHwdec));
-        replaced = true;
+        replacedHwdec = true;
+      } else if (isIos && iosOverrides.containsKey(k)) {
+        opts.add((k, iosOverrides[k]!));
       } else {
         opts.add(entry);
       }
     }
-    if (!replaced && !kIsWeb && !Platform.isLinux) {
+    if (!replacedHwdec && !kIsWeb && !Platform.isLinux) {
       opts.add(('hwdec', wantHwdec));
+    }
+    if (isIos) {
+      for (final e in iosOverrides.entries) {
+        if (!seen.contains(e.key)) opts.add((e.key, e.value));
+      }
     }
     opts.add(('tone-mapping', _activeToneMapping));
     return opts;
@@ -2038,12 +2060,19 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   }) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
-    final maxBytes = _settings.bufferSizeMb * 1024 * 1024;
-    final backBytes =
-        (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
+    final isIos = !kIsWeb && Platform.isIOS;
+    // iOS 4GB 机型受 Jetsam 严格内存上限约束，且 StreamProxy 已提供本地磁盘预读缓冲，
+    // 将 libmpv 内存解复用缓冲收敛在 32MB/12MB 以内，杜绝 4K 杜比视界起播 OOM 闪退。
+    final effBufMb = isIos
+        ? _settings.bufferSizeMb.clamp(16, 32)
+        : _settings.bufferSizeMb;
+    final maxBytes = effBufMb * 1024 * 1024;
+    final backBytes = isIos
+        ? 12 * 1024 * 1024
+        : (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
     final hwdec = _resolveHwdecString(source);
     final sig =
-        '${_settings.bufferSizeMb}|$hwdec|$_activeToneMapping|$isAndroidGpuNext|$isLocalProxy';
+        '$effBufMb|$hwdec|$_activeToneMapping|$isAndroidGpuNext|$isLocalProxy|$isIos';
 
     if (_lastAppliedSig != sig) {
       // 对标 Infuse / SenPlayer / CapyPlayer：
@@ -2058,7 +2087,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'cache-on-disk': 'no',
         'demuxer-max-bytes': '$maxBytes',
         'demuxer-max-back-bytes': '$backBytes',
-        'demuxer-readahead-secs': '90',
+        'demuxer-readahead-secs': isIos ? '30' : '90',
         'demuxer-seekable-cache': 'yes',
         'demuxer-lavf-probesize': '5242880',
         'demuxer-lavf-analyzeduration': '3.0',
@@ -2073,14 +2102,21 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'network-timeout': '30',
         'stream-buffer-size': '262144',
         'force-seekable': 'yes',
-        'vd-lavc-threads': '0',
+        'vd-lavc-threads': isIos ? '4' : '0',
         'vd-lavc-fast': 'yes',
         'stream-lavf-o': streamLavfOpt,
         'demuxer-lavf-o': 'fflags=+genpts+discardcorrupt,allowed_extensions=ALL',
-        'hdr-compute-peak': 'auto',
+        'hdr-compute-peak': isIos ? 'no' : 'auto',
         'tone-mapping': _activeToneMapping,
         'dither': 'fruit',
         'hwdec': hwdec,
+        if (isIos) ...{
+          'scale': 'bilinear',
+          'dscale': 'mitchell',
+          'correct-downscaling': 'no',
+          'linear-downscaling': 'no',
+          'sigmoid-upscaling': 'no',
+        },
         if (isAndroidGpuNext) ...{
           'gpu-api': 'opengl',
           'gpu-context': 'android',
@@ -2167,9 +2203,12 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     _activeDvMode = settings.dolbyVisionMode;
     _lastSource = initialSource;
 
+    final initBufMb = (!kIsWeb && Platform.isIOS)
+        ? settings.bufferSizeMb.clamp(16, 32)
+        : settings.bufferSizeMb;
     _player = Player(
       configuration: PlayerConfiguration(
-        bufferSize: settings.bufferSizeMb * 1024 * 1024,
+        bufferSize: initBufMb * 1024 * 1024,
         title: title,
         libass: false,
       ),
@@ -2369,6 +2408,24 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     } catch (_) {}
     if (_disposed) return;
 
+    // 回退到 libmpv 纹理前必须彻底清理 HdrVideoController 遗留的 MoltenVK / wid 属性，
+    // 否则 media_kit_video iOS TextureHW 调用 mpv_render_context_create(OpenGL) 失败会触发 exit(1) 闪退！
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      for (final pair in const [
+        ('wid', '0'),
+        ('target-colorspace-hint', 'no'),
+        ('gpu-context', 'auto'),
+        ('gpu-api', 'auto'),
+        ('vo', 'libmpv'),
+      ]) {
+        try {
+          await platform.setProperty(pair.$1, pair.$2);
+        } catch (_) {}
+      }
+    }
+    if (_disposed) return;
+
     await _initTextureFallback(_lastSource);
     final url = _lastUrl;
     if (url != null && url.isNotEmpty && !_disposed) {
@@ -2392,15 +2449,19 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
       try {
         await _player.stream.tracks
             .firstWhere(hasVideo)
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 25));
       } on TimeoutException {
-        // pass to awaitVideoOutput
+        // 慢速起播缓冲中：不要把缓冲超时误判为 HDR 渲染失败
+        return;
       }
     }
     if (_disposed || gen != _openGen || _hdrController != hdr) return;
+    if (_hasStartedVideo) return;
     final start = await hdr.awaitVideoOutput();
     if (_disposed || gen != _openGen || _hdrController != hdr) return;
-    if (start != HdrOutputStart.started) {
+    // 关键修复：HdrOutputStart.timedOut 仅表示 4K/DV 缓冲或首帧着色器编译较慢（>2s），
+    // 绝不能在 timedOut 时强行销毁 HdrVideo 回退到 OpenGL 纹理（iOS 上会直接触发 exit(1) 闪退）！
+    if (start == HdrOutputStart.failed || start == HdrOutputStart.lost) {
       await _fallbackFromHdrToTexture();
     }
   }

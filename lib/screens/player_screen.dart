@@ -158,6 +158,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   late String _activeToneMapping;
   late String _activeDvMode;
   bool _showStats = false;
+  bool _showAdvancedVideo = false;
   EngineVideoInfo _videoInfo = const EngineVideoInfo();
   double _downloadBytesPerSec = 0;
   int? _startupMs;
@@ -730,8 +731,13 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  int get _proxyDiskCacheMb =>
-      (widget.appState.settings.bufferSizeMb * 2).clamp(256, 512);
+  int get _proxyDiskCacheMb {
+    if (!kIsWeb && Platform.isIOS) {
+      // iOS 4GB 内存机型采用轻量 128MB 临时盘缓存，兼顾 4K 流畅与 Jetsam 内存安全
+      return (widget.appState.settings.bufferSizeMb * 2).clamp(96, 128);
+    }
+    return (widget.appState.settings.bufferSizeMb * 2).clamp(256, 512);
+  }
 
   bool _isLocalFileUrl(String url) {
     final s = url.trim();
@@ -3176,7 +3182,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                 () => _openDrawer(_DrawerKind.speed),
                               ),
                               _hudChip(
-                                '${_engineKind.shortTag} · 画质',
+                                '画质',
                                 () => _openDrawer(_DrawerKind.video),
                               ),
                               _hudChip(
@@ -3242,7 +3248,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _DrawerKind.subtitle => '字幕与 AI 翻译',
       _DrawerKind.episodes => '选集',
       _DrawerKind.speed => '播放倍速',
-      _DrawerKind.video => '内核与画质',
+      _DrawerKind.video => '画质与播放',
       _DrawerKind.danmaku => '弹幕设置与搜源',
       _DrawerKind.none => '',
     };
@@ -3276,6 +3282,32 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                           color: Colors.white,
                         ),
                       ),
+                      if (_drawer == _DrawerKind.video) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              width: 0.6,
+                            ),
+                          ),
+                          child: Text(
+                            _engineKind.shortTag,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.4,
+                              color: DongwenColors.remuxGold,
+                            ),
+                          ),
+                        ),
+                      ],
                       const Spacer(),
                       IconButton(
                         icon: const Icon(
@@ -3306,61 +3338,154 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     );
   }
 
+  Widget _drawerSegmentedBar<T>({
+    required List<(T, String)> items,
+    required T selected,
+    required ValueChanged<T> onSelect,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(3.5),
+      decoration: BoxDecoration(
+        color: const Color(0x14FFFFFF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.12),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        children: [
+          for (final (val, label) in items)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onSelect(val),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(vertical: 8.5),
+                  decoration: BoxDecoration(
+                    color: selected == val
+                        ? Colors.white.withValues(alpha: 0.94)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                    boxShadow: selected == val
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.28),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          selected == val ? FontWeight.w700 : FontWeight.w500,
+                      color: selected == val
+                          ? const Color(0xFF10131A)
+                          : Colors.white70,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _drawerChildren() {
     switch (_drawer) {
       case _DrawerKind.video:
         final engines = EngineKind.availableOnCurrentPlatform();
         const dvModes = [
-          ('auto', '智能防偏色（推荐）', '杜比视界 P5 自动重塑色彩，其余硬解'),
-          ('hardware', '始终硬件解码', '最低功耗，适合 HDR10 / SDR / 桌面端'),
-          ('software', '始终软件解码', '全片源走软解色彩管道，防偏色'),
+          ('auto', '智能'),
+          ('hardware', '硬解'),
+          ('software', '软解'),
         ];
         const toneModes = [
-          ('auto', '自动 (libplacebo 默认)'),
-          ('bt.2446a', 'BT.2446a（影院还原）'),
-          ('spline', 'Spline（高光柔和）'),
-          ('hable', 'Hable（胶片质感）'),
-          ('reinhard', 'Reinhard（明亮通透）'),
+          ('auto', '自动'),
+          ('bt.2446a', '影院'),
+          ('spline', '柔和'),
+          ('hable', '胶片'),
+          ('reinhard', '明亮'),
         ];
+        final activeEngineDesc = switch (_engineKind) {
+          EngineKind.mdk => 'MDK · 杜比视界与高码原盘硬解推荐',
+          EngineKind.exo => 'EXO · Android 原生 10-bit 高亮直通',
+          EngineKind.mpv => (!kIsWeb && (Platform.isIOS || Platform.isMacOS))
+              ? 'MPV · Metal EDR 硬件 HDR / 杜比直通'
+              : 'MPV · libplacebo 专业调色与特效字幕',
+        };
+        final activeDvDesc = switch (_activeDvMode) {
+          'hardware' => '优先硬件解码，功耗最低',
+          'software' => '全片源走软解色彩管道，兼容性最高',
+          _ => '默认硬解，特殊杜比片源自动防偏色',
+        };
+
         return [
-          _drawerSectionLabel('播放内核（支持零中断热切换）'),
-          for (final eng in engines)
-            _drawerTile(
-              eng.displayName,
-              subtitle: switch (eng) {
-                EngineKind.mdk => '4K60 杜比视界 P5/P7 硬解零掉帧 + DTS/TrueHD 音频',
-                EngineKind.exo => 'Android Media3 原生杜比高亮直通 + Jellyfin FFmpeg 音频',
-                EngineKind.mpv => 'libmpv 0.41 + libplacebo (gpu-next) 专业级调色与特效字幕',
-              },
-              selected: _engineKind == eng,
-              onTap: () => _switchEngine(eng),
+          // 1. 播放内核（仅多内核平台展示紧凑分段条，单内核平台如 iOS 保持极简）
+          if (engines.length > 1) ...[
+            _drawerSectionLabel('播放内核'),
+            _drawerSegmentedBar<EngineKind>(
+              items: [for (final e in engines) (e, e.shortTag)],
+              selected: _engineKind,
+              onSelect: _switchEngine,
             ),
-          const SizedBox(height: 10),
-          if (_engineKind != EngineKind.exo) ...[
-            _drawerSectionLabel('解码策略'),
-            for (final (val, label, sub) in dvModes)
-              _drawerTile(
-                label,
-                subtitle: sub,
-                selected: _activeDvMode == val,
-                onTap: () => _setLiveDecodeMode(val),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 7, 4, 14),
+              child: Text(
+                activeEngineDesc,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: DongwenColors.textMutedDark,
+                ),
               ),
-          ],
-          if (_engineKind == EngineKind.mpv) ...[
-            const SizedBox(height: 10),
-            _drawerSectionLabel('HDR 色调映射（MPV libplacebo）'),
-            for (final (val, label) in toneModes)
-              _drawerTile(
-                label,
-                selected: _activeToneMapping == val,
-                onTap: () => _setLiveToneMapping(val),
+            ),
+          ] else ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              margin: const EdgeInsets.only(bottom: 14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: const Color(0x0EFFFFFF),
+                border: Border.all(color: DongwenColors.hairline),
               ),
+              child: Row(
+                children: [
+                  const Icon(
+                    CupertinoIcons.sparkles,
+                    size: 15,
+                    color: DongwenColors.remuxGold,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      activeEngineDesc,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
+
+          // 2. 画面亮度（移动端置顶顺手调节）
           if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) ...[
-            const SizedBox(height: 10),
             Row(
               children: [
-                Expanded(child: _drawerSectionLabel('画面屏幕亮度（支持左半屏上下滑）')),
+                Expanded(child: _drawerSectionLabel('屏幕亮度')),
                 if (_brightnessOverridden)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 6),
@@ -3385,7 +3510,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: const Text(
-                          '恢复跟随系统',
+                          '跟随系统',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -3398,7 +3523,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
               ],
             ),
             _drawerSlider(
-              label: _brightnessOverridden ? '窗口亮度' : '当前亮度',
+              label: _brightnessOverridden ? '播放亮度' : '跟随系统',
               valueText:
                   '${((_windowBrightness ?? 0.5).clamp(0.01, 1.0) * 100).round()}%',
               value: (_windowBrightness ?? 0.5).clamp(0.01, 1.0),
@@ -3412,34 +3537,170 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 _applyWindowBrightness(v);
               },
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(4, 0, 4, 4),
+            const SizedBox(height: 10),
+          ],
+
+          // 3. 解码方式（一行紧凑三段式胶囊）
+          if (_engineKind != EngineKind.exo) ...[
+            _drawerSectionLabel('解码方式'),
+            _drawerSegmentedBar<String>(
+              items: dvModes,
+              selected: _activeDvMode,
+              onSelect: _setLiveDecodeMode,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 7, 4, 14),
               child: Text(
-                '仅作用于当前播放窗口，退出播放自动还原；EXO 原生 HDR 直通下适当提亮可展现完整高光细节。',
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.4,
+                activeDvDesc,
+                style: const TextStyle(
+                  fontSize: 11.5,
                   color: DongwenColors.textMutedDark,
                 ),
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          _drawerSectionLabel('诊断信息'),
-          _drawerTile(
-            _showStats ? '隐藏实时参数浮窗' : '显示实时参数浮窗',
-            subtitle: '查看播放内核、解码器、色彩与实时网速',
-            selected: _showStats,
-            onTap: () {
-              final next = !_showStats;
-              setState(() => _showStats = next);
-              unawaited(
-                widget.appState.updateSettings(
-                  widget.appState.settings.copyWith(showPlaybackStats: next),
-                ),
-              );
-            },
+
+          // 4. 高级色彩与诊断（默认收起，保持抽屉纯净清爽）
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () =>
+                setState(() => _showAdvancedVideo = !_showAdvancedVideo),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: const Color(0x0EFFFFFF),
+                border: Border.all(color: DongwenColors.hairline),
+              ),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '高级色彩与诊断',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _showAdvancedVideo ? '收起' : '展开',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: DongwenColors.textMutedDark,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _showAdvancedVideo
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: Colors.white60,
+                  ),
+                ],
+              ),
+            ),
           ),
+
+          if (_showAdvancedVideo) ...[
+            if (_engineKind == EngineKind.mpv) ...[
+              const SizedBox(height: 12),
+              _drawerSectionLabel('HDR 色调映射'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final (val, label) in toneModes)
+                    GestureDetector(
+                      onTap: () => _setLiveToneMapping(val),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 7.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _activeToneMapping == val
+                              ? Colors.white.withValues(alpha: 0.92)
+                              : const Color(0x12FFFFFF),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: _activeToneMapping == val
+                                ? Colors.transparent
+                                : Colors.white.withValues(alpha: 0.14),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: _activeToneMapping == val
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: _activeToneMapping == val
+                                ? const Color(0xFF10131A)
+                                : Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: const Color(0x0EFFFFFF),
+                border: Border.all(color: DongwenColors.hairline),
+              ),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '实时参数浮窗',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          '显示解码器、分辨率、帧率与网速',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: DongwenColors.textMutedDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  CupertinoSwitch(
+                    value: _showStats,
+                    activeTrackColor: DongwenColors.accent,
+                    onChanged: (next) {
+                      setState(() => _showStats = next);
+                      unawaited(
+                        widget.appState.updateSettings(
+                          widget.appState.settings.copyWith(
+                            showPlaybackStats: next,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
         ];
 
       case _DrawerKind.speed:
