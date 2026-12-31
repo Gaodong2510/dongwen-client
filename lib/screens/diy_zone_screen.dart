@@ -537,9 +537,12 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
     final headers =
         widget.appState.adapter?.imageHeaders ?? const <String, String>{};
     final width = MediaQuery.sizeOf(context).width;
-    final topInset = MediaQuery.paddingOf(context).top;
+    final safePad = MediaQuery.paddingOf(context);
+    final topInset = safePad.top;
     final isWide = width >= 820;
     final hPad = isWide ? 36.0 : 16.0;
+    final leftPad = hPad + safePad.left;
+    final rightPad = hPad + safePad.right;
     final canPlay = _canPlay;
     final filtered = _filtered;
     final spotlightPool = filtered.take(5).toList();
@@ -562,41 +565,50 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                         ? 3
                         : 2;
     final crossSpacing = isWide ? 18.0 : 14.0;
-    final contentW = width - hPad * 2;
+    final contentW = width - leftPad - rightPad;
     final cellW =
         ((contentW - crossSpacing * (cols - 1)) / cols).clamp(110.0, 280.0);
     final cellExtent = cellW * 1.5 + 48;
 
-    return DongwenAtmosphericCanvas(
-      child: Scaffold(
-        key: const ValueKey('diy_zone_screen'),
-        backgroundColor: Colors.transparent,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 主内容滚动画布（全宽铺满，桌面与移动端均无左右黑紫留白）
-            SafeArea(
-              bottom: false,
-              child: DongwenPullRefresh(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+      child: DongwenAtmosphericCanvas(
+        child: Scaffold(
+          key: const ValueKey('diy_zone_screen'),
+          backgroundColor: Colors.transparent,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 全沉浸滚动画布：移除 SafeArea 硬裁切并透明透出 DongwenAtmosphericCanvas，
+              // 让状态栏与页面背景无缝融为一体，彻底消除状态栏上下双色断层。
+              DongwenPullRefresh(
                 onRefresh: _load,
+                backgroundColor: Colors.transparent,
+                topPadding: topInset,
                 child: CustomScrollView(
                   controller: _scrollCtrl,
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
                   ),
                   slivers: [
-                    // 给顶部悬浮返回胶囊留出紧致间距
+                    // 给系统状态栏与顶部悬浮返回胶囊留出紧致间距
                     SliverToBoxAdapter(
-                      child: SizedBox(height: isWide ? 52 : 46),
+                      child: SizedBox(height: topInset + (isWide ? 52 : 48)),
                     ),
 
                     // 1. 扉页抬头（左：与原盘专区一脉相承的雕塑香槟金艺术字「DIY 专区」+ 作品数/更新日；右：原创冬温曜石香槟棱镜徽章）
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.fromLTRB(
-                          hPad,
+                          leftPad,
                           isWide ? 8 : 2,
-                          hPad,
+                          rightPad,
                           16,
                         ),
                         child: _buildMasthead(isWide, dw),
@@ -606,7 +618,7 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                     // 2. 原生磨砂玻璃分段规格筛选栏（全部 / WEB-DL / REMUX / 精压）
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 18),
+                        padding: EdgeInsets.fromLTRB(leftPad, 0, rightPad, 18),
                         child: _buildSegmentedFilterBar(
                           isWide: isWide,
                           canPlay: canPlay,
@@ -619,7 +631,7 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                     if (_loading && !_hasLoaded)
                       SliverToBoxAdapter(
                         child: _buildSkeleton(
-                          hPad: hPad,
+                          hPad: leftPad,
                           isWide: isWide,
                           cols: cols,
                           crossSpacing: crossSpacing,
@@ -631,9 +643,9 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                         SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.fromLTRB(
-                              hPad,
+                              leftPad,
                               0,
-                              hPad,
+                              rightPad,
                               spotlightPool.length > 1 ? 18 : 24,
                             ),
                             child: _HeroLandscapeSpotlight(
@@ -656,7 +668,7 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                       // 4. 全部作品标题行
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
+                          padding: EdgeInsets.fromLTRB(leftPad, 0, rightPad, 14),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -691,11 +703,16 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                       // 5. 竖着的大海报：手机 2 列 / 桌面全宽 5-7 列大尺寸零角标纯净 2:3 海报墙
                       if (filtered.isEmpty)
                         SliverToBoxAdapter(
-                          child: _buildEmptyState(hPad, dw),
+                          child: _buildEmptyState(leftPad, dw),
                         )
                       else
                         SliverPadding(
-                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 88),
+                          padding: EdgeInsets.fromLTRB(
+                            leftPad,
+                            0,
+                            rightPad,
+                            88 + safePad.bottom,
+                          ),
                           sliver: SliverGrid(
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
@@ -719,17 +736,18 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
                   ],
                 ),
               ),
-            ),
 
-            // 悬浮客户端磨砂返回栏（下滑自动浮现毛玻璃底与艺术字标题）
-            _buildFloatingTopBar(
-              topInset: topInset,
-              hPad: hPad,
-              isWide: isWide,
-              canPlay: canPlay,
-              dw: dw,
-            ),
-          ],
+              // 悬浮客户端磨砂返回栏（静止透明沉浸融入画布，下滑自动浮现毛玻璃底与艺术字标题）
+              _buildFloatingTopBar(
+                topInset: topInset,
+                leftPad: leftPad,
+                rightPad: rightPad,
+                isWide: isWide,
+                canPlay: canPlay,
+                dw: dw,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -737,7 +755,8 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
 
   Widget _buildFloatingTopBar({
     required double topInset,
-    required double hPad,
+    required double leftPad,
+    required double rightPad,
     required bool isWide,
     required bool canPlay,
     required DongwenPalette dw,
@@ -752,7 +771,7 @@ class _DiyZoneScreenState extends State<DiyZoneScreen> {
         builder: (_, offset, __) {
           final t = ((offset - 40) / 80).clamp(0.0, 1.0);
           final inner = Padding(
-            padding: EdgeInsets.fromLTRB(hPad, topInset + 8, hPad, 8),
+            padding: EdgeInsets.fromLTRB(leftPad, topInset + 8, rightPad, 8),
             child: Row(
                   children: [
                     MouseRegion(

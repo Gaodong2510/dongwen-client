@@ -385,6 +385,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       )
                     : DongwenPullRefresh(
                         onRefresh: _reloadItems,
+                        backgroundColor: Colors.transparent,
                         child: GridView.builder(
                           controller: _scrollCtrl,
                           physics: const BouncingScrollPhysics(

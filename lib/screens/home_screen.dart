@@ -240,6 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   : DongwenPullRefresh(
                       key: const ValueKey('home_feed'),
                       onRefresh: _load,
+                      backgroundColor: CupertinoColors.transparent,
                       topPadding: MediaQuery.paddingOf(context).top,
                       child: CustomScrollView(
                         controller: _scrollCtrl,

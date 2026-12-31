@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:dongwen/models/media_models.dart';
+import 'package:dongwen/player/player_engine.dart';
 import 'package:dongwen/screens/player_screen.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,7 +57,7 @@ void main() {
 
     test('v2.2.35 iOS 4K DV crash safeguards and full-width desktop DIY zone', () {
       final engine = File('lib/player/player_engine.dart').readAsStringSync();
-      expect(engine, contains("if (Platform.isIOS) return 'videotoolbox,videotoolbox-copy';"));
+      expect(engine, contains("'videotoolbox,videotoolbox-copy'"));
       expect(engine, contains("'hdr-compute-peak': 'no'"));
       expect(engine, contains('start == HdrOutputStart.failed || start == HdrOutputStart.lost'));
       expect(engine, contains("('wid', '0')"));
@@ -63,6 +65,82 @@ void main() {
 
       final diy = File('lib/screens/diy_zone_screen.dart').readAsStringSync();
       expect(diy, isNot(contains('maxWidth: 1180')));
+    });
+
+    test('v2.2.38 iOS DV Profile 5 P010 zero-copy color fix and immersive DIY status bar', () {
+      final engine = File('lib/player/player_engine.dart').readAsStringSync();
+      expect(engine, contains("'hwdec-image-format': _resolveIosHwdecImageFormat(source)"));
+      expect(engine, contains("return needsIosP010Output(source) ? 'p010' : 'no';"));
+      expect(engine, contains('_upgradeIosBgraToP010'));
+      expect(engine, contains("vp.hwPixelformat == 'bgra' || vp.pixelformat == 'bgra'"));
+
+      // Apple TV+ DV Profile 5 without pre-probed MediaStreams (like Widow's Bay S01E01)
+      const dvP5 = MediaSourceInfo(
+        id: 's1',
+        name: "Widow's Bay.2026.S01E01.2160p.WEB-DL.DV.HEVC.DDP.5.1.Atmos",
+        path: "/mnt/share/DIY专区/寡妇湾/Widow's Bay.2026.S01E01.2160p.WEB-DL.DV.HEVC.mkv",
+        container: 'mkv',
+        streamUrl: 'https://example.com/v.mkv',
+      );
+      expect(MpvPlayerEngine.needsIosP010Output(dvP5), isTrue);
+
+      // Standard HDR10 10-bit
+      const hdr10 = MediaSourceInfo(
+        id: 's2',
+        name: 'Movie.2160p.HDR10.HEVC',
+        path: '/mnt/share/Movie.mkv',
+        container: 'mkv',
+        streamUrl: 'https://example.com/h.mkv',
+      );
+      expect(MpvPlayerEngine.needsIosP010Output(hdr10), isTrue);
+
+      // 10-bit BT.2020 / Main 10 stream
+      const anime10 = MediaSourceInfo(
+        id: 's3',
+        name: 'Anime.1080p',
+        path: '/mnt/share/Anime.mkv',
+        container: 'mkv',
+        streamUrl: 'https://example.com/a.mkv',
+        videoTracks: [
+          MediaTrack(
+            index: 0,
+            type: 'video',
+            title: '1080p HEVC Main 10',
+            codec: 'hevc',
+            colorSpace: 'bt2020nc',
+          ),
+        ],
+      );
+      expect(MpvPlayerEngine.needsIosP010Output(anime10), isTrue);
+
+      // Standard 8-bit SDR stays on native NV12 ('no')
+      const sdr8 = MediaSourceInfo(
+        id: 's4',
+        name: 'Show.1080p.H264.WEB-DL',
+        path: '/mnt/share/Show.mkv',
+        container: 'mkv',
+        streamUrl: 'https://example.com/s.mkv',
+        videoTracks: [
+          MediaTrack(
+            index: 0,
+            type: 'video',
+            title: '1080p H264',
+            codec: 'h264',
+            colorSpace: 'bt709',
+          ),
+        ],
+      );
+      expect(MpvPlayerEngine.needsIosP010Output(sdr8), isFalse);
+
+      // DIY Zone status bar immersion: full-bleed transparent pull-refresh + edge-to-edge overlay
+      final diy = File('lib/screens/diy_zone_screen.dart').readAsStringSync();
+      expect(diy, contains('AnnotatedRegion<SystemUiOverlayStyle>'));
+      expect(diy, contains('backgroundColor: Colors.transparent'));
+      expect(diy, contains('topPadding: topInset'));
+      expect(diy, isNot(contains('SafeArea(\n              bottom: false,\n              child: DongwenPullRefresh')));
+
+      final mainDart = File('lib/main.dart').readAsStringSync();
+      expect(mainDart, contains('SystemUiMode.edgeToEdge'));
     });
 
     test('v2.2.37 iOS stuck 2x long-press safeguards and safe zone filtering', () {

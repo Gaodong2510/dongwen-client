@@ -1953,6 +1953,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
   bool _suppressErrors = false;
   bool _mpvDrawsSubtitles = false;
   int _openGen = 0;
+  int _iosAutoFixedBgraGen = -1;
 
   late PlayerSettings _settings;
   String _activeToneMapping = 'auto';
@@ -1997,6 +1998,45 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     return false;
   }
 
+  /// iOS 端 media_kit_hdr_libs_ios 内置 FFmpeg 带有历史 GLES 补丁（ffmpeg-fix-ios-hdr-texture.patch），
+  /// 会将 10-bit 视频的 VideoToolbox 默认像素格式强制改写为 8-bit BGRA：
+  /// - 杜比视界 Profile 5（IPTPQc2）被 VideoToolbox 按 YCbCr→BGRA 转换后直接变成紫绿偏色；
+  /// - 杜比视界 P7/P8 与 HDR10 也会被迫降级为 8-bit BGRA。
+  /// 在 mpv + MoltenVK 管线下显式下发 `hwdec-image-format=p010` 可覆盖 sw_format 为真 10-bit P010
+  /// （kCVPixelFormatType_420YpCbCr10BiPlanar），经 CVMetalTextureCache (r16/rg16) 零拷贝直通
+  /// libplacebo 完成 DoVi RPU 色彩重塑与 Metal EDR 高亮直出。
+  @visibleForTesting
+  static bool needsIosP010Output(MediaSourceInfo? source) {
+    if (source == null) return false;
+    if (source.hasDolbyVision || source.hdrTag.isNotEmpty) return true;
+    for (final v in source.videoTracks) {
+      if (v.dvProfile != null) return true;
+      final cs = v.colorSpace.toLowerCase();
+      final ct = v.colorTransfer.toLowerCase();
+      final cp = v.colorPrimaries.toLowerCase();
+      final t = v.title.toUpperCase();
+      if (cs.contains('bt2020') ||
+          cp.contains('bt2020') ||
+          ct.contains('smpte2084') ||
+          ct.contains('arib-std-b67') ||
+          t.contains('10BIT') ||
+          t.contains('10-BIT') ||
+          t.contains('MAIN 10') ||
+          t.contains('MAIN10')) {
+        return true;
+      }
+    }
+    final meta = '${source.name} ${source.path}'.toUpperCase();
+    return RegExp(
+      r'(^|[^0-9A-Z])(10BIT|10-BIT|MAIN10|HI10P|P010)([^0-9A-Z]|$)',
+    ).hasMatch(meta);
+  }
+
+  String _resolveIosHwdecImageFormat(MediaSourceInfo? source) {
+    if (_shouldUseSoftwareDecodeFor(source)) return 'no';
+    return needsIosP010Output(source) ? 'p010' : 'no';
+  }
+
   String _resolveHwdecString(MediaSourceInfo? source) {
     if (_shouldUseSoftwareDecodeFor(source)) return 'no';
     if (kIsWeb) return 'auto-safe';
@@ -2007,7 +2047,13 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
           : 'mediacodec,mediacodec-copy';
     }
     if (Platform.isWindows) return 'd3d11va';
-    if (Platform.isIOS) return 'videotoolbox,videotoolbox-copy';
+    if (Platform.isIOS) {
+      // 10-bit / HDR / DV 走直出 videotoolbox（use_hw_frames=true）确保 hwdec-image-format=p010 生效；
+      // 避免退回 videotoolbox-copy（use_hw_frames=false 会重新触发 FFmpeg 8-bit BGRA 紫绿偏色）。
+      return needsIosP010Output(source)
+          ? 'videotoolbox'
+          : 'videotoolbox,videotoolbox-copy';
+    }
     if (Platform.isMacOS) return 'videotoolbox';
     return 'auto-safe';
   }
@@ -2017,8 +2063,9 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     final wantHwdec = _resolveHwdecString(source);
     final isIos = !kIsWeb && Platform.isIOS;
     // iOS (尤其 4GB 内存机型) 播放 4K 杜比视界时关闭重型 Vulkan 计算着色器与高开销上采样，
-    // 防止 MoltenVK/shaderc 首帧编译超时、内存飙升或计算着色器异常，同时完整保留 Metal EDR 高亮直通。
+    // 防止 MoltenVK/shaderc 首帧编译超时、内存飙升或计算着色器异常，同时通过 p010 保留真 10-bit DoVi/EDR 直通。
     final iosOverrides = <String, String>{
+      'hwdec-image-format': _resolveIosHwdecImageFormat(source),
       'scale': 'bilinear',
       'dscale': 'mitchell',
       'correct-downscaling': 'no',
@@ -2071,8 +2118,10 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         ? 12 * 1024 * 1024
         : (_settings.bufferSizeMb ~/ 2).clamp(16, 64) * 1024 * 1024;
     final hwdec = _resolveHwdecString(source);
+    final iosImgFmt = isIos ? _resolveIosHwdecImageFormat(source) : '';
+    final lavcFast = (source?.hasDolbyVision ?? false) ? 'no' : 'yes';
     final sig =
-        '$effBufMb|$hwdec|$_activeToneMapping|$isAndroidGpuNext|$isLocalProxy|$isIos';
+        '$effBufMb|$hwdec|$iosImgFmt|$lavcFast|$_activeToneMapping|$isAndroidGpuNext|$isLocalProxy|$isIos';
 
     if (_lastAppliedSig != sig) {
       // 对标 Infuse / SenPlayer / CapyPlayer：
@@ -2103,7 +2152,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'stream-buffer-size': '262144',
         'force-seekable': 'yes',
         'vd-lavc-threads': isIos ? '4' : '0',
-        'vd-lavc-fast': 'yes',
+        'vd-lavc-fast': lavcFast,
         'stream-lavf-o': streamLavfOpt,
         'demuxer-lavf-o': 'fflags=+genpts+discardcorrupt,allowed_extensions=ALL',
         'hdr-compute-peak': isIos ? 'no' : 'auto',
@@ -2111,6 +2160,7 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         'dither': 'fruit',
         'hwdec': hwdec,
         if (isIos) ...{
+          'hwdec-image-format': iosImgFmt,
           'scale': 'bilinear',
           'dscale': 'mitchell',
           'correct-downscaling': 'no',
@@ -2133,6 +2183,10 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
           (e) => platform.setProperty(e.key, e.value).catchError((_) {}),
         ),
       );
+      if (isIos && _hdrController != null) {
+        await _hdrController!.setOption('hwdec', hwdec);
+        await _hdrController!.setOption('hwdec-image-format', iosImgFmt);
+      }
       _lastAppliedSig = sig;
     }
     _usingSoftwareDecode = hwdec == 'no';
@@ -2291,6 +2345,16 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         _videoParams = vp;
         _emitVideoInfo();
         unawaited(_refreshVideoFrameRate());
+        // 兜底自愈：若未标注 DV/HDR/10bit 的片源在 iOS 上被 FFmpeg 补丁落入 8-bit BGRA，
+        // 立即热切至真 10-bit P010 重建解码器，彻底杜绝无标签 10-bit DV/HDR 紫绿偏色。
+        if (!kIsWeb &&
+            Platform.isIOS &&
+            !_usingSoftwareDecode &&
+            _iosAutoFixedBgraGen != _openGen &&
+            (vp.hwPixelformat == 'bgra' || vp.pixelformat == 'bgra')) {
+          _iosAutoFixedBgraGen = _openGen;
+          unawaited(_upgradeIosBgraToP010(_openGen));
+        }
       }),
       _player.stream.error.listen((err) {
         if (_disposed || err.isEmpty || _suppressErrors) return;
@@ -2438,6 +2502,24 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
         play: true,
       );
     }
+  }
+
+  Future<void> _upgradeIosBgraToP010(int gen) async {
+    if (_disposed || gen != _openGen || _usingSoftwareDecode) return;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    _lastAppliedSig = '';
+    try {
+      await _hdrController?.setOption('hwdec', 'videotoolbox');
+      await _hdrController?.setOption('hwdec-image-format', 'p010');
+      await platform.setProperty('hwdec', 'videotoolbox');
+      await platform.setProperty('hwdec-image-format', 'p010');
+      if (_disposed || gen != _openGen) return;
+      await platform.setProperty('vid', 'no');
+      await platform.setProperty('vid', 'auto');
+      _hwdecRuntime = 'videotoolbox';
+      _emitVideoInfo();
+    } catch (_) {}
   }
 
   Future<void> _verifyHdrOutputAfterOpen(int gen) async {
@@ -2655,13 +2737,21 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     _activeDvMode = dvMode;
     _lastAppliedSig = '';
     final hwdec = _resolveHwdecString(source);
+    final isIos = !kIsWeb && Platform.isIOS;
+    final iosImgFmt = isIos ? _resolveIosHwdecImageFormat(source) : '';
     final platform = _player.platform;
     if (_hdrController != null) {
       await _hdrController!.setOption('hwdec', hwdec);
+      if (isIos) {
+        await _hdrController!.setOption('hwdec-image-format', iosImgFmt);
+      }
     }
     if (platform is NativePlayer) {
       try {
         await platform.setProperty('hwdec', hwdec);
+        if (isIos) {
+          await platform.setProperty('hwdec-image-format', iosImgFmt);
+        }
         // 播放中切换软硬解时循环一次 vid 迫使 libmpv 立即重建视频解码器而不断音频缓冲
         if (_hasStartedVideo) {
           await platform.setProperty('vid', 'no');

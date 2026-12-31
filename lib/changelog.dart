@@ -18,6 +18,14 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.2.38',
+      date: '2026-12-31',
+      items: [
+        '彻底修复 iOS 端播放杜比视界（DV Profile 5，如《寡妇湾》等 Apple TV+ / 流媒体 4K DV 片源）紫绿偏色问题：绕过底层 FFmpeg 历史 GLES 补丁强行将 10-bit VideoToolbox 降级为 8-bit BGRA 的缺陷，为 iOS 杜比视界及 10-bit HDR 片源显式启用真 10-bit P010 零拷贝硬件直出（hwdec-image-format=p010 + videotoolbox），经 CVMetalTextureCache (r16/rg16) 直通 libplacebo 完成 DoVi RPU 色彩重塑与 Metal EDR 高亮直通，同时新增运行期 BGRA 自动探测自愈兜底',
+        '彻底修复「DIY 专区」顶部状态栏未沉浸、上下颜色不一致出现明显断层的问题：移除包裹下拉刷新容器的 SafeArea 裁切并将下拉背景设为全透明透出午夜极光画布，同时在全端启动时统一开启 edge-to-edge 沉浸式透明状态栏（同步消除首页与片库页的背景接缝）',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.37',
       date: '2026-12-30',
       items: [

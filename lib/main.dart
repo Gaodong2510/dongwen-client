@@ -11,6 +11,16 @@ import 'app.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+    );
     final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     final shortestDp = view != null
         ? (view.physicalSize.shortestSide / view.devicePixelRatio)
