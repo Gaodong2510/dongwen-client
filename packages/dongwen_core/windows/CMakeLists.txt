@@ -19,8 +19,11 @@ target_include_directories(${PLUGIN_NAME} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
 
 set(DONGWEN_FFMPEG_ROOT "")
-if(DEFINED ENV{FFMPEG_ROOT} AND EXISTS "$ENV{FFMPEG_ROOT}/include/libavformat/avformat.h")
-  set(DONGWEN_FFMPEG_ROOT "$ENV{FFMPEG_ROOT}")
+if(DEFINED ENV{FFMPEG_ROOT})
+  file(TO_CMAKE_PATH "$ENV{FFMPEG_ROOT}" _dw_env_ffmpeg_root)
+  if(EXISTS "${_dw_env_ffmpeg_root}/include/libavformat/avformat.h")
+    set(DONGWEN_FFMPEG_ROOT "${_dw_env_ffmpeg_root}")
+  endif()
 endif()
 
 set(dongwen_core_bundled_libraries "" PARENT_SCOPE)
@@ -38,7 +41,7 @@ if(DONGWEN_FFMPEG_ROOT)
 
   file(GLOB DONGWEN_FFMPEG_DLLS "${DONGWEN_FFMPEG_ROOT}/bin/*.dll")
   set(dongwen_core_bundled_libraries
-    $<TARGET_FILE:dongwen_core>
+    "$<TARGET_FILE:dongwen_core>"
     ${DONGWEN_FFMPEG_DLLS}
     PARENT_SCOPE
   )

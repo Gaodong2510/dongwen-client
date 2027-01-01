@@ -98,7 +98,11 @@ jobs:
         shell: pwsh
         run: |
           flutter build windows --release
-          if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "=== Running cmake_install.cmake directly for diagnostics ==="
+            cmake -DBUILD_TYPE=Release -P build/windows/x64/cmake_install.cmake
+            throw "flutter build windows failed"
+          }
           $releaseDir = "build/windows/x64/runner/Release"
           if (-not (Test-Path "$releaseDir/dongwen_core.dll")) {
             throw "dongwen_core.dll missing in Windows Release bundle!"

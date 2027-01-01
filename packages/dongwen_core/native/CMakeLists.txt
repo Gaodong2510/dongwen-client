@@ -44,7 +44,10 @@ target_include_directories(dongwen_core
 # Resolve FFmpeg: either explicit FFMPEG_ROOT (Windows/MSVC SDK) or pkg-config (Linux/macOS).
 set(FFMPEG_ROOT "" CACHE PATH "Path to prebuilt FFmpeg dev SDK containing include/ and lib/")
 if(NOT FFMPEG_ROOT AND DEFINED ENV{FFMPEG_ROOT})
-  set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}")
+  file(TO_CMAKE_PATH "$ENV{FFMPEG_ROOT}" FFMPEG_ROOT)
+endif()
+if(FFMPEG_ROOT)
+  file(TO_CMAKE_PATH "${FFMPEG_ROOT}" FFMPEG_ROOT)
 endif()
 
 if(FFMPEG_ROOT)
