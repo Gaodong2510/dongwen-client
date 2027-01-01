@@ -1,0 +1,168 @@
+#ifndef DONGWEN_CORE_PLAYER_ENGINE_HPP_
+#define DONGWEN_CORE_PLAYER_ENGINE_HPP_
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+}
+
+#include "clock.hpp"
+#include "dongwen_core.h"
+#include "event_queue.hpp"
+#include "frame_buffer.hpp"
+#include "hwaccel.hpp"
+#include "packet_queue.hpp"
+
+namespace dongwen {
+
+class PlayerEngine {
+ public:
+  explicit PlayerEngine(const dw_config_t& cfg);
+  ~PlayerEngine();
+
+  PlayerEngine(const PlayerEngine&) = delete;
+  PlayerEngine& operator=(const PlayerEngine&) = delete;
+
+  void set_audio_callback(dw_audio_pcm_callback_t cb, void* user_data);
+
+  int32_t open(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
+  void close();
+
+  int32_t play();
+  int32_t pause();
+  int32_t seek(int64_t position_us);
+  int32_t set_rate(double rate);
+  int32_t set_volume(double volume_0_to_100);
+  int32_t set_hw_mode(int32_t hw_mode);
+  int32_t set_subtitle_delay(double delay_sec);
+  int32_t select_track(int32_t track_type, int32_t stream_index);
+
+  int32_t state() const { return static_cast<int32_t>(state_.load()); }
+  int64_t position_us() const;
+  int64_t duration_us() const { return duration_us_.load(); }
+  int64_t buffered_us() const;
+
+  int32_t track_count() const;
+  int32_t track_info(int32_t index, dw_track_info_t* out_info) const;
+  int32_t video_info(dw_video_info_t* out_info) const;
+  int32_t active_subtitle(char* out_buf, int32_t buf_size) const;
+  int32_t poll_event(dw_event_t* out_event);
+
+  int32_t copy_video_frame(uint8_t* out_rgba, int32_t buf_bytes, dw_frame_view_t* out_meta) const;
+  int32_t capture_low_res_rgba(int32_t tw, int32_t th, uint8_t* out_rgba, int32_t buf_bytes) const;
+
+ private:
+  static int interrupt_callback(void* opaque);
+
+  void set_state(dw_state_t next, const std::string& msg = "");
+  void stop_session_locked();
+  void start_threads();
+  void stop_threads();
+
+  bool open_decoder_for_stream(
+      int32_t stream_index,
+      AVMediaType media_type,
+      AVCodecContext** out_ctx,
+      HwBackendChoice* out_hw,
+      bool allow_hw);
+
+  void update_video_info_locked(const AVStream* vstream, const AVCodecContext* vctx,
+                                const HwBackendChoice& hw, const AVFrame* frame);
+
+  void demux_loop();
+  void video_loop();
+  void audio_loop();
+  void subtitle_loop();
+
+  struct SubtitleCue {
+    int64_t start_us = 0;
+    int64_t end_us = 0;
+    std::string text;
+  };
+
+  void sync_subtitle_clock(int64_t clock_pts_us);
+
+  dw_config_t config_{};
+  std::atomic<dw_state_t> state_{DW_STATE_IDLE};
+  std::atomic<bool> abort_req_{false};
+  std::atomic<bool> quit_req_{false};
+  std::atomic<bool> paused_{true};
+  std::atomic<bool> seek_req_{false};
+  std::atomic<int64_t> seek_target_us_{0};
+  std::atomic<int64_t> open_deadline_ms_{0};
+  std::atomic<int64_t> duration_us_{0};
+  std::atomic<double> volume_{1.0};
+  std::atomic<double> subtitle_delay_sec_{0.0};
+  std::atomic<int32_t> hw_mode_{DW_HW_AUTO};
+
+  std::atomic<bool> video_eof_{false};
+  std::atomic<bool> audio_eof_{false};
+  std::atomic<bool> has_video_stream_{false};
+  std::atomic<bool> has_audio_stream_{false};
+
+  std::atomic<int32_t> video_stream_idx_{-1};
+  std::atomic<int32_t> audio_stream_idx_{-1};
+  std::atomic<int32_t> sub_stream_idx_{-1};
+
+  mutable std::mutex api_mu_;
+  mutable std::mutex fmt_mu_;
+  mutable std::mutex audio_cb_mu_;
+  mutable std::mutex sub_mu_;
+  mutable std::mutex info_mu_;
+  mutable std::mutex dec_mu_;
+
+  dw_audio_pcm_callback_t audio_cb_{nullptr};
+  void* audio_cb_user_{nullptr};
+
+  AVFormatContext* fmt_ctx_{nullptr};
+  AVCodecContext* video_ctx_{nullptr};
+  AVCodecContext* audio_ctx_{nullptr};
+  AVCodecContext* sub_ctx_{nullptr};
+  HwBackendChoice video_hw_{};
+
+  AVRational video_tb_{1, 1000};
+  AVRational audio_tb_{1, 1000};
+  AVRational sub_tb_{1, 1000};
+
+  PacketQueue video_q_;
+  PacketQueue audio_q_;
+  PacketQueue sub_q_;
+  MediaClock clock_;
+  FrameBuffer frame_buf_;
+  EventQueue events_;
+
+  std::vector<dw_track_info_t> tracks_;
+  dw_video_info_t video_info_{};
+
+  std::string active_sub_text_;
+  int64_t active_sub_start_us_{0};
+  int64_t active_sub_end_us_{0};
+  std::deque<SubtitleCue> pending_subs_;
+
+  std::atomic<int64_t> video_seek_floor_us_{0};
+  std::atomic<int64_t> audio_seek_floor_us_{0};
+  std::atomic<uint64_t> playback_serial_{1};
+
+  std::thread demux_thread_;
+  std::thread video_thread_;
+  std::thread audio_thread_;
+  std::thread sub_thread_;
+
+  std::mutex pause_mu_;
+  std::condition_variable pause_cv_;
+};
+
+}  // namespace dongwen
+
+#endif  // DONGWEN_CORE_PLAYER_ENGINE_HPP_
