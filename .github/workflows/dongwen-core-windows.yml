@@ -38,7 +38,7 @@ jobs:
         run: |
           $src = "packages/dongwen_core/native"
           $build = "$env:RUNNER_TEMP\dongwen_core_build"
-          cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S $src -B $build -A x64 `
             -DFFMPEG_ROOT="$env:FFMPEG_ROOT" `
             -DDONGWEN_CORE_BUILD_SHARED=ON `
             -DDONGWEN_CORE_BUILD_TESTS=ON
