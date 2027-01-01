@@ -1,5 +1,6 @@
 #include "dongwen_core.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -59,6 +60,13 @@ void dw_player_set_audio_callback(
     void* user_data) {
   if (!player) return;
   player->engine.set_audio_callback(callback, user_data);
+}
+
+int32_t dw_player_enable_native_audio(
+    dw_player_t* player,
+    int32_t enable) {
+  if (!player) return -1;
+  return player->engine.enable_native_audio(enable != 0);
 }
 
 int32_t dw_player_open(

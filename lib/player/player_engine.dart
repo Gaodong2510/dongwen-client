@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dongwen_core/dongwen_core.dart' as dwc;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -23,18 +24,21 @@ import '../services/subtitle_helper.dart';
 enum EngineKind {
   mdk,
   exo,
-  mpv;
+  mpv,
+  core;
 
   String get shortTag => switch (this) {
         EngineKind.mdk => 'MDK',
         EngineKind.exo => 'EXO',
         EngineKind.mpv => 'MPV',
+        EngineKind.core => 'CORE',
       };
 
   String get displayName => switch (this) {
         EngineKind.mdk => 'MDK（推荐 · 杜比硬解）',
         EngineKind.exo => 'EXO（安卓原生直通）',
         EngineKind.mpv => 'MPV（libplacebo 渲染）',
+        EngineKind.core => 'Dongwen Core（自研内核）',
       };
 
   String get prefValue => name;
@@ -42,9 +46,15 @@ enum EngineKind {
   static bool get _isMdkRegisteredOnCurrentPlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isWindows || Platform.isLinux);
 
+  static bool get _isCoreAvailableOnCurrentPlatform =>
+      !kIsWeb && Platform.isWindows;
+
   static List<EngineKind> availableOnCurrentPlatform() {
     if (!kIsWeb && Platform.isAndroid) {
       return const [EngineKind.mdk, EngineKind.exo, EngineKind.mpv];
+    }
+    if (!kIsWeb && Platform.isWindows) {
+      return const [EngineKind.core, EngineKind.mpv, EngineKind.mdk];
     }
     if (_isMdkRegisteredOnCurrentPlatform) {
       return const [EngineKind.mpv, EngineKind.mdk];
@@ -55,10 +65,12 @@ enum EngineKind {
 
   static EngineKind resolve(String pref) {
     final p = pref.toLowerCase().trim();
+    if (p == 'core' && _isCoreAvailableOnCurrentPlatform) return EngineKind.core;
     if (p == 'mdk' && _isMdkRegisteredOnCurrentPlatform) return EngineKind.mdk;
     if (p == 'mpv') return EngineKind.mpv;
     if (p == 'exo' && !kIsWeb && Platform.isAndroid) return EngineKind.exo;
-    // auto：Android 默认 MDK（硬解 4K60 杜比视界不偏色不掉帧 + DTS/TrueHD），桌面端/Apple 默认 MPV
+    // auto：Windows 默认优先体验 Dongwen Core，Android 默认 MDK，其他端默认 MPV
+    if (!kIsWeb && Platform.isWindows) return EngineKind.core;
     if (!kIsWeb && Platform.isAndroid) return EngineKind.mdk;
     return EngineKind.mpv;
   }
@@ -209,6 +221,7 @@ abstract class DongwenPlayerEngine {
         EngineKind.mdk => MdkPlayerEngine(),
         EngineKind.exo => ExoPlayerEngine(),
         EngineKind.mpv => MpvPlayerEngine(),
+        EngineKind.core => DongwenCorePlayerEngine(),
       };
 }
 
@@ -2867,6 +2880,350 @@ class MpvPlayerEngine extends DongwenPlayerEngine {
     try {
       await _player.dispose();
     } catch (_) {}
+    for (final c in <StreamController<dynamic>>[
+      _playingCtrl,
+      _bufferingCtrl,
+      _positionCtrl,
+      _durationCtrl,
+      _bufferedCtrl,
+      _audioTracksCtrl,
+      _subtitleTracksCtrl,
+      _activeAudioCtrl,
+      _activeSubCtrl,
+      _subtitleLinesCtrl,
+      _videoInfoCtrl,
+      _fatalErrCtrl,
+      _warnCtrl,
+      _completedCtrl,
+      _surfaceCtrl,
+    ]) {
+      if (!c.isClosed) await c.close();
+    }
+  }
+}
+
+// =============================================================================
+// 4. Dongwen Core 自研播放引擎（FFmpeg C API + WASAPI + Flutter PixelBufferTexture）
+// =============================================================================
+class DongwenCorePlayerEngine extends DongwenPlayerEngine {
+  @override
+  EngineKind get kind => EngineKind.core;
+
+  final dwc.DongwenCorePlatformPlayer _core = dwc.DongwenCorePlatformPlayer();
+  final List<StreamSubscription<dynamic>> _subs = [];
+
+  final _playingCtrl = StreamController<bool>.broadcast();
+  final _bufferingCtrl = StreamController<bool>.broadcast();
+  final _positionCtrl = StreamController<Duration>.broadcast();
+  final _durationCtrl = StreamController<Duration>.broadcast();
+  final _bufferedCtrl = StreamController<Duration>.broadcast();
+  final _audioTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _subtitleTracksCtrl = StreamController<List<EngineTrack>>.broadcast();
+  final _activeAudioCtrl = StreamController<String>.broadcast();
+  final _activeSubCtrl = StreamController<String>.broadcast();
+  final _subtitleLinesCtrl = StreamController<List<String>>.broadcast();
+  final _videoInfoCtrl = StreamController<EngineVideoInfo>.broadcast();
+  final _fatalErrCtrl = StreamController<String>.broadcast();
+  final _warnCtrl = StreamController<String>.broadcast();
+  final _completedCtrl = StreamController<void>.broadcast();
+  final _surfaceCtrl = StreamController<void>.broadcast();
+
+  bool _disposed = false;
+  bool _playing = false;
+  int _videoWidth = 16;
+  int _videoHeight = 9;
+  String _activeAudioId = '';
+  String _activeSubId = 'no';
+
+  @override
+  Stream<bool> get playingStream => _playingCtrl.stream;
+  @override
+  Stream<bool> get bufferingStream => _bufferingCtrl.stream;
+  @override
+  Stream<Duration> get positionStream => _positionCtrl.stream;
+  @override
+  Stream<Duration> get durationStream => _durationCtrl.stream;
+  @override
+  Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get audioTracksStream => _audioTracksCtrl.stream;
+  @override
+  Stream<List<EngineTrack>> get subtitleTracksStream => _subtitleTracksCtrl.stream;
+  @override
+  Stream<String> get activeAudioIdStream => _activeAudioCtrl.stream;
+  @override
+  Stream<String> get activeSubtitleIdStream => _activeSubCtrl.stream;
+  @override
+  Stream<List<String>> get subtitleLinesStream => _subtitleLinesCtrl.stream;
+  @override
+  Stream<EngineVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
+  @override
+  Stream<String> get fatalErrorStream => _fatalErrCtrl.stream;
+  @override
+  Stream<String> get warningStream => _warnCtrl.stream;
+  @override
+  Stream<void> get completedStream => _completedCtrl.stream;
+  @override
+  Stream<void> get surfaceChangedStream => _surfaceCtrl.stream;
+
+  @override
+  Future<({Uint8List rgba, int width, int height})?> captureLowResFrame({
+    int width = 256,
+    int height = 144,
+  }) async {
+    final rgba = await _core.captureLowResRgba(width: width, height: height);
+    if (rgba == null || rgba.isEmpty) return null;
+    return (rgba: rgba, width: width, height: height);
+  }
+
+  @override
+  Future<void> initialize({
+    required PlayerSettings settings,
+    required MediaSourceInfo? initialSource,
+    required String title,
+  }) async {
+    final hwMode = settings.hardwareDecode
+        ? dwc.DwHwMode.auto
+        : dwc.DwHwMode.forceSw;
+    await _core.initialize(
+      hwMode: hwMode,
+      bufferBudgetMb: settings.bufferSizeMb.clamp(16, 256),
+      maxOutputWidth: 1920,
+      maxOutputHeight: 1080,
+    );
+
+    _subs.addAll([
+      _core.playingStream.listen((p) {
+        _playing = p;
+        if (!_playingCtrl.isClosed) _playingCtrl.add(p);
+      }),
+      _core.bufferingStream.listen((b) {
+        if (!_bufferingCtrl.isClosed) _bufferingCtrl.add(b);
+      }),
+      _core.positionStream.listen((pos) {
+        if (!_positionCtrl.isClosed) _positionCtrl.add(pos);
+      }),
+      _core.durationStream.listen((dur) {
+        if (!_durationCtrl.isClosed) _durationCtrl.add(dur);
+      }),
+      _core.bufferedStream.listen((buf) {
+        if (!_bufferedCtrl.isClosed) _bufferedCtrl.add(buf);
+      }),
+      _core.subtitleStream.listen((text) {
+        if (!_subtitleLinesCtrl.isClosed) {
+          _subtitleLinesCtrl.add(text.isEmpty ? const [] : text.split('\n'));
+        }
+      }),
+      _core.videoInfoStream.listen((vi) {
+        if (vi.width > 0 && vi.height > 0) {
+          final sizeChanged = vi.width != _videoWidth || vi.height != _videoHeight;
+          _videoWidth = vi.width;
+          _videoHeight = vi.height;
+          if (sizeChanged && !_surfaceCtrl.isClosed) {
+            _surfaceCtrl.add(null);
+          }
+        }
+        if (!_videoInfoCtrl.isClosed) {
+          _videoInfoCtrl.add(EngineVideoInfo(
+            width: vi.width,
+            height: vi.height,
+            frameRate: vi.frameRate > 0 ? vi.frameRate : null,
+            colorInfo: vi.colorInfo,
+            decoderLabel: vi.decoderLabel,
+            pipelineLabel: vi.pipelineLabel.isNotEmpty ? vi.pipelineLabel : 'Dongwen Core',
+            isSoftwareDecode: vi.isSoftwareDecode,
+          ));
+        }
+      }),
+      _core.tracksStream.listen((tracks) {
+        final audios = <EngineTrack>[];
+        final subs = <EngineTrack>[];
+        for (final t in tracks) {
+          if (t.type == dwc.DwTrackType.audio) {
+            audios.add(EngineTrack(
+              id: '${t.streamIndex}',
+              title: t.title,
+              language: t.language,
+              codec: t.codec,
+              channels: t.channels > 0 ? t.channels : null,
+            ));
+            if (t.isDefault && _activeAudioId.isEmpty) {
+              _activeAudioId = '${t.streamIndex}';
+            }
+          } else if (t.type == dwc.DwTrackType.subtitle) {
+            subs.add(EngineTrack(
+              id: '${t.streamIndex}',
+              title: t.title,
+              language: t.language,
+              codec: t.codec,
+              isBitmap: t.isBitmap,
+            ));
+            if (t.isDefault && !t.isBitmap && _activeSubId == 'no') {
+              _activeSubId = '${t.streamIndex}';
+            }
+          }
+        }
+        if (!_audioTracksCtrl.isClosed) _audioTracksCtrl.add(audios);
+        if (!_subtitleTracksCtrl.isClosed) _subtitleTracksCtrl.add(subs);
+        if (_activeAudioId.isEmpty && audios.isNotEmpty) {
+          _activeAudioId = audios.first.id;
+        }
+        if (!_activeAudioCtrl.isClosed) _activeAudioCtrl.add(_activeAudioId);
+        if (!_activeSubCtrl.isClosed) _activeSubCtrl.add(_activeSubId);
+      }),
+      _core.warningStream.listen((w) {
+        if (!_warnCtrl.isClosed) _warnCtrl.add(w);
+      }),
+      _core.errorStream.listen((e) {
+        if (!_fatalErrCtrl.isClosed) _fatalErrCtrl.add(e);
+      }),
+      _core.completedStream.listen((_) {
+        if (!_completedCtrl.isClosed) _completedCtrl.add(null);
+      }),
+    ]);
+
+    if (!_surfaceCtrl.isClosed) _surfaceCtrl.add(null);
+  }
+
+  @override
+  Future<void> open({
+    required String url,
+    required Map<String, String> headers,
+    required MediaSourceInfo? source,
+    Duration? startAt,
+    bool play = true,
+  }) async {
+    _activeAudioId = '';
+    _activeSubId = 'no';
+    final rc = await _core.open(
+      url,
+      headers: headers,
+      startAt: startAt ?? Duration.zero,
+      autoPlay: play,
+    );
+    if (rc != 0 && !_fatalErrCtrl.isClosed) {
+      _fatalErrCtrl.add('Dongwen Core 无法打开片源 (code $rc)');
+    }
+  }
+
+  @override
+  Future<void> play() => _core.play();
+
+  @override
+  Future<void> pause() => _core.pause();
+
+  @override
+  Future<void> playOrPause() => _playing ? _core.pause() : _core.play();
+
+  @override
+  Future<void> seek(Duration position) => _core.seek(position);
+
+  @override
+  Future<void> setRate(double rate) => _core.setRate(rate);
+
+  @override
+  Future<void> setVolume(double volume0To100) => _core.setVolume(volume0To100);
+
+  @override
+  Future<void> setFit(BoxFit fit) async {}
+
+  @override
+  Future<void> selectAudio(EngineTrack track) async {
+    final idx = int.tryParse(track.id);
+    if (idx == null) return;
+    _activeAudioId = track.id;
+    await _core.selectTrack(dwc.DwTrackType.audio, idx);
+    if (!_activeAudioCtrl.isClosed) _activeAudioCtrl.add(_activeAudioId);
+  }
+
+  @override
+  Future<void> selectSubtitle(EngineTrack? track) async {
+    if (track == null) {
+      _activeSubId = 'no';
+      await _core.selectTrack(dwc.DwTrackType.subtitle, -1);
+    } else {
+      final idx = int.tryParse(track.id);
+      if (idx == null) return;
+      _activeSubId = track.id;
+      await _core.selectTrack(dwc.DwTrackType.subtitle, idx);
+    }
+    if (!_activeSubCtrl.isClosed) _activeSubCtrl.add(_activeSubId);
+  }
+
+  @override
+  Future<void> loadExternalSubtitle({
+    required String uriOrPath,
+    required String title,
+    required String language,
+  }) async {
+    if (!_warnCtrl.isClosed) {
+      _warnCtrl.add('Dongwen Core 外挂字幕将在 Phase 4 接入');
+    }
+  }
+
+  @override
+  Future<void> setDecodeMode(String dvMode, MediaSourceInfo? source) async {
+    final mode = switch (dvMode) {
+      'software' => dwc.DwHwMode.forceSw,
+      'hardware' => dwc.DwHwMode.forceHw,
+      _ => dwc.DwHwMode.auto,
+    };
+    await _core.setHwMode(mode);
+  }
+
+  @override
+  Future<void> setSubtitleDelay(double delaySec) => _core.setSubtitleDelay(delaySec);
+
+  @override
+  Future<void> onAppBackground({required bool inPip}) async {
+    if (!inPip) await _core.pause();
+  }
+
+  @override
+  Future<void> onAppResume({
+    required Duration resumePosition,
+    required bool wasPlaying,
+  }) async {
+    if (wasPlaying) await _core.play();
+  }
+
+  @override
+  Widget buildVideoView({
+    required BoxFit fit,
+    required bool routeTransitionDone,
+  }) {
+    final texId = _core.textureId;
+    if (texId == null) {
+      return const ColoredBox(color: Colors.black);
+    }
+    final w = _videoWidth > 0 ? _videoWidth.toDouble() : 16.0;
+    final h = _videoHeight > 0 ? _videoHeight.toDouble() : 9.0;
+    return ColoredBox(
+      color: Colors.black,
+      child: FittedBox(
+        fit: fit,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: w,
+          height: h,
+          child: Texture(
+            textureId: texId,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    for (final s in _subs) {
+      await s.cancel();
+    }
+    _subs.clear();
+    await _core.dispose();
     for (final c in <StreamController<dynamic>>[
       _playingCtrl,
       _bufferingCtrl,

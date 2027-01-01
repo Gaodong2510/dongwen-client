@@ -23,6 +23,9 @@ extern "C" {
 #include "frame_buffer.hpp"
 #include "hwaccel.hpp"
 #include "packet_queue.hpp"
+#ifdef _WIN32
+#include "audio_sink_wasapi.hpp"
+#endif
 
 namespace dongwen {
 
@@ -35,6 +38,7 @@ class PlayerEngine {
   PlayerEngine& operator=(const PlayerEngine&) = delete;
 
   void set_audio_callback(dw_audio_pcm_callback_t cb, void* user_data);
+  int32_t enable_native_audio(bool enable);
 
   int32_t open(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
   void close();
@@ -124,6 +128,10 @@ class PlayerEngine {
 
   dw_audio_pcm_callback_t audio_cb_{nullptr};
   void* audio_cb_user_{nullptr};
+  bool native_audio_enabled_{false};
+#ifdef _WIN32
+  WasapiAudioSink wasapi_sink_;
+#endif
 
   AVFormatContext* fmt_ctx_{nullptr};
   AVCodecContext* video_ctx_{nullptr};

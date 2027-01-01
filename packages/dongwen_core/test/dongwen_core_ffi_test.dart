@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:dongwen_core/dongwen_core.dart';
-import 'package:test/test.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final libPath = Platform.environment['DONGWEN_CORE_LIB'] ??

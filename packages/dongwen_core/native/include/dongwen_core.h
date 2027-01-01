@@ -148,6 +148,14 @@ DW_API void dw_player_set_audio_callback(
     void* user_data);
 
 /**
+ * Enables or disables the built-in platform native audio output sink
+ * (e.g. WASAPI on Windows). Returns 0 on success, -1 if unavailable.
+ */
+DW_API int32_t dw_player_enable_native_audio(
+    dw_player_t* player,
+    int32_t enable);
+
+/**
  * Opens a local file or HTTP(S) media URL.
  * headers_crlf: optional "Key: Value\r\nKey2: Value2\r\n" string (may be NULL).
  * start_at_us: optional initial seek position in microseconds (0 = start).

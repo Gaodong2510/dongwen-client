@@ -6,15 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
-find_package(PkgConfig REQUIRED)
-
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-  libavformat
-  libavcodec
-  libavutil
-  libswresample
-  libswscale
-)
 
 option(DONGWEN_CORE_BUILD_SHARED "Build libdongwen_core as a shared library" ON)
 option(DONGWEN_CORE_BUILD_TESTS "Build dongwen_core unit and integration tests" ON)
@@ -27,11 +18,19 @@ set(DONGWEN_CORE_SOURCES
   src/c_api.cpp
 )
 
+if(WIN32)
+  list(APPEND DONGWEN_CORE_SOURCES src/audio_sink_wasapi.cpp)
+endif()
+
 if(DONGWEN_CORE_BUILD_SHARED)
   add_library(dongwen_core SHARED ${DONGWEN_CORE_SOURCES})
   target_compile_definitions(dongwen_core PRIVATE DONGWEN_CORE_EXPORTS)
 else()
   add_library(dongwen_core STATIC ${DONGWEN_CORE_SOURCES})
+endif()
+
+if(WIN32)
+  target_compile_definitions(dongwen_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 endif()
 
 target_include_directories(dongwen_core
@@ -42,14 +41,38 @@ target_include_directories(dongwen_core
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-target_link_libraries(dongwen_core
-  PRIVATE
-    PkgConfig::FFMPEG
-    Threads::Threads
-)
+# Resolve FFmpeg: either explicit FFMPEG_ROOT (Windows/MSVC SDK) or pkg-config (Linux/macOS).
+set(FFMPEG_ROOT "" CACHE PATH "Path to prebuilt FFmpeg dev SDK containing include/ and lib/")
+if(NOT FFMPEG_ROOT AND DEFINED ENV{FFMPEG_ROOT})
+  set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}")
+endif()
+
+if(FFMPEG_ROOT)
+  message(STATUS "Using FFmpeg SDK from FFMPEG_ROOT=${FFMPEG_ROOT}")
+  target_include_directories(dongwen_core PRIVATE "${FFMPEG_ROOT}/include")
+  foreach(fflib avformat avcodec avutil swresample swscale)
+    find_library(FFMPEG_${fflib}_LIB NAMES ${fflib} HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
+    target_link_libraries(dongwen_core PRIVATE "${FFMPEG_${fflib}_LIB}")
+  endforeach()
+  if(WIN32)
+    target_link_libraries(dongwen_core PRIVATE ole32 uuid)
+  endif()
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+    libavformat
+    libavcodec
+    libavutil
+    libswresample
+    libswscale
+  )
+  target_link_libraries(dongwen_core PRIVATE PkgConfig::FFMPEG)
+endif()
+
+target_link_libraries(dongwen_core PRIVATE Threads::Threads)
 
 if(MSVC)
-  target_compile_options(dongwen_core PRIVATE /W4 /EHsc)
+  target_compile_options(dongwen_core PRIVATE /W4 /EHsc /utf-8)
 else()
   target_compile_options(dongwen_core PRIVATE -Wall -Wextra -Wpedantic -fvisibility=hidden)
 endif()
@@ -64,7 +87,18 @@ if(DONGWEN_CORE_BUILD_TESTS)
   add_executable(test_dongwen_core tests/test_dongwen_core.cpp)
   target_include_directories(test_dongwen_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(test_dongwen_core PRIVATE dongwen_core Threads::Threads)
-  if(NOT MSVC)
+  if(WIN32)
+    target_compile_definitions(test_dongwen_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(test_dongwen_core PRIVATE /W4 /EHsc /utf-8)
+    if(FFMPEG_ROOT)
+      file(GLOB FFMPEG_RUNTIME_DLLS "${FFMPEG_ROOT}/bin/*.dll")
+      foreach(dll ${FFMPEG_RUNTIME_DLLS})
+        add_custom_command(TARGET test_dongwen_core POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:test_dongwen_core>"
+        )
+      endforeach()
+    endif()
+  else()
     target_compile_options(test_dongwen_core PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME dongwen_core_suite COMMAND test_dongwen_core)

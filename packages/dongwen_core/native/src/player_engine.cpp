@@ -92,7 +92,12 @@ PlayerEngine::PlayerEngine(const dw_config_t& cfg) : config_(cfg) {
   sub_q_.set_max_bytes(std::max<size_t>(512u * 1024u, total_bytes / 10));
 }
 
-PlayerEngine::~PlayerEngine() { close(); }
+PlayerEngine::~PlayerEngine() {
+  close();
+#ifdef _WIN32
+  wasapi_sink_.stop();
+#endif
+}
 
 int PlayerEngine::interrupt_callback(void* opaque) {
   auto* self = static_cast<PlayerEngine*>(opaque);
@@ -111,6 +116,37 @@ void PlayerEngine::set_audio_callback(dw_audio_pcm_callback_t cb, void* user_dat
   std::lock_guard<std::mutex> lock(audio_cb_mu_);
   audio_cb_ = cb;
   audio_cb_user_ = user_data;
+  native_audio_enabled_ = false;
+}
+
+int32_t PlayerEngine::enable_native_audio(bool enable) {
+#ifdef _WIN32
+  if (enable) {
+    const int32_t rate = config_.audio_sample_rate > 0 ? config_.audio_sample_rate : 48000;
+    const int32_t ch = config_.audio_channels > 0 ? config_.audio_channels : 2;
+    if (!wasapi_sink_.start(rate, ch)) return -1;
+    wasapi_sink_.set_paused(paused_.load());
+    std::lock_guard<std::mutex> lock(audio_cb_mu_);
+    audio_cb_ = &WasapiAudioSink::callback_adapter;
+    audio_cb_user_ = &wasapi_sink_;
+    native_audio_enabled_ = true;
+    return 0;
+  } else {
+    {
+      std::lock_guard<std::mutex> lock(audio_cb_mu_);
+      if (native_audio_enabled_) {
+        audio_cb_ = nullptr;
+        audio_cb_user_ = nullptr;
+        native_audio_enabled_ = false;
+      }
+    }
+    wasapi_sink_.stop();
+    return 0;
+  }
+#else
+  (void)enable;
+  return -1;
+#endif
 }
 
 void PlayerEngine::set_state(dw_state_t next, const std::string& msg) {
@@ -290,6 +326,12 @@ int32_t PlayerEngine::open(
   const bool should_play = auto_play != 0;
   paused_.store(!should_play);
   clock_.set_paused(!should_play);
+#ifdef _WIN32
+  if (native_audio_enabled_) {
+    wasapi_sink_.flush();
+    wasapi_sink_.set_paused(!should_play);
+  }
+#endif
   set_state(should_play ? DW_STATE_PLAYING : DW_STATE_PAUSED);
 
   start_threads();
@@ -462,6 +504,9 @@ int32_t PlayerEngine::play() {
   if (!fmt_ctx_) return -1;
   paused_.store(false);
   clock_.set_paused(false);
+#ifdef _WIN32
+  if (native_audio_enabled_) wasapi_sink_.set_paused(false);
+#endif
   pause_cv_.notify_all();
   if (state_.load() == DW_STATE_PAUSED || state_.load() == DW_STATE_BUFFERING) {
     set_state(DW_STATE_PLAYING);
@@ -473,6 +518,9 @@ int32_t PlayerEngine::pause() {
   if (!fmt_ctx_) return -1;
   paused_.store(true);
   clock_.set_paused(true);
+#ifdef _WIN32
+  if (native_audio_enabled_) wasapi_sink_.set_paused(true);
+#endif
   pause_cv_.notify_all();
   if (state_.load() == DW_STATE_PLAYING || state_.load() == DW_STATE_BUFFERING) {
     set_state(DW_STATE_PAUSED);
@@ -498,6 +546,9 @@ int32_t PlayerEngine::seek(int64_t position_us) {
   video_q_.flush(true);
   audio_q_.flush(true);
   sub_q_.flush(true);
+#ifdef _WIN32
+  if (native_audio_enabled_) wasapi_sink_.flush();
+#endif
 
   {
     std::lock_guard<std::mutex> sl(sub_mu_);

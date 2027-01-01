@@ -241,6 +241,10 @@ class DongwenCoreBindings {
             Pointer<DwPlayer> Function(Pointer<DwConfig>)>('dw_player_create'),
         playerDestroy = lib.lookupFunction<Void Function(Pointer<DwPlayer>),
             void Function(Pointer<DwPlayer>)>('dw_player_destroy'),
+        playerEnableNativeAudio = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32),
+            int Function(Pointer<DwPlayer>, int)>(
+            'dw_player_enable_native_audio'),
         playerOpen = lib.lookupFunction<
             Int32 Function(
               Pointer<DwPlayer>,
@@ -376,6 +380,7 @@ class DongwenCoreBindings {
   final void Function(Pointer<DwConfig>) configInitDefault;
   final Pointer<DwPlayer> Function(Pointer<DwConfig>) playerCreate;
   final void Function(Pointer<DwPlayer>) playerDestroy;
+  final int Function(Pointer<DwPlayer>, int) playerEnableNativeAudio;
   final int Function(
     Pointer<DwPlayer>,
     Pointer<Utf8>,

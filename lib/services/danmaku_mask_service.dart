@@ -261,6 +261,7 @@ class DanmakuMaskService {
           EngineKind.mpv => 'MPV 视口',
           EngineKind.mdk => 'MDK 视口',
           EngineKind.exo => '窗口直采',
+          EngineKind.core => 'Dongwen Core',
         };
       }
 
