@@ -94,7 +94,7 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Build Windows Release bundle with Dongwen Core + WASAPI + PixelBufferTexture
+      - name: Build Windows Release bundle with Dongwen Core v2 (D3D11 Zero-Copy + Event WASAPI, ZERO MDK/MPV)
         shell: pwsh
         run: |
           flutter build windows --release
@@ -111,9 +111,16 @@ jobs:
           if ($avDlls.Count -lt 3) {
             throw "FFmpeg LGPL runtime DLLs missing in Windows Release bundle!"
           }
-          Write-Host "OK Windows Dongwen Core bundle:"
+          foreach ($forbidden in @("libmpv-2.dll", "mdk.dll", "fvp_plugin.dll", "media_kit_video_plugin.dll", "media_kit_hdr_plugin.dll")) {
+            if (Test-Path "$releaseDir/$forbidden") {
+              throw "Legacy third-party kernel binary must NOT be bundled on Windows: $forbidden"
+            }
+          }
+          Write-Host "OK Pure Dongwen Core v2 Windows bundle (ZERO MDK/MPV):"
           Get-ChildItem "$releaseDir" -Filter "*.dll" | Select-Object Name, @{N='MB';E={[Math]::Round($_.Length/1MB,2)}}
           Compress-Archive -Path "$releaseDir/*" -DestinationPath Dongwen-Player-Core-windows-x64.zip -Force
+          $zipMb = [Math]::Round((Get-Item "Dongwen-Player-Core-windows-x64.zip").Length / 1MB, 1)
+          Write-Host "Bundle ZIP size: $zipMb MB"
 
       - uses: actions/upload-artifact@v4
         with:

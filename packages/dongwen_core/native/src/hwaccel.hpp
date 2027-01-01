@@ -34,7 +34,11 @@ struct HwBackendChoice {
 
 std::vector<AVHWDeviceType> preferred_hw_types_for_platform();
 std::string probe_available_hw_backends();
-HwBackendChoice try_init_hw_backend(const AVCodec* decoder, dw_hw_mode_t mode);
+HwBackendChoice try_init_hw_backend(
+    const AVCodec* decoder,
+    dw_hw_mode_t mode,
+    AVBufferRef* shared_device_ctx = nullptr,
+    AVHWDeviceType shared_device_type = AV_HWDEVICE_TYPE_NONE);
 
 }  // namespace dongwen
 

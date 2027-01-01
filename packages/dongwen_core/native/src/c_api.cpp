@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 
 #include "hwaccel.hpp"
@@ -20,7 +21,7 @@ uint32_t dw_core_abi_version(void) {
 }
 
 const char* dw_core_version_string(void) {
-  return "Dongwen Core 0.1.0";
+  return "Dongwen Core 2.0.0";
 }
 
 void dw_config_init_default(dw_config_t* out_config) {
@@ -62,11 +63,33 @@ void dw_player_set_audio_callback(
   player->engine.set_audio_callback(callback, user_data);
 }
 
+void dw_player_set_frame_ready_callback(
+    dw_player_t* player,
+    dw_frame_ready_callback_t callback,
+    void* user_data) {
+  if (!player) return;
+  player->engine.set_frame_ready_callback(callback, user_data);
+}
+
 int32_t dw_player_enable_native_audio(
     dw_player_t* player,
     int32_t enable) {
   if (!player) return -1;
   return player->engine.enable_native_audio(enable != 0);
+}
+
+int32_t dw_player_enable_gpu_surface(
+    dw_player_t* player,
+    int32_t enable) {
+  if (!player) return -1;
+  return player->engine.enable_gpu_surface(enable != 0);
+}
+
+int32_t dw_player_get_gpu_surface(
+    const dw_player_t* player,
+    dw_gpu_surface_info_t* out_info) {
+  if (!player) return -1;
+  return player->engine.get_gpu_surface(out_info);
 }
 
 int32_t dw_player_open(
@@ -77,6 +100,16 @@ int32_t dw_player_open(
     int32_t auto_play) {
   if (!player) return -1;
   return player->engine.open(uri, headers_crlf, start_at_us, auto_play);
+}
+
+int32_t dw_player_open_async(
+    dw_player_t* player,
+    const char* uri,
+    const char* headers_crlf,
+    int64_t start_at_us,
+    int32_t auto_play) {
+  if (!player) return -1;
+  return player->engine.open_async(uri, headers_crlf, start_at_us, auto_play);
 }
 
 void dw_player_close(dw_player_t* player) {

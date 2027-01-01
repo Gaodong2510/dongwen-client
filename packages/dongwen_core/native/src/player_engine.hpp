@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -25,6 +26,7 @@ extern "C" {
 #include "packet_queue.hpp"
 #ifdef _WIN32
 #include "audio_sink_wasapi.hpp"
+#include "d3d11_video_renderer.hpp"
 #endif
 
 namespace dongwen {
@@ -38,9 +40,13 @@ class PlayerEngine {
   PlayerEngine& operator=(const PlayerEngine&) = delete;
 
   void set_audio_callback(dw_audio_pcm_callback_t cb, void* user_data);
+  void set_frame_ready_callback(dw_frame_ready_callback_t cb, void* user_data);
   int32_t enable_native_audio(bool enable);
+  int32_t enable_gpu_surface(bool enable);
+  int32_t get_gpu_surface(dw_gpu_surface_info_t* out_info) const;
 
   int32_t open(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
+  int32_t open_async(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
   void close();
 
   int32_t play();
@@ -67,7 +73,30 @@ class PlayerEngine {
   int32_t capture_low_res_rgba(int32_t tw, int32_t th, uint8_t* out_rgba, int32_t buf_bytes) const;
 
  private:
+  struct OpenCommand {
+    uint64_t gen = 0;
+    std::string uri;
+    std::string headers;
+    int64_t start_at_us = 0;
+    int32_t auto_play = 1;
+    bool is_close = false;
+  };
+
+  struct SubtitleCue {
+    int64_t start_us = 0;
+    int64_t end_us = 0;
+    std::string text;
+  };
+
   static int interrupt_callback(void* opaque);
+
+  void cmd_loop();
+  int32_t open_internal(
+      const char* uri,
+      const char* headers_crlf,
+      int64_t start_at_us,
+      int32_t auto_play,
+      uint64_t expected_gen);
 
   void set_state(dw_state_t next, const std::string& msg = "");
   void stop_session_locked();
@@ -81,19 +110,19 @@ class PlayerEngine {
       HwBackendChoice* out_hw,
       bool allow_hw);
 
-  void update_video_info_locked(const AVStream* vstream, const AVCodecContext* vctx,
-                                const HwBackendChoice& hw, const AVFrame* frame);
+  void update_video_info_locked(
+      const AVStream* vstream,
+      const AVCodecContext* vctx,
+      const HwBackendChoice& hw,
+      const AVFrame* frame,
+      bool gpu_zero_copy);
+
+  void notify_frame_ready(int32_t w, int32_t h, int64_t pts_us, uint64_t seq);
 
   void demux_loop();
   void video_loop();
   void audio_loop();
   void subtitle_loop();
-
-  struct SubtitleCue {
-    int64_t start_us = 0;
-    int64_t end_us = 0;
-    std::string text;
-  };
 
   void sync_subtitle_clock(int64_t clock_pts_us);
 
@@ -109,6 +138,7 @@ class PlayerEngine {
   std::atomic<double> volume_{1.0};
   std::atomic<double> subtitle_delay_sec_{0.0};
   std::atomic<int32_t> hw_mode_{DW_HW_AUTO};
+  std::atomic<int32_t> hdr_format_{DW_HDR_NONE};
 
   std::atomic<bool> video_eof_{false};
   std::atomic<bool> audio_eof_{false};
@@ -119,19 +149,37 @@ class PlayerEngine {
   std::atomic<int32_t> audio_stream_idx_{-1};
   std::atomic<int32_t> sub_stream_idx_{-1};
 
+  // Async command runner (prevents open/probe/close from ever blocking Flutter UI thread).
+  std::atomic<uint64_t> open_gen_{0};
+  std::atomic<bool> cmd_quit_{false};
+  std::mutex cmd_mu_;
+  std::condition_variable cmd_cv_;
+  std::deque<OpenCommand> cmd_q_;
+  std::thread cmd_thread_;
+
   mutable std::mutex api_mu_;
-  mutable std::mutex fmt_mu_;
   mutable std::mutex audio_cb_mu_;
+  mutable std::mutex frame_cb_mu_;
   mutable std::mutex sub_mu_;
   mutable std::mutex info_mu_;
-  mutable std::mutex dec_mu_;
+
+  // Dedicated per-stream decoder mutexes — ZERO cross-stream lock contention!
+  mutable std::mutex video_dec_mu_;
+  mutable std::mutex audio_dec_mu_;
+  mutable std::mutex sub_dec_mu_;
 
   dw_audio_pcm_callback_t audio_cb_{nullptr};
   void* audio_cb_user_{nullptr};
   bool native_audio_enabled_{false};
+
+  dw_frame_ready_callback_t frame_cb_{nullptr};
+  void* frame_cb_user_{nullptr};
+
 #ifdef _WIN32
   WasapiAudioSink wasapi_sink_;
+  mutable std::unique_ptr<D3D11VideoRenderer> d3d11_renderer_;
 #endif
+  std::atomic<bool> gpu_surface_enabled_{false};
 
   AVFormatContext* fmt_ctx_{nullptr};
   AVCodecContext* video_ctx_{nullptr};

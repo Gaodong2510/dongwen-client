@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(dongwen_core VERSION 0.1.0 LANGUAGES CXX)
+project(dongwen_core VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,7 +19,10 @@ set(DONGWEN_CORE_SOURCES
 )
 
 if(WIN32)
-  list(APPEND DONGWEN_CORE_SOURCES src/audio_sink_wasapi.cpp)
+  list(APPEND DONGWEN_CORE_SOURCES
+    src/audio_sink_wasapi.cpp
+    src/d3d11_video_renderer.cpp
+  )
 endif()
 
 if(DONGWEN_CORE_BUILD_SHARED)
@@ -41,7 +44,6 @@ target_include_directories(dongwen_core
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-# Resolve FFmpeg: either explicit FFMPEG_ROOT (Windows/MSVC SDK) or pkg-config (Linux/macOS).
 set(FFMPEG_ROOT "" CACHE PATH "Path to prebuilt FFmpeg dev SDK containing include/ and lib/")
 if(NOT FFMPEG_ROOT AND DEFINED ENV{FFMPEG_ROOT})
   file(TO_CMAKE_PATH "$ENV{FFMPEG_ROOT}" FFMPEG_ROOT)
@@ -58,7 +60,7 @@ if(FFMPEG_ROOT)
     target_link_libraries(dongwen_core PRIVATE "${FFMPEG_${fflib}_LIB}")
   endforeach()
   if(WIN32)
-    target_link_libraries(dongwen_core PRIVATE ole32 uuid)
+    target_link_libraries(dongwen_core PRIVATE d3d11 dxgi ole32 uuid)
   endif()
 else()
   find_package(PkgConfig REQUIRED)
@@ -82,7 +84,7 @@ endif()
 
 set_target_properties(dongwen_core PROPERTIES
   VERSION ${PROJECT_VERSION}
-  SOVERSION 0
+  SOVERSION 2
 )
 
 if(DONGWEN_CORE_BUILD_TESTS)

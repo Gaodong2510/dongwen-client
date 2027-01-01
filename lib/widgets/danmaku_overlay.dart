@@ -145,6 +145,7 @@ class DanmakuOverlay extends StatefulWidget {
 class _DanmakuOverlayState extends State<DanmakuOverlay>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
+  final ValueNotifier<int> _paintTick = ValueNotifier<int>(0);
   Duration _lastTick = Duration.zero;
   double _clockSec = 0;
   int _cursor = 0;
@@ -154,12 +155,28 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
   final List<_ActiveBullet> _topBullets = [];
   final List<_ActiveBullet> _bottomBullets = [];
 
+  bool get _shouldTick =>
+      widget.enabled && widget.playing && widget.comments.isNotEmpty;
+
+  void _syncTicker() {
+    if (_shouldTick) {
+      if (!_ticker.isActive) {
+        _lastTick = Duration.zero;
+        _ticker.start();
+      }
+    } else if (_ticker.isActive) {
+      _ticker.stop();
+      _lastTick = Duration.zero;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _clockSec = widget.positionSec;
     _cursor = _lowerBound(widget.comments, _clockSec);
-    _ticker = createTicker(_onTick)..start();
+    _ticker = createTicker(_onTick);
+    _syncTicker();
   }
 
   @override
@@ -167,12 +184,14 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     super.didUpdateWidget(old);
     if (!widget.enabled) {
       _clearBullets();
+      _syncTicker();
       return;
     }
     if (old.comments != widget.comments) {
       _clearBullets();
       _clockSec = widget.positionSec;
       _cursor = _lowerBound(widget.comments, _clockSec);
+      _syncTicker();
       return;
     }
     // 发生大跨度进度条拖动（> 2.2s）时清空当前屏幕弹幕并重置索引
@@ -187,11 +206,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     if (old.fontSize != widget.fontSize) {
       _clearBullets();
     }
+    _syncTicker();
   }
 
   @override
   void dispose() {
     _ticker.dispose();
+    _paintTick.dispose();
     _clearBullets();
     super.dispose();
   }
@@ -278,7 +299,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
         _topBullets.isNotEmpty ||
         _bottomBullets.isNotEmpty ||
         emitted > 0) {
-      setState(() {});
+      // 仅通知 CustomPainter 重绘，彻底消除 120Hz setState 重建整个弹幕 Widget 树
+      _paintTick.value++;
     }
   }
 
@@ -441,6 +463,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
               key: const ValueKey('danmaku_canvas'),
               size: _canvasSize,
               painter: _DanmakuPainter(
+                repaint: _paintTick,
                 scrollBullets: _scrollBullets,
                 topBullets: _topBullets,
                 bottomBullets: _bottomBullets,
@@ -495,6 +518,7 @@ void paintMaskedDanmakuCanvas({
 
 class _DanmakuPainter extends CustomPainter {
   const _DanmakuPainter({
+    required super.repaint,
     required this.scrollBullets,
     required this.topBullets,
     required this.bottomBullets,

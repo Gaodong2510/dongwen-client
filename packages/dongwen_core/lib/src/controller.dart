@@ -392,6 +392,9 @@ class DongwenCoreController {
             if (msg.isNotEmpty) _warningCtrl.add(msg);
           case DwEventType.fatalError:
             _errorCtrl.add(msg.isNotEmpty ? msg : 'Dongwen Core error ${ev.code}');
+          case DwEventType.opened:
+            _tracksCtrl.add(getTracks());
+            _videoInfoCtrl.add(getVideoInfo());
           case DwEventType.none:
             break;
         }

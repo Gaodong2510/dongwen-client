@@ -48,50 +48,54 @@ class _PosterCardState extends State<PosterCard> {
     final posterHeight = widget.width * 1.5;
     final item = widget.item;
 
-    return FocusableActionDetector(
-      onShowHoverHighlight: (v) => setState(() => _hovered = v),
-      onShowFocusHighlight: (v) => setState(() => _focused = v),
-      child: CinemaPressScale(
-        onTap: widget.onTap,
-        pressedScale: 0.955,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: SizedBox(
-            width: widget.width,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedScale(
-                  scale: _active ? 1.04 : 1.0,
-                  duration: const Duration(milliseconds: 210),
-                  curve: Curves.easeOutCubic,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 210),
-                    width: widget.width,
-                    height: posterHeight,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(
-                            alpha: dw.isDark
-                                ? (_active ? 0.78 : 0.42)
-                                : (_active ? 0.24 : 0.12),
-                          ),
-                          blurRadius: _active ? 26 : 12,
-                          offset: Offset(0, _active ? 12 : 5),
+    return RepaintBoundary(
+      child: FocusableActionDetector(
+        onShowHoverHighlight: (v) {
+          if (_hovered != v) setState(() => _hovered = v);
+        },
+        onShowFocusHighlight: (v) {
+          if (_focused != v) setState(() => _focused = v);
+        },
+        child: CinemaPressScale(
+          onTap: widget.onTap,
+          pressedScale: 0.955,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: SizedBox(
+              width: widget.width,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedScale(
+                    scale: _active ? 1.04 : 1.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Container(
+                      width: widget.width,
+                      height: posterHeight,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        boxShadow: _active
+                            ? [
+                                BoxShadow(
+                                  color: Colors.black.withValues(
+                                    alpha: dw.isDark ? 0.65 : 0.22,
+                                  ),
+                                  blurRadius: 18,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ]
+                            : null,
+                        border: Border.all(
+                          color: _active
+                              ? (dw.isDark
+                                  ? Colors.white.withValues(alpha: 0.48)
+                                  : dw.accent.withValues(alpha: 0.6))
+                              : dw.hairline,
+                          width: _active ? 1.0 : 0.6,
                         ),
-                      ],
-                      border: Border.all(
-                        color: _active
-                            ? (dw.isDark
-                                ? Colors.white.withValues(alpha: 0.48)
-                                : dw.accent.withValues(alpha: 0.6))
-                            : dw.hairline,
-                        width: _active ? 1.0 : 0.6,
                       ),
-                    ),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(9.4),
                       child: Stack(
@@ -187,8 +191,9 @@ class _PosterCardState extends State<PosterCard> {
                     color: dw.textPrimary,
                     height: 1.22,
                   ),
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -205,8 +210,8 @@ class _PosterCardState extends State<PosterCard> {
       memCacheWidth: PosterCard.computeMemCacheWidth(widget.width, dpr),
       fit: BoxFit.cover,
       filterQuality: FilterQuality.medium,
-      fadeInDuration: const Duration(milliseconds: 240),
-      placeholder: (_, __) => const CinemaShimmer(),
+      fadeInDuration: const Duration(milliseconds: 180),
+      placeholder: (_, __) => ColoredBox(color: dw.shimmerBase),
       errorWidget: (_, __, ___) => _fallback(dw),
     );
   }

@@ -391,41 +391,36 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1. 电影级溶解切换 + Ken Burns + 滚动视差背景
+              // 1. 电影级溶解切换 + 滚动视差背景（桌面端移除常驻 60-120fps KenBurns 与双倍高斯模糊，大幅降低 GPU 负载）
               _wrapParallax(
                 heroH: heroH,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 850),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: imgUrl != null && imgUrl.isNotEmpty
-                      ? SizedBox.expand(
-                          key: ValueKey('desk_stage_${item.id}'),
-                          child: KenBurnsFrame(
-                            maxScale: 1.045,
-                            panOffset: const Offset(10, -5),
-                            child: ProgressiveBlurHeroArtwork(
-                              blurSigma: 16.0,
-                              startFraction: 0.62,
-                              fullBlurFraction: 0.94,
-                              artwork: CachedNetworkImage(
-                                imageUrl: imgUrl,
-                                httpHeaders: widget.imageHeaders,
-                                fit: BoxFit.cover,
-                                filterQuality: FilterQuality.medium,
-                                alignment: const Alignment(0, -0.2),
-                                placeholder: (_, __) => const CinemaShimmer(),
-                                errorWidget: (_, __, ___) => Container(
-                                  color: DongwenColors.bgElevatedDark,
-                                ),
+                child: RepaintBoundary(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 520),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: imgUrl != null && imgUrl.isNotEmpty
+                        ? SizedBox.expand(
+                            key: ValueKey('desk_stage_${item.id}'),
+                            child: CachedNetworkImage(
+                              imageUrl: imgUrl,
+                              httpHeaders: widget.imageHeaders,
+                              fit: BoxFit.cover,
+                              filterQuality: FilterQuality.medium,
+                              alignment: const Alignment(0, -0.2),
+                              placeholder: (_, __) => const ColoredBox(
+                                color: DongwenColors.bgElevatedDark,
+                              ),
+                              errorWidget: (_, __, ___) => const ColoredBox(
+                                color: DongwenColors.bgElevatedDark,
                               ),
                             ),
+                          )
+                        : const ColoredBox(
+                            key: ValueKey('desk_empty'),
+                            color: DongwenColors.bgElevatedDark,
                           ),
-                        )
-                      : Container(
-                          key: ValueKey('desk_empty_${item.id}'),
-                          color: DongwenColors.bgElevatedDark,
-                        ),
+                  ),
                 ),
               ),
 
@@ -593,23 +588,16 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                   ),
                 ),
 
-              // 6. 桌面端悬停左右玻璃切换浮钮
-              if (_slides.length > 1) ...[
+              // 6. 桌面端悬停左右切换浮钮（仅在悬停时挂载，零闲置图层开销）
+              if (_slides.length > 1 && _hovering) ...[
                 Positioned(
                   left: 14,
                   top: 0,
                   bottom: 0,
                   child: Center(
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 200),
-                      opacity: _hovering ? 1.0 : 0.0,
-                      child: IgnorePointer(
-                        ignoring: !_hovering,
-                        child: _heroNavBtn(
-                          CupertinoIcons.chevron_left,
-                          () => _goTo(_idx - 1),
-                        ),
-                      ),
+                    child: _heroNavBtn(
+                      CupertinoIcons.chevron_left,
+                      () => _goTo(_idx - 1),
                     ),
                   ),
                 ),
@@ -618,16 +606,9 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
                   top: 0,
                   bottom: 0,
                   child: Center(
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 200),
-                      opacity: _hovering ? 1.0 : 0.0,
-                      child: IgnorePointer(
-                        ignoring: !_hovering,
-                        child: _heroNavBtn(
-                          CupertinoIcons.chevron_right,
-                          () => _goTo(_idx + 1),
-                        ),
-                      ),
+                    child: _heroNavBtn(
+                      CupertinoIcons.chevron_right,
+                      () => _goTo(_idx + 1),
                     ),
                   ),
                 ),
@@ -645,24 +626,19 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
       child: CinemaPressScale(
         onTap: onTap,
         pressedScale: 0.9,
-        child: ClipOval(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.42),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.22),
-                  width: 0.8,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Icon(icon, color: Colors.white, size: 18),
+        child: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: const Color(0xB80D1324),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.24),
+              width: 0.8,
             ),
           ),
+          alignment: Alignment.center,
+          child: Icon(icon, color: Colors.white, size: 18),
         ),
       ),
     );
@@ -717,82 +693,105 @@ class _HeroBannerState extends State<HeroBanner> with TickerProviderStateMixin {
           children: [
             CinemaPressScale(
               onTap: () => widget.onPlay(item),
-              child: CinemaSheenEffect(
-                borderRadius: BorderRadius.circular(isWide ? 11 : 13),
-                child: Container(
-                  height: isWide ? 43 : 46,
-                  padding: EdgeInsets.symmetric(horizontal: isWide ? 26 : 30),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(isWide ? 11 : 13),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        blurRadius: 18,
-                        offset: const Offset(0, 4),
+              child: isWide
+                  ? Container(
+                      height: 43,
+                      padding: const EdgeInsets.symmetric(horizontal: 26),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(11),
                       ),
-                    ],
-                  ),
-                  alignment: Alignment.center,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        CupertinoIcons.play_fill,
-                        size: 16,
-                        color: Colors.black,
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            CupertinoIcons.play_fill,
+                            size: 16,
+                            color: Colors.black,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            item.type == MediaItemType.series ? '开始追剧' : '立即播放',
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 7),
-                      Text(
-                        item.type == MediaItemType.series ? '开始追剧' : '立即播放',
-                        style: TextStyle(
-                          color: Colors.black,
-                          fontSize: isWide ? 14.5 : 15,
-                          fontWeight: FontWeight.w800,
+                    )
+                  : CinemaSheenEffect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: Container(
+                        height: 46,
+                        padding: const EdgeInsets.symmetric(horizontal: 30),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(13),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              blurRadius: 18,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        alignment: Alignment.center,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              CupertinoIcons.play_fill,
+                              size: 16,
+                              color: Colors.black,
+                            ),
+                            const SizedBox(width: 7),
+                            Text(
+                              item.type == MediaItemType.series ? '开始追剧' : '立即播放',
+                              style: const TextStyle(
+                                color: Colors.black,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ),
+                    ),
             ),
             const SizedBox(width: 11),
             CinemaPressScale(
               onTap: () => widget.onDetail(item),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(isWide ? 11 : 13),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    height: isWide ? 43 : 46,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isWide ? 20 : 15,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(isWide ? 11 : 13),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
-                        width: 0.7,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: isWide
-                        ? const Text(
-                            '更多信息',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          )
-                        : const Icon(
-                            CupertinoIcons.info,
-                            size: 19,
-                            color: Colors.white,
-                          ),
+              child: Container(
+                height: isWide ? 43 : 46,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isWide ? 20 : 15,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0x991A2238),
+                  borderRadius: BorderRadius.circular(isWide ? 11 : 13),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.24),
+                    width: 0.7,
                   ),
                 ),
+                alignment: Alignment.center,
+                child: isWide
+                    ? const Text(
+                        '更多信息',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )
+                    : const Icon(
+                        CupertinoIcons.info,
+                        size: 19,
+                        color: Colors.white,
+                      ),
               ),
             ),
           ],

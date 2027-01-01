@@ -161,18 +161,11 @@ class _MainShellState extends State<MainShell> {
         final active = i == _index;
         return IgnorePointer(
           ignoring: !active,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            opacity: active ? 1.0 : 0.0,
-            child: AnimatedScale(
-              duration: const Duration(milliseconds: 240),
-              curve: Curves.easeOutCubic,
-              scale: active ? 1.0 : 0.988,
-              child: Offstage(
-                offstage: !active,
-                child: pages[i],
-              ),
+          child: TickerMode(
+            enabled: active,
+            child: Offstage(
+              offstage: !active,
+              child: pages[i],
             ),
           ),
         );

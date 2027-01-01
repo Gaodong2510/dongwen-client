@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int dongwenCoreAbiVersion = 1;
+const int dongwenCoreAbiVersion = 2;
 
 enum DwState {
   idle(0),
@@ -75,7 +75,8 @@ enum DwEventType {
   subtitleUpdated(4),
   completed(5),
   warning(6),
-  fatalError(7);
+  fatalError(7),
+  opened(8);
 
   const DwEventType(this.value);
   final int value;
@@ -260,6 +261,21 @@ class DongwenCoreBindings {
               int,
               int,
             )>('dw_player_open'),
+        playerOpenAsync = lib.lookupFunction<
+            Int32 Function(
+              Pointer<DwPlayer>,
+              Pointer<Utf8>,
+              Pointer<Utf8>,
+              Int64,
+              Int32,
+            ),
+            int Function(
+              Pointer<DwPlayer>,
+              Pointer<Utf8>,
+              Pointer<Utf8>,
+              int,
+              int,
+            )>('dw_player_open_async'),
         playerClose = lib.lookupFunction<Void Function(Pointer<DwPlayer>),
             void Function(Pointer<DwPlayer>)>('dw_player_close'),
         playerPlay = lib.lookupFunction<Int32 Function(Pointer<DwPlayer>),
@@ -388,6 +404,13 @@ class DongwenCoreBindings {
     int,
     int,
   ) playerOpen;
+  final int Function(
+    Pointer<DwPlayer>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    int,
+    int,
+  ) playerOpenAsync;
   final void Function(Pointer<DwPlayer>) playerClose;
   final int Function(Pointer<DwPlayer>) playerPlay;
   final int Function(Pointer<DwPlayer>) playerPause;

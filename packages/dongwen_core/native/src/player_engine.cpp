@@ -14,6 +14,7 @@ extern "C" {
 #include <libavutil/time.h>
 }
 
+#include "audio_tempo.hpp"
 #include "media_info.hpp"
 #include "subtitle_parser.hpp"
 
@@ -90,12 +91,24 @@ PlayerEngine::PlayerEngine(const dw_config_t& cfg) : config_(cfg) {
   video_q_.set_max_bytes(std::max<size_t>(4u * 1024u * 1024u, (total_bytes * 7) / 10));
   audio_q_.set_max_bytes(std::max<size_t>(1u * 1024u * 1024u, (total_bytes * 2) / 10));
   sub_q_.set_max_bytes(std::max<size_t>(512u * 1024u, total_bytes / 10));
+
+  cmd_thread_ = std::thread(&PlayerEngine::cmd_loop, this);
 }
 
 PlayerEngine::~PlayerEngine() {
+  open_gen_.fetch_add(1);
+  abort_req_.store(true);
+  cmd_quit_.store(true);
+  cmd_cv_.notify_all();
+  if (cmd_thread_.joinable()) cmd_thread_.join();
+
   close();
 #ifdef _WIN32
   wasapi_sink_.stop();
+  if (d3d11_renderer_) {
+    d3d11_renderer_->shutdown();
+    d3d11_renderer_.reset();
+  }
 #endif
 }
 
@@ -117,6 +130,25 @@ void PlayerEngine::set_audio_callback(dw_audio_pcm_callback_t cb, void* user_dat
   audio_cb_ = cb;
   audio_cb_user_ = user_data;
   native_audio_enabled_ = false;
+}
+
+void PlayerEngine::set_frame_ready_callback(dw_frame_ready_callback_t cb, void* user_data) {
+  std::lock_guard<std::mutex> lock(frame_cb_mu_);
+  frame_cb_ = cb;
+  frame_cb_user_ = user_data;
+}
+
+void PlayerEngine::notify_frame_ready(int32_t w, int32_t h, int64_t pts_us, uint64_t seq) {
+  dw_frame_ready_callback_t cb = nullptr;
+  void* user = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(frame_cb_mu_);
+    cb = frame_cb_;
+    user = frame_cb_user_;
+  }
+  if (cb) {
+    cb(w, h, pts_us, seq, user);
+  }
 }
 
 int32_t PlayerEngine::enable_native_audio(bool enable) {
@@ -149,6 +181,40 @@ int32_t PlayerEngine::enable_native_audio(bool enable) {
 #endif
 }
 
+int32_t PlayerEngine::enable_gpu_surface(bool enable) {
+#ifdef _WIN32
+  if (enable) {
+    if (!d3d11_renderer_) {
+      auto renderer = std::make_unique<D3D11VideoRenderer>();
+      if (!renderer->initialize()) {
+        gpu_surface_enabled_.store(false);
+        return -1;
+      }
+      d3d11_renderer_ = std::move(renderer);
+    }
+    gpu_surface_enabled_.store(d3d11_renderer_->is_initialized());
+    return gpu_surface_enabled_.load() ? 0 : -1;
+  } else {
+    gpu_surface_enabled_.store(false);
+    return 0;
+  }
+#else
+  (void)enable;
+  gpu_surface_enabled_.store(false);
+  return -1;
+#endif
+}
+
+int32_t PlayerEngine::get_gpu_surface(dw_gpu_surface_info_t* out_info) const {
+  if (!out_info) return -1;
+#ifdef _WIN32
+  if (!gpu_surface_enabled_.load() || !d3d11_renderer_) return -1;
+  return d3d11_renderer_->get_surface_info(out_info) ? 1 : 0;
+#else
+  return -1;
+#endif
+}
+
 void PlayerEngine::set_state(dw_state_t next, const std::string& msg) {
   const dw_state_t prev = state_.exchange(next);
   if (prev != next || !msg.empty()) {
@@ -156,7 +222,31 @@ void PlayerEngine::set_state(dw_state_t next, const std::string& msg) {
   }
 }
 
-int32_t PlayerEngine::open(
+void PlayerEngine::cmd_loop() {
+  while (!cmd_quit_.load()) {
+    OpenCommand cmd;
+    {
+      std::unique_lock<std::mutex> lock(cmd_mu_);
+      cmd_cv_.wait(lock, [this] { return cmd_quit_.load() || !cmd_q_.empty(); });
+      if (cmd_quit_.load()) break;
+      cmd = std::move(cmd_q_.back());
+      cmd_q_.clear();  // Coalesce superseded open/close commands.
+    }
+    if (cmd.gen != open_gen_.load()) continue;
+    if (cmd.is_close) {
+      close();
+    } else {
+      open_internal(
+          cmd.uri.c_str(),
+          cmd.headers.empty() ? nullptr : cmd.headers.c_str(),
+          cmd.start_at_us,
+          cmd.auto_play,
+          cmd.gen);
+    }
+  }
+}
+
+int32_t PlayerEngine::open_async(
     const char* uri,
     const char* headers_crlf,
     int64_t start_at_us,
@@ -166,8 +256,50 @@ int32_t PlayerEngine::open(
     set_state(DW_STATE_ERROR, "Empty media URI");
     return -1;
   }
+  const uint64_t gen = open_gen_.fetch_add(1) + 1;
+  abort_req_.store(true);  // Interrupt any in-flight blocking avformat_open_input immediately.
+  set_state(DW_STATE_OPENING, uri);
+  {
+    std::lock_guard<std::mutex> lock(cmd_mu_);
+    cmd_q_.clear();
+    OpenCommand cmd;
+    cmd.gen = gen;
+    cmd.uri = uri;
+    if (headers_crlf) cmd.headers = headers_crlf;
+    cmd.start_at_us = start_at_us;
+    cmd.auto_play = auto_play;
+    cmd_q_.push_back(std::move(cmd));
+  }
+  cmd_cv_.notify_one();
+  return 0;
+}
+
+int32_t PlayerEngine::open(
+    const char* uri,
+    const char* headers_crlf,
+    int64_t start_at_us,
+    int32_t auto_play) {
+  const uint64_t gen = open_gen_.fetch_add(1) + 1;
+  return open_internal(uri, headers_crlf, start_at_us, auto_play, gen);
+}
+
+int32_t PlayerEngine::open_internal(
+    const char* uri,
+    const char* headers_crlf,
+    int64_t start_at_us,
+    int32_t auto_play,
+    uint64_t expected_gen) {
+  if (!uri || uri[0] == '\0') {
+    events_.push(DW_EVENT_FATAL_ERROR, -1, 0, "Empty media URI");
+    set_state(DW_STATE_ERROR, "Empty media URI");
+    return -1;
+  }
 
   std::lock_guard<std::mutex> api_lock(api_mu_);
+  if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
+    return 0;
+  }
+
   stop_session_locked();
 
   abort_req_.store(false);
@@ -175,6 +307,7 @@ int32_t PlayerEngine::open(
   seek_req_.store(false);
   video_eof_.store(false);
   audio_eof_.store(false);
+  hdr_format_.store(DW_HDR_NONE);
   events_.clear();
   frame_buf_.clear();
   {
@@ -214,6 +347,9 @@ int32_t PlayerEngine::open(
   av_dict_free(&opts);
   if (ret < 0) {
     open_deadline_ms_.store(0);
+    if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
+      return 0;  // Canceled by newer open/close.
+    }
     const std::string err = "Open failed: " + av_err_string(ret);
     set_state(DW_STATE_ERROR, err);
     events_.push(DW_EVENT_FATAL_ERROR, ret, 0, err);
@@ -224,10 +360,18 @@ int32_t PlayerEngine::open(
   open_deadline_ms_.store(0);
   if (ret < 0) {
     avformat_close_input(&fmt);
+    if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
+      return 0;
+    }
     const std::string err = "Stream probe failed: " + av_err_string(ret);
     set_state(DW_STATE_ERROR, err);
     events_.push(DW_EVENT_FATAL_ERROR, ret, 0, err);
     return ret;
+  }
+
+  if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
+    avformat_close_input(&fmt);
+    return 0;
   }
 
   fmt_ctx_ = fmt;
@@ -237,7 +381,6 @@ int32_t PlayerEngine::open(
                           : 0;
   duration_us_.store(dur);
 
-  // Enumerate tracks & pick defaults.
   std::vector<dw_track_info_t> extracted = extract_tracks(fmt);
   int32_t v_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
   int32_t a_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, v_idx, nullptr, 0);
@@ -273,40 +416,40 @@ int32_t PlayerEngine::open(
   }
   events_.push(DW_EVENT_TRACKS_CHANGED, static_cast<int32_t>(tracks_.size()), 0, "");
 
-  // Open decoders.
-  {
-    std::lock_guard<std::mutex> dl(dec_mu_);
-    if (v_idx >= 0) {
-      const bool allow_hw = hw_mode_.load() != DW_HW_FORCE_SW;
-      if (!open_decoder_for_stream(v_idx, AVMEDIA_TYPE_VIDEO, &video_ctx_, &video_hw_, allow_hw)) {
-        stop_session_locked();
-        const std::string err = "Failed to open video decoder";
-        set_state(DW_STATE_ERROR, err);
-        events_.push(DW_EVENT_FATAL_ERROR, -4, 0, err);
-        return -4;
-      }
-      std::lock_guard<std::mutex> il(info_mu_);
-      update_video_info_locked(fmt->streams[v_idx], video_ctx_, video_hw_, nullptr);
+  // Open decoders under their independent per-stream locks.
+  if (v_idx >= 0) {
+    std::lock_guard<std::mutex> vl(video_dec_mu_);
+    const bool allow_hw = hw_mode_.load() != DW_HW_FORCE_SW;
+    if (!open_decoder_for_stream(v_idx, AVMEDIA_TYPE_VIDEO, &video_ctx_, &video_hw_, allow_hw)) {
+      stop_session_locked();
+      const std::string err = "Failed to open video decoder";
+      set_state(DW_STATE_ERROR, err);
+      events_.push(DW_EVENT_FATAL_ERROR, -4, 0, err);
+      return -4;
     }
+    const bool zero_copy = gpu_surface_enabled_.load() && video_hw_.is_hardware;
+    std::lock_guard<std::mutex> il(info_mu_);
+    update_video_info_locked(fmt->streams[v_idx], video_ctx_, video_hw_, nullptr, zero_copy);
+  }
 
-    if (a_idx >= 0) {
-      if (!open_decoder_for_stream(a_idx, AVMEDIA_TYPE_AUDIO, &audio_ctx_, nullptr, false)) {
-        events_.push(DW_EVENT_WARNING, -5, 0, "Audio decoder unavailable; continuing muted");
-        has_audio_stream_.store(false);
-        audio_stream_idx_.store(-1);
-      }
+  if (a_idx >= 0) {
+    std::lock_guard<std::mutex> al(audio_dec_mu_);
+    if (!open_decoder_for_stream(a_idx, AVMEDIA_TYPE_AUDIO, &audio_ctx_, nullptr, false)) {
+      events_.push(DW_EVENT_WARNING, -5, 0, "Audio decoder unavailable; continuing muted");
+      has_audio_stream_.store(false);
+      audio_stream_idx_.store(-1);
     }
+  }
 
-    if (s_idx >= 0) {
-      if (!open_decoder_for_stream(s_idx, AVMEDIA_TYPE_SUBTITLE, &sub_ctx_, nullptr, false)) {
-        events_.push(DW_EVENT_WARNING, -6, 0, "Default subtitle decoder unavailable");
-        sub_stream_idx_.store(-1);
-      }
+  if (s_idx >= 0) {
+    std::lock_guard<std::mutex> sl(sub_dec_mu_);
+    if (!open_decoder_for_stream(s_idx, AVMEDIA_TYPE_SUBTITLE, &sub_ctx_, nullptr, false)) {
+      events_.push(DW_EVENT_WARNING, -6, 0, "Default subtitle decoder unavailable");
+      sub_stream_idx_.store(-1);
     }
   }
   events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, 0, "");
 
-  // Optional initial seek.
   const int64_t initial_pts = clamp_nonneg(start_at_us);
   if (initial_pts > 0) {
     const int64_t seek_ts = av_rescale_q(initial_pts, AVRational{1, 1000000}, AV_TIME_BASE_Q);
@@ -332,6 +475,7 @@ int32_t PlayerEngine::open(
     wasapi_sink_.set_paused(!should_play);
   }
 #endif
+  events_.push(DW_EVENT_OPENED, 0, initial_pts, "");
   set_state(should_play ? DW_STATE_PLAYING : DW_STATE_PAUSED);
 
   start_threads();
@@ -365,7 +509,16 @@ bool PlayerEngine::open_decoder_for_stream(
   if (media_type == AVMEDIA_TYPE_VIDEO) {
     ctx->thread_count = 0;  // auto
     if (allow_hw && out_hw) {
-      *out_hw = try_init_hw_backend(decoder, static_cast<dw_hw_mode_t>(hw_mode_.load()));
+      AVBufferRef* shared_dev = nullptr;
+      AVHWDeviceType shared_type = AV_HWDEVICE_TYPE_NONE;
+#ifdef _WIN32
+      if (gpu_surface_enabled_.load() && d3d11_renderer_ && d3d11_renderer_->hw_device_ctx()) {
+        shared_dev = d3d11_renderer_->hw_device_ctx();
+        shared_type = AV_HWDEVICE_TYPE_D3D11VA;
+      }
+#endif
+      *out_hw = try_init_hw_backend(
+          decoder, static_cast<dw_hw_mode_t>(hw_mode_.load()), shared_dev, shared_type);
       if (out_hw->is_hardware && out_hw->device_ctx) {
         ctx->hw_device_ctx = av_buffer_ref(out_hw->device_ctx);
       }
@@ -374,7 +527,6 @@ bool PlayerEngine::open_decoder_for_stream(
 
   int err = avcodec_open2(ctx, decoder, nullptr);
   if (err < 0 && out_hw && out_hw->is_hardware) {
-    // Automatic fallback to software decoding.
     out_hw->release();
     if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
     err = avcodec_open2(ctx, decoder, nullptr);
@@ -394,7 +546,8 @@ void PlayerEngine::update_video_info_locked(
     const AVStream* vstream,
     const AVCodecContext* vctx,
     const HwBackendChoice& hw,
-    const AVFrame* frame) {
+    const AVFrame* frame,
+    bool gpu_zero_copy) {
   if (!vstream || !vstream->codecpar) return;
   const AVCodecParameters* par = vstream->codecpar;
 
@@ -404,6 +557,7 @@ void PlayerEngine::update_video_info_locked(
   video_info_.bit_depth = detect_bit_depth(par);
 
   const dw_hdr_format_t hdr = detect_hdr_format(vstream, frame);
+  hdr_format_.store(static_cast<int32_t>(hdr));
   video_info_.hdr_format = static_cast<int32_t>(hdr);
   video_info_.is_software_decode = hw.is_hardware ? 0 : 1;
 
@@ -415,12 +569,23 @@ void PlayerEngine::update_video_info_locked(
                                : avcodec_get_name(par->codec_id);
   std::snprintf(video_info_.decoder_label, sizeof(video_info_.decoder_label), "%s", codec_name);
 
-  if (hw.is_hardware) {
+  if (hw.is_hardware && gpu_zero_copy) {
+    std::snprintf(
+        video_info_.pipeline_label,
+        sizeof(video_info_.pipeline_label),
+        "Dongwen Core · %s GPU Zero-Copy",
+        hw.label.c_str());
+  } else if (hw.is_hardware) {
     std::snprintf(
         video_info_.pipeline_label,
         sizeof(video_info_.pipeline_label),
         "Dongwen Core · %s HW",
         hw.label.c_str());
+  } else if (gpu_surface_enabled_.load()) {
+    std::snprintf(
+        video_info_.pipeline_label,
+        sizeof(video_info_.pipeline_label),
+        "Dongwen Core · SW + GPU");
   } else {
     std::snprintf(
         video_info_.pipeline_label,
@@ -447,6 +612,9 @@ void PlayerEngine::stop_threads() {
   audio_q_.abort();
   sub_q_.abort();
   pause_cv_.notify_all();
+#ifdef _WIN32
+  if (native_audio_enabled_) wasapi_sink_.flush();
+#endif
 
   if (demux_thread_.joinable()) demux_thread_.join();
   if (video_thread_.joinable()) video_thread_.join();
@@ -458,11 +626,17 @@ void PlayerEngine::stop_session_locked() {
   stop_threads();
 
   {
-    std::lock_guard<std::mutex> dl(dec_mu_);
+    std::lock_guard<std::mutex> vl(video_dec_mu_);
     if (video_ctx_) avcodec_free_context(&video_ctx_);
-    if (audio_ctx_) avcodec_free_context(&audio_ctx_);
-    if (sub_ctx_) avcodec_free_context(&sub_ctx_);
     video_hw_.release();
+  }
+  {
+    std::lock_guard<std::mutex> al(audio_dec_mu_);
+    if (audio_ctx_) avcodec_free_context(&audio_ctx_);
+  }
+  {
+    std::lock_guard<std::mutex> sl(sub_dec_mu_);
+    if (sub_ctx_) avcodec_free_context(&sub_ctx_);
   }
 
   video_q_.clear();
@@ -482,6 +656,8 @@ void PlayerEngine::stop_session_locked() {
 }
 
 void PlayerEngine::close() {
+  open_gen_.fetch_add(1);
+  abort_req_.store(true);
   std::lock_guard<std::mutex> api_lock(api_mu_);
   stop_session_locked();
   frame_buf_.clear();
@@ -568,6 +744,7 @@ int32_t PlayerEngine::seek(int64_t position_us) {
 
 int32_t PlayerEngine::set_rate(double rate) {
   clock_.set_rate(rate);
+  pause_cv_.notify_all();
   return 0;
 }
 
@@ -597,6 +774,7 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
       active_sub_text_.clear();
       active_sub_start_us_ = 0;
       active_sub_end_us_ = 0;
+      pending_subs_.clear();
       events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, clock_.now_us(), "");
       return 0;
     }
@@ -606,21 +784,24 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
       return -2;
     }
 
-    std::lock_guard<std::mutex> dl(dec_mu_);
-    AVCodecContext* new_ctx = nullptr;
-    if (!open_decoder_for_stream(stream_index, AVMEDIA_TYPE_SUBTITLE, &new_ctx, nullptr, false)) {
-      return -3;
+    {
+      std::lock_guard<std::mutex> dl(sub_dec_mu_);
+      AVCodecContext* new_ctx = nullptr;
+      if (!open_decoder_for_stream(stream_index, AVMEDIA_TYPE_SUBTITLE, &new_ctx, nullptr, false)) {
+        return -3;
+      }
+      if (sub_ctx_) avcodec_free_context(&sub_ctx_);
+      sub_ctx_ = new_ctx;
+      sub_tb_ = fmt_ctx_->streams[stream_index]->time_base;
+      sub_stream_idx_.store(stream_index);
+      sub_q_.flush(true);
     }
-    if (sub_ctx_) avcodec_free_context(&sub_ctx_);
-    sub_ctx_ = new_ctx;
-    sub_tb_ = fmt_ctx_->streams[stream_index]->time_base;
-    sub_stream_idx_.store(stream_index);
-    sub_q_.flush(true);
     {
       std::lock_guard<std::mutex> sl(sub_mu_);
       active_sub_text_.clear();
       active_sub_start_us_ = 0;
       active_sub_end_us_ = 0;
+      pending_subs_.clear();
     }
     events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, clock_.now_us(), "");
     return 0;
@@ -633,7 +814,7 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
       return -2;
     }
     {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(audio_dec_mu_);
       AVCodecContext* new_ctx = nullptr;
       if (!open_decoder_for_stream(stream_index, AVMEDIA_TYPE_AUDIO, &new_ctx, nullptr, false)) {
         return -3;
@@ -645,7 +826,6 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
       has_audio_stream_.store(true);
       audio_q_.flush(true);
     }
-    // Gentle resync to keep new audio track aligned with current position.
     seek(clock_.now_us());
     return 0;
   }
@@ -725,17 +905,21 @@ int32_t PlayerEngine::capture_low_res_rgba(
     int32_t th,
     uint8_t* out_rgba,
     int32_t buf_bytes) const {
+#ifdef _WIN32
+  if (gpu_surface_enabled_.load() && d3d11_renderer_) {
+    const int32_t rc = d3d11_renderer_->capture_low_res_rgba(tw, th, out_rgba, buf_bytes);
+    if (rc != 0) return rc;
+  }
+#endif
   return frame_buf_.capture_low_res(tw, th, out_rgba, buf_bytes);
 }
 
 void PlayerEngine::sync_subtitle_clock(int64_t clock_pts_us) {
   std::lock_guard<std::mutex> sl(sub_mu_);
-  // Drop stale pending cues that already passed.
   while (!pending_subs_.empty() && pending_subs_.front().end_us > 0 &&
          clock_pts_us > pending_subs_.front().end_us) {
     pending_subs_.pop_front();
   }
-  // Activate next cue once clock enters its display window.
   if (!pending_subs_.empty() && clock_pts_us >= pending_subs_.front().start_us) {
     const SubtitleCue cue = pending_subs_.front();
     pending_subs_.pop_front();
@@ -820,27 +1004,26 @@ void PlayerEngine::video_loop() {
   int sws_dst_h = 0;
   bool first_frame_shown = false;
   bool info_refreshed_from_frame = false;
+  int dropped_streak = 0;
 
   while (!quit_req_.load()) {
     QueuedPacket q{};
     if (!video_q_.pop(&q, true)) continue;
 
     if (q.is_flush) {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(video_dec_mu_);
       if (video_ctx_) avcodec_flush_buffers(video_ctx_);
       first_frame_shown = false;
+      dropped_streak = 0;
       continue;
     }
 
     if (q.is_eof) {
-      // Drain decoder.
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(video_dec_mu_);
       if (video_ctx_) avcodec_send_packet(video_ctx_, nullptr);
     } else {
-      std::lock_guard<std::mutex> dl(dec_mu_);
-      if (video_ctx_) {
-        avcodec_send_packet(video_ctx_, q.pkt);
-      }
+      std::lock_guard<std::mutex> dl(video_dec_mu_);
+      if (video_ctx_) avcodec_send_packet(video_ctx_, q.pkt);
       av_packet_free(&q.pkt);
     }
 
@@ -848,7 +1031,7 @@ void PlayerEngine::video_loop() {
       int recv = AVERROR(EAGAIN);
       AVPixelFormat hw_fmt = AV_PIX_FMT_NONE;
       {
-        std::lock_guard<std::mutex> dl(dec_mu_);
+        std::lock_guard<std::mutex> dl(video_dec_mu_);
         if (!video_ctx_) break;
         hw_fmt = video_hw_.pix_fmt;
         recv = avcodec_receive_frame(video_ctx_, raw);
@@ -865,24 +1048,14 @@ void PlayerEngine::video_loop() {
       }
       if (recv < 0) break;
 
-      AVFrame* src = raw;
-      if (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt) {
-        av_frame_unref(sw_frame);
-        if (av_hwframe_transfer_data(sw_frame, raw, 0) < 0) {
-          av_frame_unref(raw);
-          continue;
-        }
-        sw_frame->pts = raw->pts;
-        sw_frame->best_effort_timestamp = raw->best_effort_timestamp;
-        src = sw_frame;
-      }
-
       if (!info_refreshed_from_frame) {
         const int32_t v_idx = video_stream_idx_.load();
-        std::lock_guard<std::mutex> dl(dec_mu_);
+        std::lock_guard<std::mutex> vl(video_dec_mu_);
         std::lock_guard<std::mutex> il(info_mu_);
         if (fmt_ctx_ && v_idx >= 0 && static_cast<unsigned int>(v_idx) < fmt_ctx_->nb_streams) {
-          update_video_info_locked(fmt_ctx_->streams[v_idx], video_ctx_, video_hw_, raw);
+          const bool zero_copy = gpu_surface_enabled_.load() &&
+                                 (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt);
+          update_video_info_locked(fmt_ctx_->streams[v_idx], video_ctx_, video_hw_, raw, zero_copy);
           events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, 0, "");
         }
         info_refreshed_from_frame = true;
@@ -903,53 +1076,100 @@ void PlayerEngine::video_loop() {
         video_seek_floor_us_.store(0);
       }
 
-      // Convert frame to packed RGBA8888.
-      const AVPixelFormat src_fmt = normalize_legacy_pix_fmt(static_cast<AVPixelFormat>(src->format));
-      int dst_w = 0;
-      int dst_h = 0;
-      compute_output_dims(src->width, src->height, config_.max_output_width, config_.max_output_height,
-                          &dst_w, &dst_h);
-
-      if (!sws || sws_src_w != src->width || sws_src_h != src->height ||
-          sws_src_fmt != src_fmt || sws_dst_w != dst_w || sws_dst_h != dst_h) {
-        if (sws) sws_freeContext(sws);
-        sws = sws_getContext(
-            src->width, src->height, src_fmt,
-            dst_w, dst_h, AV_PIX_FMT_RGBA,
-            SWS_BILINEAR, nullptr, nullptr, nullptr);
-        sws_src_w = src->width;
-        sws_src_h = src->height;
-        sws_src_fmt = src_fmt;
-        sws_dst_w = dst_w;
-        sws_dst_h = dst_h;
-        av_frame_unref(rgba);
-        rgba->format = AV_PIX_FMT_RGBA;
-        rgba->width = dst_w;
-        rgba->height = dst_h;
-        av_frame_get_buffer(rgba, 32);
-      }
-
-      // Pace against master clock (after displaying the very first frame for instant preview).
+      // Smart A/V sync pacing + late-frame dropping (prevents progressive drift on heavy 4K streams).
       if (first_frame_shown) {
         while (!quit_req_.load() && !seek_req_.load() && q.serial == video_q_.serial()) {
           if (paused_.load()) {
             std::unique_lock<std::mutex> pl(pause_mu_);
-            pause_cv_.wait_for(pl, std::chrono::milliseconds(25));
+            pause_cv_.wait_for(pl, std::chrono::milliseconds(30));
             continue;
           }
           const int64_t diff_us = pts_us - clock_.now_us();
-          if (diff_us <= 4000) break;
-          const int64_t sleep_us = std::min<int64_t>(diff_us - 2000, 15000);
-          std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+          if (diff_us <= 3000) break;
+          const int64_t wait_us = std::min<int64_t>(diff_us - 1500, 15000);
+          std::unique_lock<std::mutex> pl(pause_mu_);
+          pause_cv_.wait_for(pl, std::chrono::microseconds(wait_us));
+        }
+
+        if (!paused_.load() && q.serial == video_q_.serial()) {
+          const int64_t lag_us = clock_.now_us() - pts_us;
+          if (lag_us > 80000 && dropped_streak < 5) {
+            ++dropped_streak;
+            av_frame_unref(raw);
+            continue;
+          }
+          dropped_streak = 0;
         }
       }
 
-      if (sws && q.serial == video_q_.serial()) {
-        sws_scale(sws, src->data, src->linesize, 0, src->height, rgba->data, rgba->linesize);
-        frame_buf_.store(rgba->data[0], rgba->linesize[0], dst_w, dst_h, pts_us);
-        clock_.update_video_fallback(pts_us, clock_.serial());
-        sync_subtitle_clock(pts_us);
-        first_frame_shown = true;
+      if (q.serial != video_q_.serial()) {
+        av_frame_unref(raw);
+        continue;
+      }
+
+      // Fast Path (Windows Commercial Zero-Copy): render straight to shared D3D11 GPU texture!
+      bool rendered_gpu = false;
+#ifdef _WIN32
+      if (gpu_surface_enabled_.load() && d3d11_renderer_) {
+        dw_gpu_surface_info_t ginfo{};
+        const auto hdr_fmt = static_cast<dw_hdr_format_t>(hdr_format_.load());
+        if (d3d11_renderer_->render_frame(raw, hdr_fmt, pts_us, &ginfo)) {
+          rendered_gpu = true;
+          clock_.update_video_fallback(pts_us, clock_.serial());
+          sync_subtitle_clock(pts_us);
+          first_frame_shown = true;
+          notify_frame_ready(ginfo.width, ginfo.height, pts_us, ginfo.frame_seq);
+        }
+      }
+#endif
+
+      // Fallback Path (Linux / Headless CI / no-GPU): software RGBA FrameBuffer + push notify.
+      if (!rendered_gpu) {
+        AVFrame* src = raw;
+        if (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt) {
+          av_frame_unref(sw_frame);
+          if (av_hwframe_transfer_data(sw_frame, raw, 0) < 0) {
+            av_frame_unref(raw);
+            continue;
+          }
+          sw_frame->pts = raw->pts;
+          sw_frame->best_effort_timestamp = raw->best_effort_timestamp;
+          src = sw_frame;
+        }
+
+        const AVPixelFormat src_fmt = normalize_legacy_pix_fmt(static_cast<AVPixelFormat>(src->format));
+        int dst_w = 0;
+        int dst_h = 0;
+        compute_output_dims(src->width, src->height, config_.max_output_width, config_.max_output_height,
+                            &dst_w, &dst_h);
+
+        if (!sws || sws_src_w != src->width || sws_src_h != src->height ||
+            sws_src_fmt != src_fmt || sws_dst_w != dst_w || sws_dst_h != dst_h) {
+          if (sws) sws_freeContext(sws);
+          sws = sws_getContext(
+              src->width, src->height, src_fmt,
+              dst_w, dst_h, AV_PIX_FMT_RGBA,
+              SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+          sws_src_w = src->width;
+          sws_src_h = src->height;
+          sws_src_fmt = src_fmt;
+          sws_dst_w = dst_w;
+          sws_dst_h = dst_h;
+          av_frame_unref(rgba);
+          rgba->format = AV_PIX_FMT_RGBA;
+          rgba->width = dst_w;
+          rgba->height = dst_h;
+          av_frame_get_buffer(rgba, 32);
+        }
+
+        if (sws) {
+          sws_scale(sws, src->data, src->linesize, 0, src->height, rgba->data, rgba->linesize);
+          frame_buf_.store(rgba->data[0], rgba->linesize[0], dst_w, dst_h, pts_us);
+          clock_.update_video_fallback(pts_us, clock_.serial());
+          sync_subtitle_clock(pts_us);
+          first_frame_shown = true;
+          notify_frame_ready(dst_w, dst_h, pts_us, frame_buf_.seq());
+        }
       }
 
       av_frame_unref(raw);
@@ -974,23 +1194,26 @@ void PlayerEngine::audio_loop() {
   AVChannelLayout out_layout{};
   av_channel_layout_default(&out_layout, out_ch);
 
+  AudioTempo tempo(out_rate, out_ch);
   std::vector<int16_t> pcm_buf;
+  std::vector<int16_t> tempo_buf;
 
   while (!quit_req_.load()) {
     QueuedPacket q{};
     if (!audio_q_.pop(&q, true)) continue;
 
     if (q.is_flush) {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(audio_dec_mu_);
       if (audio_ctx_) avcodec_flush_buffers(audio_ctx_);
+      tempo.reset();
       continue;
     }
 
     if (q.is_eof) {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(audio_dec_mu_);
       if (audio_ctx_) avcodec_send_packet(audio_ctx_, nullptr);
     } else {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(audio_dec_mu_);
       if (audio_ctx_) avcodec_send_packet(audio_ctx_, q.pkt);
       av_packet_free(&q.pkt);
     }
@@ -998,7 +1221,7 @@ void PlayerEngine::audio_loop() {
     while (!quit_req_.load()) {
       int recv = AVERROR(EAGAIN);
       {
-        std::lock_guard<std::mutex> dl(dec_mu_);
+        std::lock_guard<std::mutex> dl(audio_dec_mu_);
         if (!audio_ctx_) break;
         recv = avcodec_receive_frame(audio_ctx_, frame);
       }
@@ -1013,9 +1236,13 @@ void PlayerEngine::audio_loop() {
       }
       if (recv < 0) break;
 
-      while (!quit_req_.load() && paused_.load() && !seek_req_.load()) {
+      while (!quit_req_.load() && paused_.load() && !seek_req_.load() && q.serial == audio_q_.serial()) {
         std::unique_lock<std::mutex> pl(pause_mu_);
         pause_cv_.wait_for(pl, std::chrono::milliseconds(25));
+      }
+      if (q.serial != audio_q_.serial()) {
+        av_frame_unref(frame);
+        break;
       }
 
       const int in_rate = frame->sample_rate > 0 ? frame->sample_rate : out_rate;
@@ -1045,7 +1272,6 @@ void PlayerEngine::audio_loop() {
       int64_t pts_us = to_us(frame->pts, audio_tb_);
       if (pts_us < 0) pts_us = clock_.now_us();
 
-      // Exact seek: skip pre-target audio frames.
       const int64_t a_floor = audio_seek_floor_us_.load();
       if (a_floor > 0) {
         if (pts_us + 40000 < a_floor) {
@@ -1056,44 +1282,61 @@ void PlayerEngine::audio_loop() {
       }
 
       if (swr) {
-        const int max_out_samples = av_rescale_rnd(
+        const int max_out_samples = static_cast<int>(av_rescale_rnd(
             swr_get_delay(swr, in_rate) + frame->nb_samples,
-            out_rate, in_rate, AV_ROUND_UP);
+            out_rate, in_rate, AV_ROUND_UP));
         pcm_buf.resize(static_cast<size_t>(std::max(1, max_out_samples)) * out_ch);
         uint8_t* out_planes[1] = {reinterpret_cast<uint8_t*>(pcm_buf.data())};
         const int converted = swr_convert(
             swr, out_planes, max_out_samples,
             const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
         if (converted > 0) {
-          const double gain = volume_.load();
-          const size_t total_samples = static_cast<size_t>(converted) * out_ch;
-          if (std::abs(gain - 1.0) > 0.001) {
-            for (size_t i = 0; i < total_samples; ++i) {
-              const int32_t scaled = static_cast<int32_t>(std::lrint(pcm_buf[i] * gain));
-              pcm_buf[i] = static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
+          const double cur_rate = clock_.rate();
+          tempo.set_rate(cur_rate);
+          tempo.process(pcm_buf.data(), converted, &tempo_buf);
+          const int32_t out_frames = static_cast<int32_t>(tempo_buf.size() / static_cast<size_t>(out_ch));
+          if (out_frames > 0) {
+            const double gain = volume_.load();
+            if (std::abs(gain - 1.0) > 0.001) {
+              for (int16_t& sample : tempo_buf) {
+                const int32_t scaled = static_cast<int32_t>(std::lrint(sample * gain));
+                sample = static_cast<int16_t>(std::clamp(scaled, -32768, 32767));
+              }
             }
-          }
 
-          dw_audio_pcm_callback_t cb = nullptr;
-          void* user = nullptr;
-          {
-            std::lock_guard<std::mutex> cbl(audio_cb_mu_);
-            cb = audio_cb_;
-            user = audio_cb_user_;
-          }
-          if (cb) {
-            cb(pcm_buf.data(), converted, out_ch, out_rate, pts_us, user);
-            if (config_.enable_audio_clock && !paused_.load() && q.serial == audio_q_.serial()) {
-              clock_.update_audio_pts(pts_us, clock_.serial());
-              sync_subtitle_clock(pts_us);
+            dw_audio_pcm_callback_t cb = nullptr;
+            void* user = nullptr;
+            bool is_native = false;
+            {
+              std::lock_guard<std::mutex> cbl(audio_cb_mu_);
+              cb = audio_cb_;
+              user = audio_cb_user_;
+              is_native = native_audio_enabled_;
             }
-          } else {
-            // Headless pacing when no native audio sink is attached yet.
-            const double rate = clock_.rate();
-            const int64_t frame_dur_us = static_cast<int64_t>(
-                (static_cast<double>(converted) * 1000000.0) / (out_rate * rate));
-            if (frame_dur_us > 1000 && !paused_.load()) {
-              std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(frame_dur_us, 25000)));
+            if (cb) {
+              cb(tempo_buf.data(), out_frames, out_ch, out_rate, pts_us, user);
+              if (config_.enable_audio_clock && !paused_.load() && q.serial == audio_q_.serial()) {
+                int64_t sink_latency_us = 0;
+#ifdef _WIN32
+                if (is_native) {
+                  sink_latency_us = wasapi_sink_.buffered_duration_us();
+                }
+#else
+                (void)is_native;
+#endif
+                const int64_t media_latency_us = static_cast<int64_t>(
+                    static_cast<double>(sink_latency_us) * cur_rate);
+                const int64_t heard_pts_us = clamp_nonneg(pts_us - media_latency_us);
+                clock_.update_audio_pts(heard_pts_us, clock_.serial());
+                sync_subtitle_clock(heard_pts_us);
+              }
+            } else {
+              const int64_t frame_dur_us = static_cast<int64_t>(
+                  (static_cast<double>(out_frames) * 1000000.0) / out_rate);
+              if (frame_dur_us > 1000 && !paused_.load()) {
+                std::this_thread::sleep_for(
+                    std::chrono::microseconds(std::min<int64_t>(frame_dur_us, 25000)));
+              }
             }
           }
         }
@@ -1114,7 +1357,7 @@ void PlayerEngine::subtitle_loop() {
     if (!sub_q_.pop(&q, true)) continue;
 
     if (q.is_flush) {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(sub_dec_mu_);
       if (sub_ctx_) avcodec_flush_buffers(sub_ctx_);
       continue;
     }
@@ -1124,7 +1367,7 @@ void PlayerEngine::subtitle_loop() {
     int got_sub = 0;
     int decoded = -1;
     {
-      std::lock_guard<std::mutex> dl(dec_mu_);
+      std::lock_guard<std::mutex> dl(sub_dec_mu_);
       if (sub_ctx_) {
         decoded = avcodec_decode_subtitle2(sub_ctx_, &sub, &got_sub, q.pkt);
       }

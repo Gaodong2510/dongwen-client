@@ -44,17 +44,18 @@ enum EngineKind {
   String get prefValue => name;
 
   static bool get _isMdkRegisteredOnCurrentPlatform =>
-      !kIsWeb && (Platform.isAndroid || Platform.isWindows || Platform.isLinux);
+      !kIsWeb && (Platform.isAndroid || Platform.isLinux);
 
   static bool get _isCoreAvailableOnCurrentPlatform =>
       !kIsWeb && Platform.isWindows;
 
   static List<EngineKind> availableOnCurrentPlatform() {
+    if (!kIsWeb && Platform.isWindows) {
+      // Windows 端纯自研单内核（彻底移除第三方 MDK / MPV 切换入口）
+      return const [EngineKind.core];
+    }
     if (!kIsWeb && Platform.isAndroid) {
       return const [EngineKind.mdk, EngineKind.exo, EngineKind.mpv];
-    }
-    if (!kIsWeb && Platform.isWindows) {
-      return const [EngineKind.core, EngineKind.mpv, EngineKind.mdk];
     }
     if (_isMdkRegisteredOnCurrentPlatform) {
       return const [EngineKind.mpv, EngineKind.mdk];
@@ -64,13 +65,12 @@ enum EngineKind {
   }
 
   static EngineKind resolve(String pref) {
+    if (!kIsWeb && Platform.isWindows) return EngineKind.core;
     final p = pref.toLowerCase().trim();
     if (p == 'core' && _isCoreAvailableOnCurrentPlatform) return EngineKind.core;
     if (p == 'mdk' && _isMdkRegisteredOnCurrentPlatform) return EngineKind.mdk;
     if (p == 'mpv') return EngineKind.mpv;
     if (p == 'exo' && !kIsWeb && Platform.isAndroid) return EngineKind.exo;
-    // auto：Windows 默认优先体验 Dongwen Core，Android 默认 MDK，其他端默认 MPV
-    if (!kIsWeb && Platform.isWindows) return EngineKind.core;
     if (!kIsWeb && Platform.isAndroid) return EngineKind.mdk;
     return EngineKind.mpv;
   }
@@ -2988,8 +2988,8 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     await _core.initialize(
       hwMode: hwMode,
       bufferBudgetMb: settings.bufferSizeMb.clamp(16, 256),
-      maxOutputWidth: 1920,
-      maxOutputHeight: 1080,
+      maxOutputWidth: 0,
+      maxOutputHeight: 0,
     );
 
     _subs.addAll([

@@ -5,7 +5,6 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   dongwen_core
   fvp
-  media_kit_hdr_libs_windows
   url_launcher_windows
   media_kit_hdr
   media_kit_video

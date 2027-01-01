@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define DONGWEN_CORE_ABI_VERSION 1u
+#define DONGWEN_CORE_ABI_VERSION 2u
 
 typedef struct dw_player dw_player_t;
 
@@ -65,13 +65,14 @@ typedef enum dw_event_type {
   DW_EVENT_COMPLETED = 5,
   DW_EVENT_WARNING = 6,
   DW_EVENT_FATAL_ERROR = 7,
+  DW_EVENT_OPENED = 8,
 } dw_event_type_t;
 
 typedef struct dw_config {
   uint32_t abi_version;
   int32_t hw_mode;            /* dw_hw_mode_t */
   int32_t buffer_budget_mb;   /* total demux queue budget, e.g. 64 */
-  int32_t max_output_width;   /* 0 = native resolution */
+  int32_t max_output_width;   /* 0 = native resolution (recommended for GPU zero-copy) */
   int32_t max_output_height;  /* 0 = native resolution */
   int32_t audio_sample_rate;  /* 0 = 48000 */
   int32_t audio_channels;     /* 0 = 2 (stereo) */
@@ -114,7 +115,7 @@ typedef struct dw_event {
 } dw_event_t;
 
 typedef struct dw_frame_view {
-  const uint8_t* data; /* packed RGBA8888 */
+  const uint8_t* data; /* packed RGBA8888 (CPU fallback path) */
   int32_t width;
   int32_t height;
   int32_t stride;
@@ -122,10 +123,17 @@ typedef struct dw_frame_view {
   uint64_t frame_seq;
 } dw_frame_view_t;
 
+typedef struct dw_gpu_surface_info {
+  void* shared_handle; /* Windows DXGI HANDLE (ID3D11Texture2D B8G8R8A8_UNORM) */
+  int32_t width;
+  int32_t height;
+  int64_t pts_us;
+  uint64_t frame_seq;
+} dw_gpu_surface_info_t;
+
 /**
  * Optional native audio output callback.
  * Called on the audio decode thread with interleaved signed 16-bit PCM.
- * Implementations should be non-blocking or write into a ring buffer.
  */
 typedef void (*dw_audio_pcm_callback_t)(
     const int16_t* pcm_samples,
@@ -133,6 +141,18 @@ typedef void (*dw_audio_pcm_callback_t)(
     int32_t channels,
     int32_t sample_rate,
     int64_t pts_us,
+    void* user_data);
+
+/**
+ * Push notification fired immediately on the video thread whenever a new frame
+ * has been presented (either to the zero-copy GPU surface or CPU RGBA buffer).
+ * Eliminates polling loops in platform plugins.
+ */
+typedef void (*dw_frame_ready_callback_t)(
+    int32_t width,
+    int32_t height,
+    int64_t pts_us,
+    uint64_t frame_seq,
     void* user_data);
 
 DW_API uint32_t dw_core_abi_version(void);
@@ -147,21 +167,50 @@ DW_API void dw_player_set_audio_callback(
     dw_audio_pcm_callback_t callback,
     void* user_data);
 
+DW_API void dw_player_set_frame_ready_callback(
+    dw_player_t* player,
+    dw_frame_ready_callback_t callback,
+    void* user_data);
+
 /**
  * Enables or disables the built-in platform native audio output sink
- * (e.g. WASAPI on Windows). Returns 0 on success, -1 if unavailable.
+ * (Event-Driven WASAPI on Windows). Returns 0 on success, -1 if unavailable.
  */
 DW_API int32_t dw_player_enable_native_audio(
     dw_player_t* player,
     int32_t enable);
 
 /**
- * Opens a local file or HTTP(S) media URL.
- * headers_crlf: optional "Key: Value\r\nKey2: Value2\r\n" string (may be NULL).
- * start_at_us: optional initial seek position in microseconds (0 = start).
- * auto_play: 1 to start playing immediately, 0 to pause after preroll.
+ * Enables or disables zero-copy GPU surface output (D3D11 DXGI Shared Handle on Windows).
+ * Returns 0 on success, -1 if no compatible GPU renderer is available (caller may use CPU fallback).
+ */
+DW_API int32_t dw_player_enable_gpu_surface(
+    dw_player_t* player,
+    int32_t enable);
+
+/**
+ * Queries the active GPU shared surface handle & dimensions.
+ * Returns 1 if a rendered GPU surface is ready, 0 if not yet rendered, -1 if disabled.
+ */
+DW_API int32_t dw_player_get_gpu_surface(
+    const dw_player_t* player,
+    dw_gpu_surface_info_t* out_info);
+
+/**
+ * Synchronously opens a local file or HTTP(S) media URL (blocking; suited for CLI/tests).
  */
 DW_API int32_t dw_player_open(
+    dw_player_t* player,
+    const char* uri,
+    const char* headers_crlf,
+    int64_t start_at_us,
+    int32_t auto_play);
+
+/**
+ * Non-blocking open: returns 0 immediately while probing/opening on a background thread.
+ * Emits DW_EVENT_OPENED + DW_EVENT_TRACKS_CHANGED on success or DW_EVENT_FATAL_ERROR on failure.
+ */
+DW_API int32_t dw_player_open_async(
     dw_player_t* player,
     const char* uri,
     const char* headers_crlf,
@@ -198,38 +247,21 @@ DW_API int32_t dw_player_get_video_info(
     const dw_player_t* player,
     dw_video_info_t* out_info);
 
-/**
- * Copies active subtitle UTF-8 text into out_buf (NUL-terminated).
- * Returns length written (excluding NUL), or 0 if no active cue.
- */
 DW_API int32_t dw_player_get_active_subtitle(
     const dw_player_t* player,
     char* out_buf,
     int32_t buf_size);
 
-/**
- * Pops next queued event (non-blocking).
- * Returns 1 if an event was written to out_event, 0 if queue empty.
- */
 DW_API int32_t dw_player_poll_event(
     dw_player_t* player,
     dw_event_t* out_event);
 
-/**
- * Copies the latest decoded RGBA8888 frame into caller-owned buffer.
- * Returns 1 on success, 0 if no frame yet, -1 if buffer too small.
- * If out_meta != NULL, fills width/height/stride/pts_us/frame_seq (data = out_rgba).
- */
 DW_API int32_t dw_player_copy_video_frame(
     const dw_player_t* player,
     uint8_t* out_rgba,
     int32_t buf_bytes,
     dw_frame_view_t* out_meta);
 
-/**
- * Captures a low-resolution RGBA8888 frame (e.g. 256x144) for AI danmaku mask.
- * Returns 1 on success, 0 if no decoded frame available, < 0 on error.
- */
 DW_API int32_t dw_player_capture_low_res_rgba(
     const dw_player_t* player,
     int32_t target_width,
@@ -237,9 +269,6 @@ DW_API int32_t dw_player_capture_low_res_rgba(
     uint8_t* out_rgba,
     int32_t buf_bytes);
 
-/**
- * Returns a human-readable list of hardware decode backends probed on this host.
- */
 DW_API int32_t dw_core_probe_hw_backends(char* out_buf, int32_t buf_size);
 
 #ifdef __cplusplus

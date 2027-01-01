@@ -111,19 +111,23 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
 
-      // 拉取所有媒体库的精选剧照与最新片单（修复第 9 个以后媒体库无封面黑框问题）
+      // 拉取所有媒体库的精选剧照与最新片单后单次批量提交，避免 N 次并发 setState 触发整页卡顿风暴
+      final fetched = <String, List<MediaItem>>{};
       await Future.wait(
         libs.map((lib) async {
           try {
             final list =
                 await adapter.getLatestItems(parentId: lib.id, limit: 12);
-            if (!mounted || widget.appState.sessionEpoch != epoch) return;
             if (list.isNotEmpty) {
-              setState(() => _latestByLib[lib.id] = list);
+              fetched[lib.id] = list;
             }
           } catch (_) {}
         }),
       );
+      if (!mounted || widget.appState.sessionEpoch != epoch) return;
+      if (fetched.isNotEmpty) {
+        setState(() => _latestByLib.addAll(fetched));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {

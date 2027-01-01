@@ -3,7 +3,6 @@
 #include <flutter/standard_method_codec.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -68,7 +67,7 @@ const EncodableMap* AsMap(const EncodableValue* val) {
 
 #ifdef DONGWEN_CORE_HAS_NATIVE
 
-struct FrameData {
+struct CpuFrameHolder {
   std::vector<uint8_t> pixels;
   int32_t width = 0;
   int32_t height = 0;
@@ -78,78 +77,93 @@ struct PlayerSession {
   dw_player_t* handle = nullptr;
   flutter::TextureRegistrar* registrar = nullptr;
   int64_t texture_id = -1;
+  bool gpu_zero_copy = false;
+  std::atomic<bool> closing{false};
+
   std::unique_ptr<flutter::TextureVariant> texture;
-  FlutterDesktopPixelBuffer pixel_buffer{};
+  FlutterDesktopGpuSurfaceDescriptor gpu_desc{};
+  FlutterDesktopPixelBuffer cpu_pixel_buffer{};
 
-  std::mutex frame_mu;
-  std::shared_ptr<FrameData> latest_frame;
+  PlayerSession(dw_player_t* h, flutter::TextureRegistrar* reg, bool use_gpu)
+      : handle(h), registrar(reg), gpu_zero_copy(use_gpu) {
+    if (gpu_zero_copy) {
+      texture = std::make_unique<flutter::TextureVariant>(
+          flutter::GpuSurfaceTexture(
+              kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
+              [this](size_t, size_t) -> const FlutterDesktopGpuSurfaceDescriptor* {
+                if (closing.load() || !handle) return nullptr;
+                dw_gpu_surface_info_t info{};
+                if (dw_player_get_gpu_surface(handle, &info) != 1 ||
+                    !info.shared_handle || info.width <= 0 || info.height <= 0) {
+                  return nullptr;
+                }
+                gpu_desc.struct_size = sizeof(FlutterDesktopGpuSurfaceDescriptor);
+                gpu_desc.handle = info.shared_handle;
+                gpu_desc.width = static_cast<size_t>(info.width);
+                gpu_desc.height = static_cast<size_t>(info.height);
+                gpu_desc.visible_width = static_cast<size_t>(info.width);
+                gpu_desc.visible_height = static_cast<size_t>(info.height);
+                gpu_desc.format = kFlutterDesktopPixelFormatBGRA8888;
+                gpu_desc.release_callback = nullptr;
+                gpu_desc.release_context = nullptr;
+                return &gpu_desc;
+              }));
+    } else {
+      // Headless / no-GPU fallback: on-demand copy inside Flutter's raster callback (zero polling thread).
+      texture = std::make_unique<flutter::TextureVariant>(
+          flutter::PixelBufferTexture(
+              [this](size_t, size_t) -> const FlutterDesktopPixelBuffer* {
+                if (closing.load() || !handle) return nullptr;
+                dw_frame_view_t meta{};
+                const int32_t probe = dw_player_copy_video_frame(handle, nullptr, 0, &meta);
+                if (probe != -1 || meta.width <= 0 || meta.height <= 0) return nullptr;
+                const size_t bytes =
+                    static_cast<size_t>(meta.stride) * static_cast<size_t>(meta.height);
+                auto* holder = new CpuFrameHolder();
+                holder->pixels.resize(bytes);
+                dw_frame_view_t copied{};
+                if (dw_player_copy_video_frame(
+                        handle, holder->pixels.data(), static_cast<int32_t>(bytes), &copied) != 1) {
+                  delete holder;
+                  return nullptr;
+                }
+                holder->width = copied.width;
+                holder->height = copied.height;
+                cpu_pixel_buffer.buffer = holder->pixels.data();
+                cpu_pixel_buffer.width = static_cast<size_t>(holder->width);
+                cpu_pixel_buffer.height = static_cast<size_t>(holder->height);
+                cpu_pixel_buffer.release_context = holder;
+                cpu_pixel_buffer.release_callback = [](void* ctx) {
+                  delete static_cast<CpuFrameHolder*>(ctx);
+                };
+                return &cpu_pixel_buffer;
+              }));
+    }
 
-  std::atomic<bool> stop_pump{false};
-  std::thread pump_thread;
-
-  PlayerSession(dw_player_t* h, flutter::TextureRegistrar* reg) : handle(h), registrar(reg) {
-    texture = std::make_unique<flutter::TextureVariant>(
-        flutter::PixelBufferTexture([this](size_t, size_t) -> const FlutterDesktopPixelBuffer* {
-          std::lock_guard<std::mutex> lock(frame_mu);
-          if (!latest_frame || latest_frame->pixels.empty() ||
-              latest_frame->width <= 0 || latest_frame->height <= 0) {
-            return nullptr;
-          }
-          auto* holder = new std::shared_ptr<FrameData>(latest_frame);
-          pixel_buffer.buffer = (*holder)->pixels.data();
-          pixel_buffer.width = static_cast<size_t>((*holder)->width);
-          pixel_buffer.height = static_cast<size_t>((*holder)->height);
-          pixel_buffer.release_context = holder;
-          pixel_buffer.release_callback = [](void* ctx) {
-            delete static_cast<std::shared_ptr<FrameData>*>(ctx);
-          };
-          return &pixel_buffer;
-        }));
     texture_id = registrar->RegisterTexture(texture.get());
-    pump_thread = std::thread(&PlayerSession::PumpLoop, this);
+    dw_player_set_frame_ready_callback(handle, &PlayerSession::OnFrameReady, this);
   }
 
   ~PlayerSession() {
-    stop_pump.store(true);
-    if (pump_thread.joinable()) pump_thread.join();
-    if (registrar && texture_id >= 0) {
-      registrar->UnregisterTexture(texture_id);
-      texture_id = -1;
-    }
+    closing.store(true);
     if (handle) {
+      dw_player_set_frame_ready_callback(handle, nullptr, nullptr);
       dw_player_close(handle);
       dw_player_destroy(handle);
       handle = nullptr;
     }
   }
 
-  void PumpLoop() {
-    uint64_t last_seq = 0;
-    std::vector<uint8_t> scratch;
-    while (!stop_pump.load()) {
-      dw_frame_view_t meta{};
-      const int32_t probe = dw_player_copy_video_frame(handle, nullptr, 0, &meta);
-      if (probe == -1 && meta.frame_seq > last_seq && meta.width > 0 && meta.height > 0) {
-        const size_t bytes = static_cast<size_t>(meta.stride) * static_cast<size_t>(meta.height);
-        scratch.resize(bytes);
-        dw_frame_view_t copied{};
-        if (dw_player_copy_video_frame(handle, scratch.data(), static_cast<int32_t>(bytes), &copied) == 1) {
-          auto frame = std::make_shared<FrameData>();
-          frame->width = copied.width;
-          frame->height = copied.height;
-          frame->pixels = scratch;
-          {
-            std::lock_guard<std::mutex> lock(frame_mu);
-            latest_frame = std::move(frame);
-          }
-          last_seq = copied.frame_seq;
-          if (registrar && texture_id >= 0) {
-            registrar->MarkTextureFrameAvailable(texture_id);
-          }
-          continue;
-        }
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+  static void OnFrameReady(
+      int32_t /*width*/,
+      int32_t /*height*/,
+      int64_t /*pts_us*/,
+      uint64_t /*frame_seq*/,
+      void* user_data) {
+    auto* self = static_cast<PlayerSession*>(user_data);
+    if (!self || self->closing.load()) return;
+    if (self->registrar && self->texture_id >= 0) {
+      self->registrar->MarkTextureFrameAvailable(self->texture_id);
     }
   }
 };
@@ -164,8 +178,22 @@ class DongwenCorePlugin::Impl {
 
   ~Impl() {
 #ifdef DONGWEN_CORE_HAS_NATIVE
-    std::lock_guard<std::mutex> lock(mu_);
-    sessions_.clear();
+    std::map<int64_t, std::shared_ptr<PlayerSession>> to_close;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      to_close.swap(sessions_);
+    }
+    for (auto& kv : to_close) {
+      auto& s = kv.second;
+      if (!s) continue;
+      s->closing.store(true);
+      if (s->handle) dw_player_set_frame_ready_callback(s->handle, nullptr, nullptr);
+      if (registrar_ && s->texture_id >= 0) {
+        registrar_->UnregisterTexture(s->texture_id);
+        s->texture_id = -1;
+      }
+    }
+    to_close.clear();
 #endif
   }
 
@@ -195,8 +223,9 @@ class DongwenCorePlugin::Impl {
       if (args) {
         cfg.hw_mode = GetInt32Arg(*args, "hwMode", DW_HW_AUTO);
         cfg.buffer_budget_mb = GetInt32Arg(*args, "bufferBudgetMb", 64);
-        cfg.max_output_width = GetInt32Arg(*args, "maxOutputWidth", 1920);
-        cfg.max_output_height = GetInt32Arg(*args, "maxOutputHeight", 1080);
+        // 0 = native resolution (full 4K/2K/1080p on GPU zero-copy).
+        cfg.max_output_width = GetInt32Arg(*args, "maxOutputWidth", 0);
+        cfg.max_output_height = GetInt32Arg(*args, "maxOutputHeight", 0);
       }
       dw_player_t* handle = dw_player_create(&cfg);
       if (!handle) {
@@ -204,14 +233,15 @@ class DongwenCorePlugin::Impl {
         return;
       }
       dw_player_enable_native_audio(handle, 1);
+      const bool gpu_ok = (dw_player_enable_gpu_surface(handle, 1) == 0);
 
-      auto session = std::make_unique<PlayerSession>(handle, registrar_);
+      auto session = std::make_shared<PlayerSession>(handle, registrar_, gpu_ok);
       const int64_t tex_id = session->texture_id;
       int64_t id = 0;
       {
         std::lock_guard<std::mutex> lock(mu_);
         id = next_id_++;
-        sessions_[id] = std::move(session);
+        sessions_[id] = session;
       }
 
       char hw_buf[256]{};
@@ -220,6 +250,7 @@ class DongwenCorePlugin::Impl {
       EncodableMap out;
       out[EncodableValue("playerId")] = EncodableValue(id);
       out[EncodableValue("textureId")] = EncodableValue(tex_id);
+      out[EncodableValue("gpuZeroCopy")] = EncodableValue(gpu_ok);
       out[EncodableValue("version")] = EncodableValue(std::string(dw_core_version_string()));
       out[EncodableValue("hwBackends")] = EncodableValue(std::string(hw_buf));
       result->Success(EncodableValue(out));
@@ -231,21 +262,44 @@ class DongwenCorePlugin::Impl {
       return;
     }
     const int64_t player_id = GetInt64Arg(*args, "playerId", -1);
-    PlayerSession* session = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      auto it = sessions_.find(player_id);
-      if (it != sessions_.end()) session = it->second.get();
-    }
 
     if (method == "dispose") {
-      std::lock_guard<std::mutex> lock(mu_);
-      sessions_.erase(player_id);
+      std::shared_ptr<PlayerSession> session;
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = sessions_.find(player_id);
+        if (it != sessions_.end()) {
+          session = std::move(it->second);
+          sessions_.erase(it);
+        }
+      }
+      if (session) {
+        session->closing.store(true);
+        if (session->handle) {
+          dw_player_set_frame_ready_callback(session->handle, nullptr, nullptr);
+        }
+        const int64_t tex_id = session->texture_id;
+        session->texture_id = -1;
+        if (registrar_ && tex_id >= 0) {
+          // Wait for raster thread to finish using the texture, then teardown threads off the UI thread.
+          registrar_->UnregisterTexture(tex_id, [session]() mutable {
+            std::thread([s = std::move(session)]() mutable { s.reset(); }).detach();
+          });
+        } else {
+          std::thread([s = std::move(session)]() mutable { s.reset(); }).detach();
+        }
+      }
       result->Success(EncodableValue(true));
       return;
     }
 
-    if (!session || !session->handle) {
+    std::shared_ptr<PlayerSession> session;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      auto it = sessions_.find(player_id);
+      if (it != sessions_.end()) session = it->second;
+    }
+    if (!session || !session->handle || session->closing.load()) {
       result->Error("not_found", "Dongwen Core player session not found");
       return;
     }
@@ -255,7 +309,8 @@ class DongwenCorePlugin::Impl {
       const std::string headers = GetStringArg(*args, "headers");
       const int64_t start_us = GetInt64Arg(*args, "startAtUs", 0);
       const bool auto_play = GetBoolArg(*args, "autoPlay", true);
-      const int32_t rc = dw_player_open(
+      // Fully non-blocking async open — zero UI thread freeze!
+      const int32_t rc = dw_player_open_async(
           session->handle,
           uri.c_str(),
           headers.empty() ? nullptr : headers.c_str(),
@@ -266,7 +321,9 @@ class DongwenCorePlugin::Impl {
     }
 
     if (method == "close") {
-      dw_player_close(session->handle);
+      std::thread([s = session]() {
+        if (s->handle) dw_player_close(s->handle);
+      }).detach();
       result->Success(EncodableValue(true));
       return;
     }
@@ -316,26 +373,21 @@ class DongwenCorePlugin::Impl {
       char sub_buf[1024]{};
       const int32_t sub_len = dw_player_get_active_subtitle(
           session->handle, sub_buf, static_cast<int32_t>(sizeof(sub_buf)));
-      snap[EncodableValue("activeSubtitle")] = EncodableValue(sub_len > 0 ? std::string(sub_buf) : std::string());
+      snap[EncodableValue("activeSubtitle")] =
+          EncodableValue(sub_len > 0 ? std::string(sub_buf) : std::string());
 
-      dw_video_info_t vi{};
-      if (dw_player_get_video_info(session->handle, &vi) == 0) {
-        EncodableMap vi_map;
-        vi_map[EncodableValue("width")] = EncodableValue(vi.width);
-        vi_map[EncodableValue("height")] = EncodableValue(vi.height);
-        vi_map[EncodableValue("frameRate")] = EncodableValue(vi.frame_rate);
-        vi_map[EncodableValue("bitDepth")] = EncodableValue(vi.bit_depth);
-        vi_map[EncodableValue("hdrFormat")] = EncodableValue(vi.hdr_format);
-        vi_map[EncodableValue("isSoftwareDecode")] = EncodableValue(vi.is_software_decode != 0);
-        vi_map[EncodableValue("colorInfo")] = EncodableValue(std::string(vi.color_info));
-        vi_map[EncodableValue("decoderLabel")] = EncodableValue(std::string(vi.decoder_label));
-        vi_map[EncodableValue("pipelineLabel")] = EncodableValue(std::string(vi.pipeline_label));
-        snap[EncodableValue("videoInfo")] = EncodableValue(vi_map);
-      }
+      bool video_info_changed = GetBoolArg(*args, "includeVideoInfo", false);
+      bool include_tracks = GetBoolArg(*args, "includeTracks", false);
 
       EncodableList events_list;
       dw_event_t ev{};
       while (dw_player_poll_event(session->handle, &ev) == 1) {
+        if (ev.type == DW_EVENT_VIDEO_INFO_CHANGED || ev.type == DW_EVENT_OPENED) {
+          video_info_changed = true;
+        }
+        if (ev.type == DW_EVENT_TRACKS_CHANGED || ev.type == DW_EVENT_OPENED) {
+          include_tracks = true;
+        }
         EncodableMap em;
         em[EncodableValue("type")] = EncodableValue(ev.type);
         em[EncodableValue("code")] = EncodableValue(ev.code);
@@ -345,7 +397,23 @@ class DongwenCorePlugin::Impl {
       }
       snap[EncodableValue("events")] = EncodableValue(events_list);
 
-      const bool include_tracks = GetBoolArg(*args, "includeTracks", false);
+      if (video_info_changed) {
+        dw_video_info_t vi{};
+        if (dw_player_get_video_info(session->handle, &vi) == 0 && vi.width > 0 && vi.height > 0) {
+          EncodableMap vi_map;
+          vi_map[EncodableValue("width")] = EncodableValue(vi.width);
+          vi_map[EncodableValue("height")] = EncodableValue(vi.height);
+          vi_map[EncodableValue("frameRate")] = EncodableValue(vi.frame_rate);
+          vi_map[EncodableValue("bitDepth")] = EncodableValue(vi.bit_depth);
+          vi_map[EncodableValue("hdrFormat")] = EncodableValue(vi.hdr_format);
+          vi_map[EncodableValue("isSoftwareDecode")] = EncodableValue(vi.is_software_decode != 0);
+          vi_map[EncodableValue("colorInfo")] = EncodableValue(std::string(vi.color_info));
+          vi_map[EncodableValue("decoderLabel")] = EncodableValue(std::string(vi.decoder_label));
+          vi_map[EncodableValue("pipelineLabel")] = EncodableValue(std::string(vi.pipeline_label));
+          snap[EncodableValue("videoInfo")] = EncodableValue(vi_map);
+        }
+      }
+
       if (include_tracks) {
         EncodableList tracks_list;
         const int32_t count = dw_player_get_track_count(session->handle);
@@ -402,7 +470,7 @@ class DongwenCorePlugin::Impl {
 #ifdef DONGWEN_CORE_HAS_NATIVE
   std::mutex mu_;
   int64_t next_id_ = 1;
-  std::map<int64_t, std::unique_ptr<PlayerSession>> sessions_;
+  std::map<int64_t, std::shared_ptr<PlayerSession>> sessions_;
 #endif
 };
 

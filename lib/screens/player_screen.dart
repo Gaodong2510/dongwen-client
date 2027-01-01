@@ -3563,7 +3563,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
           EngineKind.mpv => (!kIsWeb && (Platform.isIOS || Platform.isMacOS))
               ? 'MPV · Metal EDR 硬件 HDR / 杜比直通'
               : 'MPV · libplacebo 专业调色与特效字幕',
-          EngineKind.core => 'Dongwen Core · 自研播放内核（WASAPI + 原生纹理）',
+          EngineKind.core => 'Dongwen Core 2.0 · 自研 GPU 零拷贝影院内核',
         };
 
         return [

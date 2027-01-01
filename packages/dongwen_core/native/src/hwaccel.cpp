@@ -62,10 +62,31 @@ std::string probe_available_hw_backends() {
   return oss.str();
 }
 
-HwBackendChoice try_init_hw_backend(const AVCodec* decoder, dw_hw_mode_t mode) {
+HwBackendChoice try_init_hw_backend(
+    const AVCodec* decoder,
+    dw_hw_mode_t mode,
+    AVBufferRef* shared_device_ctx,
+    AVHWDeviceType shared_device_type) {
   HwBackendChoice choice;
   if (!decoder || mode == DW_HW_FORCE_SW) {
     return choice;
+  }
+
+  // Prefer zero-copy shared GPU device (e.g. D3D11VA device owned by D3D11VideoRenderer).
+  if (shared_device_ctx && shared_device_type != AV_HWDEVICE_TYPE_NONE) {
+    const AVPixelFormat hw_fmt = find_hw_pix_fmt(decoder, shared_device_type);
+    if (hw_fmt != AV_PIX_FMT_NONE) {
+      AVBufferRef* ref = av_buffer_ref(shared_device_ctx);
+      if (ref) {
+        const char* name = av_hwdevice_get_type_name(shared_device_type);
+        choice.type = shared_device_type;
+        choice.pix_fmt = hw_fmt;
+        choice.device_ctx = ref;
+        choice.label = name ? name : "gpu";
+        choice.is_hardware = true;
+        return choice;
+      }
+    }
   }
 
   for (AVHWDeviceType candidate : preferred_hw_types_for_platform()) {

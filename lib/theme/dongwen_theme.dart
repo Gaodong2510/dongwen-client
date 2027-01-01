@@ -192,93 +192,41 @@ class DongwenAtmosphericCanvas extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 1. 底层多段冷暖深邃混合梯度（告别呆板纯黑）
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color(0xFF0A0F1E), // 午夜曜石蓝
-                Color(0xFF12182D), // 丝绒靛蓝
-                Color(0xFF181429), // 烟紫灰韵
-                Color(0xFF0B1422), // 深海青墨
-              ],
-              stops: [0.0, 0.36, 0.72, 1.0],
-            ),
-          ),
-        ),
-        // 2. 左上角极光宝石蓝柔光晕
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: Alignment(-0.88, -0.78),
-              radius: 1.05,
-              colors: [
-                Color(0x362563EB),
-                Color(0x141D4ED8),
-                Colors.transparent,
-              ],
-              stops: [0.0, 0.45, 1.0],
-            ),
-          ),
-        ),
-        // 3. 右中侧暮紫星云柔光晕
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: Alignment(0.95, 0.08),
-              radius: 0.95,
-              colors: [
-                Color(0x2E7C3AED),
-                Color(0x126D28D9),
-                Colors.transparent,
-              ],
-              stops: [0.0, 0.48, 1.0],
-            ),
-          ),
-        ),
-        // 4. 左下角微醺香槟金暖调氛围
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: Alignment(-0.78, 0.92),
-              radius: 0.9,
-              colors: [
-                Color(0x1FD97706),
-                Color(0x0CB45309),
-                Colors.transparent,
-              ],
-              stops: [0.0, 0.46, 1.0],
-            ),
-          ),
-        ),
-        // 5. 右下角微青幽蓝玻璃景深
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: Alignment(0.82, 0.96),
-              radius: 0.85,
-              colors: [
-                Color(0x220891B2),
-                Colors.transparent,
-              ],
-              stops: [0.0, 1.0],
-            ),
-          ),
-        ),
-        // 6. 极细腻磨砂高光薄膜
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0x0AFFFFFF),
-                Color(0x03FFFFFF),
-                Color(0x08FFFFFF),
-              ],
-            ),
+        // 使用单层 RepaintBoundary 缓存精简双层影院渐变背景，消除每帧 6 层全屏 Overdraw
+        const RepaintBoundary(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFF0A0F1E), // 午夜曜石蓝
+                      Color(0xFF12182D), // 丝绒靛蓝
+                      Color(0xFF171428), // 烟紫灰韵
+                      Color(0xFF0B1422), // 深海青墨
+                    ],
+                    stops: [0.0, 0.36, 0.72, 1.0],
+                  ),
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: Alignment(-0.82, -0.74),
+                    radius: 1.15,
+                    colors: [
+                      Color(0x2E2563EB),
+                      Color(0x147C3AED),
+                      Colors.transparent,
+                    ],
+                    stops: [0.0, 0.45, 1.0],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         child,
@@ -521,8 +469,10 @@ class GlassSurface extends StatelessWidget {
     final bg = tint ?? dw.glassTint;
     final border = borderColor ?? dw.hairline;
 
-    final useRealBlur =
-        !kIsWeb && defaultTargetPlatform != TargetPlatform.linux && blur > 0;
+    final useRealBlur = !kIsWeb &&
+        defaultTargetPlatform != TargetPlatform.linux &&
+        defaultTargetPlatform != TargetPlatform.windows &&
+        blur > 0;
 
     final inner = Container(
       padding: padding,

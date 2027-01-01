@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'bindings.dart';
 import 'controller.dart';
 
-/// Platform-plugin backed Dongwen Core session (Flutter Texture + native WASAPI audio).
+/// Platform-plugin backed Dongwen Core v2 session:
+/// - Windows: D3D11VA GPU Zero-Copy (DXGI Shared Handle -> Flutter GpuSurfaceTexture) + Event-Driven WASAPI + WSOLA.
+/// - Zero 50ms UI rebuild storms: polls metadata at 200ms and strictly deduplicates CoreVideoInfo.
 class DongwenCorePlatformPlayer {
   DongwenCorePlatformPlayer({
-    this.pollInterval = const Duration(milliseconds: 50),
+    this.pollInterval = const Duration(milliseconds: 200),
   });
 
   static const MethodChannel _channel = MethodChannel('dongwen_core/player');
@@ -17,16 +19,19 @@ class DongwenCorePlatformPlayer {
 
   int? _playerId;
   int? _textureId;
-  String _version = 'Dongwen Core';
+  bool _gpuZeroCopy = false;
+  String _version = 'Dongwen Core 2.0';
   String _hwBackends = '';
   Timer? _pollTimer;
   bool _polling = false;
   bool _disposed = false;
   bool _tracksDirty = true;
+  bool _videoInfoDirty = true;
 
   DwState _lastState = DwState.idle;
   int _lastDurUs = -1;
   String _lastSub = '';
+  String _lastVideoInfoSig = '';
 
   final _stateCtrl = StreamController<DwState>.broadcast();
   final _playingCtrl = StreamController<bool>.broadcast();
@@ -42,6 +47,7 @@ class DongwenCorePlatformPlayer {
   final _completedCtrl = StreamController<void>.broadcast();
 
   int? get textureId => _textureId;
+  bool get gpuZeroCopy => _gpuZeroCopy;
   String get version => _version;
   String get hwBackends => _hwBackends;
   bool get isReady => _playerId != null && _textureId != null && !_disposed;
@@ -71,8 +77,8 @@ class DongwenCorePlatformPlayer {
   Future<void> initialize({
     DwHwMode hwMode = DwHwMode.auto,
     int bufferBudgetMb = 64,
-    int maxOutputWidth = 1920,
-    int maxOutputHeight = 1080,
+    int maxOutputWidth = 0,
+    int maxOutputHeight = 0,
   }) async {
     if (_disposed) return;
     final res = await _channel.invokeMapMethod<String, dynamic>('create', {
@@ -86,7 +92,8 @@ class DongwenCorePlatformPlayer {
     }
     _playerId = (res['playerId'] as num?)?.toInt();
     _textureId = (res['textureId'] as num?)?.toInt();
-    _version = (res['version'] as String?) ?? 'Dongwen Core';
+    _gpuZeroCopy = res['gpuZeroCopy'] == true;
+    _version = (res['version'] as String?) ?? 'Dongwen Core 2.0';
     _hwBackends = (res['hwBackends'] as String?) ?? '';
     if (_playerId == null || _textureId == null) {
       throw StateError('Dongwen Core failed to allocate player or texture');
@@ -104,6 +111,8 @@ class DongwenCorePlatformPlayer {
     final id = _playerId;
     if (id == null || _disposed) return -1;
     _tracksDirty = true;
+    _videoInfoDirty = true;
+    _lastVideoInfoSig = '';
     final headersBuf = headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
     final rc = await _channel.invokeMethod<int>('open', {
       'playerId': id,
@@ -210,9 +219,11 @@ class DongwenCorePlatformPlayer {
     _polling = true;
     try {
       final wantTracks = forceTracks || _tracksDirty;
+      final wantVi = forceTracks || _videoInfoDirty;
       final snap = await _channel.invokeMapMethod<String, dynamic>('pollSnapshot', {
         'playerId': id,
         'includeTracks': wantTracks,
+        'includeVideoInfo': wantVi,
       });
       if (snap == null || _disposed) return;
 
@@ -221,7 +232,11 @@ class DongwenCorePlatformPlayer {
         _lastState = state;
         _stateCtrl.add(state);
         _playingCtrl.add(state == DwState.playing);
-        _bufferingCtrl.add(state == DwState.opening || state == DwState.buffering || state == DwState.seeking);
+        _bufferingCtrl.add(
+          state == DwState.opening ||
+              state == DwState.buffering ||
+              state == DwState.seeking,
+        );
       }
 
       final posUs = (snap['positionUs'] as num?)?.toInt() ?? 0;
@@ -242,8 +257,9 @@ class DongwenCorePlatformPlayer {
 
       final viRaw = snap['videoInfo'];
       if (viRaw is Map) {
+        _videoInfoDirty = false;
         final vi = Map<String, dynamic>.from(viRaw);
-        _videoInfoCtrl.add(CoreVideoInfo(
+        final info = CoreVideoInfo(
           width: (vi['width'] as num?)?.toInt() ?? 0,
           height: (vi['height'] as num?)?.toInt() ?? 0,
           frameRate: (vi['frameRate'] as num?)?.toDouble() ?? 0,
@@ -253,7 +269,13 @@ class DongwenCorePlatformPlayer {
           colorInfo: (vi['colorInfo'] as String?) ?? '',
           decoderLabel: (vi['decoderLabel'] as String?) ?? '',
           pipelineLabel: (vi['pipelineLabel'] as String?) ?? '',
-        ));
+        );
+        final sig =
+            '${info.width}x${info.height}|${info.frameRate.toStringAsFixed(3)}|${info.colorInfo}|${info.decoderLabel}|${info.pipelineLabel}|${info.isSoftwareDecode}';
+        if (sig != _lastVideoInfoSig) {
+          _lastVideoInfoSig = sig;
+          _videoInfoCtrl.add(info);
+        }
       }
 
       final tracksRaw = snap['tracks'];
@@ -289,8 +311,12 @@ class DongwenCorePlatformPlayer {
           final type = DwEventType.fromValue((e['type'] as num?)?.toInt() ?? 0);
           final msg = (e['message'] as String?) ?? '';
           switch (type) {
+            case DwEventType.opened:
             case DwEventType.tracksChanged:
               _tracksDirty = true;
+              _videoInfoDirty = true;
+            case DwEventType.videoInfoChanged:
+              _videoInfoDirty = true;
             case DwEventType.completed:
               _completedCtrl.add(null);
             case DwEventType.warning:
