@@ -129,7 +129,9 @@ enum DwEventType {
   fatalError(7),
   opened(8),
   titlesChanged(9),
-  chaptersChanged(10);
+  chaptersChanged(10),
+  firstFrameRendered(11),
+  subtitleBitmapUpdated(12);
 
   const DwEventType(this.value);
   final int value;
@@ -341,6 +343,29 @@ final class DwFrameView extends Struct {
   external int frameSeq;
 }
 
+final class DwSubtitleBitmap extends Struct {
+  @Int32()
+  external int canvasWidth;
+
+  @Int32()
+  external int canvasHeight;
+
+  @Int32()
+  external int x;
+
+  @Int32()
+  external int y;
+
+  @Int32()
+  external int width;
+
+  @Int32()
+  external int height;
+
+  @Uint64()
+  external int bitmapSeq;
+}
+
 String decodeFixedUtf8(Array<Uint8> arr, int maxLen) {
   final bytes = <int>[];
   for (var i = 0; i < maxLen; i++) {
@@ -376,6 +401,13 @@ class DongwenCoreBindings {
         playerIsSwapchainActive = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>),
             int Function(Pointer<DwPlayer>)>('dw_player_is_swapchain_active'),
+        playerHasFirstFrame = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>),
+            int Function(Pointer<DwPlayer>)>('dw_player_has_first_frame'),
+        playerSetDisplayHdrCapabilities = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32, Double, Double, Double),
+            int Function(Pointer<DwPlayer>, int, double, double, double)>(
+            'dw_player_set_display_hdr_capabilities'),
         playerSetHdrOutputMode = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Int32),
             int Function(
@@ -486,6 +518,19 @@ class DongwenCoreBindings {
             Int32 Function(Pointer<DwPlayer>, Pointer<Utf8>, Int32),
             int Function(Pointer<DwPlayer>, Pointer<Utf8>, int)>(
             'dw_player_get_active_subtitle'),
+        playerCopyActiveSubtitleBitmap = lib.lookupFunction<
+            Int32 Function(
+              Pointer<DwPlayer>,
+              Pointer<Uint8>,
+              Int32,
+              Pointer<DwSubtitleBitmap>,
+            ),
+            int Function(
+              Pointer<DwPlayer>,
+              Pointer<Uint8>,
+              int,
+              Pointer<DwSubtitleBitmap>,
+            )>('dw_player_copy_active_subtitle_bitmap'),
         playerPollEvent = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Pointer<DwEvent>),
             int Function(Pointer<DwPlayer>, Pointer<DwEvent>)>(
@@ -554,6 +599,9 @@ class DongwenCoreBindings {
   final int Function(Pointer<DwPlayer>, int) playerEnableNativeAudio;
   final int Function(Pointer<DwPlayer>, int, int, int) playerSetViewport;
   final int Function(Pointer<DwPlayer>) playerIsSwapchainActive;
+  final int Function(Pointer<DwPlayer>) playerHasFirstFrame;
+  final int Function(Pointer<DwPlayer>, int, double, double, double)
+      playerSetDisplayHdrCapabilities;
   final int Function(Pointer<DwPlayer>, int) playerSetHdrOutputMode;
   final int Function(Pointer<DwPlayer>, int) playerSetToneMapCurve;
   final int Function(
@@ -598,6 +646,12 @@ class DongwenCoreBindings {
       playerGetVideoInfo;
   final int Function(Pointer<DwPlayer>, Pointer<Utf8>, int)
       playerGetActiveSubtitle;
+  final int Function(
+    Pointer<DwPlayer>,
+    Pointer<Uint8>,
+    int,
+    Pointer<DwSubtitleBitmap>,
+  ) playerCopyActiveSubtitleBitmap;
   final int Function(Pointer<DwPlayer>, Pointer<DwEvent>) playerPollEvent;
   final int Function(
     Pointer<DwPlayer>,

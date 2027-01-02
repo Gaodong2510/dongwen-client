@@ -1,4 +1,4 @@
-name: Build Dongwen Core v3 (Windows HDR Passthrough + DV P5/P8 + Blu-ray ISO)
+name: Build Dongwen Core v3 (Windows + Android + iOS · HDR/DV P5&P8 + PGS + ISO)
 
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           "FFMPEG_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "FFMPEG_ROOT=$root"
 
-      - name: Build and test native dongwen_core.dll v3 (HDR/DV P5&P8 + UDF 2.50 Blu-ray ISO) with MSVC + CTest
+      - name: Build and test native dongwen_core.dll v3 (HDR/DV P5&P8 + PGS Bitmap + UDF 2.50 ISO) with MSVC + CTest
         shell: pwsh
         run: |
           $src = "packages/dongwen_core/native"
@@ -65,7 +65,7 @@ jobs:
           $sampleSrt = "$env:RUNNER_TEMP\sample.srt"
           @"
           1
-          00:00:00,100 --> 00:00:02,000
+          00:00:00,100 --> 00:00:02,500
           你好，Dongwen Core 3.0 Windows!
           "@ | Out-File -FilePath $sampleSrt -Encoding utf8
           & $ffmpegExe -y -hide_banner -loglevel warning `
@@ -79,7 +79,7 @@ jobs:
             -c:s subrip `
             -metadata:s:a:0 language=chi -metadata:s:a:0 title="国语" -disposition:a:0 default `
             -metadata:s:a:1 language=eng -metadata:s:a:1 title="English" -disposition:a:1 0 `
-            -metadata:s:s:0 language=chi -metadata:s:s:0 title="简体中文" -disposition:s:0 default `
+            -metadata:s:s:0 language=chi -metadata:s:s:0 title="简体中文" -disposition:s:0 0 `
             $sampleMkv
           if ($LASTEXITCODE -ne 0) { throw "Sample MKV generation failed" }
 
@@ -103,12 +103,11 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Build Windows Release bundle with Dongwen Core v3 (10-bit HDR SwapChain + DV P5/P8 + ISO, ZERO MDK/MPV)
+      - name: Build Windows Release bundle with Dongwen Core v3 (ZERO MDK/MPV)
         shell: pwsh
         run: |
           flutter build windows --release
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "=== Running cmake_install.cmake directly for diagnostics ==="
             cmake -DBUILD_TYPE=Release -P build/windows/x64/cmake_install.cmake
             throw "flutter build windows failed"
           }
@@ -125,13 +124,272 @@ jobs:
               throw "Legacy third-party kernel binary must NOT be bundled on Windows: $forbidden"
             }
           }
-          Write-Host "OK Pure Dongwen Core v3 Windows bundle (ZERO MDK/MPV/EXO):"
           Get-ChildItem "$releaseDir" -Filter "*.dll" | Select-Object Name, @{N='MB';E={[Math]::Round($_.Length/1MB,2)}}
           Compress-Archive -Path "$releaseDir/*" -DestinationPath Dongwen-Player-Core-windows-x64.zip -Force
-          $zipMb = [Math]::Round((Get-Item "Dongwen-Player-Core-windows-x64.zip").Length / 1MB, 1)
-          Write-Host "Bundle ZIP size: $zipMb MB"
 
       - uses: actions/upload-artifact@v4
         with:
           name: dongwen-player-core-windows-x64
           path: Dongwen-Player-Core-windows-x64.zip
+
+  dongwen-core-android:
+    needs: analyze-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache Android arm64-v8a LGPL FFmpeg 7.1 SDK (16KB page-aligned)
+        id: cache-ffmpeg-android
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-android-sdk
+          key: dongwen-ffmpeg-android-arm64-n7.1.1-16kb-v1
+
+      - name: Build Android arm64-v8a LGPL FFmpeg 7.1 SDK with NDK Clang (16KB page-aligned)
+        if: steps.cache-ffmpeg-android.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$NDK_DIR" ]; then
+            sdkmanager --install "ndk;27.0.12077973"
+            NDK_DIR="$SDK_ROOT/ndk/27.0.12077973"
+          fi
+          echo "Using Android NDK: $NDK_DIR"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64"
+
+          WORK="$RUNNER_TEMP/ffmpeg-src"
+          OUT="$RUNNER_TEMP/ffmpeg-android-sdk"
+          mkdir -p "$WORK" "$OUT/arm64-v8a" "$OUT/jniLibs/arm64-v8a"
+          curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz -o "$WORK/ffmpeg.tar.xz"
+          tar -xf "$WORK/ffmpeg.tar.xz" -C "$WORK"
+          cd "$WORK/ffmpeg-7.1.1"
+
+          # Configure Android unversioned SONAME (libavcodec.so instead of libavcodec.so.61)
+          sed -i 's/SLIBNAME_WITH_MAJOR='\''$(SLIBNAME).$(LIBMAJOR)'\''/SLIBNAME_WITH_MAJOR='\''$(SLIBPREF)$(FULLNAME)$(SLIBSUF)'\''/g' configure
+          sed -i 's/SLIB_INSTALL_NAME='\''$(SLIBNAME_WITH_VERSION)'\''/SLIB_INSTALL_NAME='\''$(SLIBNAME)'\''/g' configure
+          sed -i 's/SLIB_INSTALL_LINKS='\''$(SLIBNAME_WITH_MAJOR) $(SLIBNAME)'\''/SLIB_INSTALL_LINKS=/g' configure
+
+          ./configure \
+            --prefix="$OUT/arm64-v8a" \
+            --enable-cross-compile \
+            --target-os=android \
+            --arch=aarch64 \
+            --cpu=armv8-a \
+            --cc="$TOOLCHAIN/bin/aarch64-linux-android24-clang" \
+            --cxx="$TOOLCHAIN/bin/aarch64-linux-android24-clang++" \
+            --ar="$TOOLCHAIN/bin/llvm-ar" \
+            --nm="$TOOLCHAIN/bin/llvm-nm" \
+            --ranlib="$TOOLCHAIN/bin/llvm-ranlib" \
+            --strip="$TOOLCHAIN/bin/llvm-strip" \
+            --sysroot="$TOOLCHAIN/sysroot" \
+            --enable-shared \
+            --disable-static \
+            --enable-pic \
+            --enable-neon \
+            --enable-asm \
+            --enable-jni \
+            --enable-mediacodec \
+            --disable-programs \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-avfilter \
+            --disable-encoders \
+            --disable-muxers \
+            --extra-cflags="-O3 -fPIC" \
+            --extra-ldflags="-Wl,-z,max-page-size=16384"
+
+          make -j"$(nproc)"
+          make install
+          cp -L "$OUT/arm64-v8a/lib"/lib*.so "$OUT/jniLibs/arm64-v8a/"
+          ls -lh "$OUT/jniLibs/arm64-v8a/"
+
+      - name: Prepare optional Android Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dongwen-release.p12"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/dongwen-release.p12" >> "$GITHUB_ENV"
+          fi
+
+      - run: flutter pub get
+
+      - name: Build Android arm64-v8a Release APK with Dongwen Core v3 (ZERO MDK/MPV/EXO)
+        env:
+          FFMPEG_ANDROID_ROOT: ${{ runner.temp }}/ffmpeg-android-sdk
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          APK="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "$APK"
+
+          BT_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          ZIPALIGN="$BT_DIR/zipalign"
+          APKSIGNER="$BT_DIR/apksigner"
+          "$ZIPALIGN" -f -P 16 4 "$APK" "${APK}.aligned"
+          mv "${APK}.aligned" "$APK"
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && [ -f "${ANDROID_KEYSTORE_PATH:-}" ]; then
+            "$APKSIGNER" sign \
+              --ks "$ANDROID_KEYSTORE_PATH" \
+              --ks-type PKCS12 \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              --min-sdk-version 21 \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              "$APK"
+          fi
+
+          python3 - "$APK" <<'PY'
+          import struct, sys, zipfile
+          apk = sys.argv[1]
+          raw = open(apk, "rb").read()
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              prefix = "lib/arm64-v8a/"
+              for req in (
+                  "libdongwen_core.so",
+                  "libdongwen_core_jni.so",
+                  "libavcodec.so",
+                  "libavformat.so",
+                  "libavutil.so",
+                  "libswresample.so",
+                  "libswscale.so",
+              ):
+                  assert (prefix + req) in names, f"Missing {req} in {apk}"
+              for forbidden in ("libmpv.so", "libmdk.so", "libmediakitandroidhelper.so", "libffmpegJNI.so"):
+                  assert (prefix + forbidden) not in names, f"Forbidden third-party kernel {forbidden} found in {apk}!"
+              for info in z.infolist():
+                  if info.filename.endswith(".so"):
+                      off = info.header_offset
+                      fn_len, ex_len = struct.unpack("<HH", raw[off+26:off+30])
+                      data_off = off + 30 + fn_len + ex_len
+                      assert data_off % 16384 == 0, f"Unaligned .so {info.filename} at {data_off}"
+              avc = z.read(prefix + "libavcodec.so")
+              for codec_sym in (b"truehd", b"dca", b"pgssub"):
+                  assert codec_sym in avc, f"Missing {codec_sym.decode()} decoder in Android libavcodec.so"
+          print("OK Pure Dongwen Core v3 Android arm64 APK verified (16KB-aligned, TrueHD+DTS+PGS, ZERO MDK/MPV/EXO)!")
+          PY
+          cp "$APK" Dongwen-Player-Core-android-arm64.apk
+          ls -lh Dongwen-Player-Core-android-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dongwen-player-core-android-arm64
+          path: Dongwen-Player-Core-android-arm64.apk
+
+  dongwen-core-ios:
+    needs: analyze-and-test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache iOS arm64 LGPL FFmpeg 7.1 static SDK (VideoToolbox + SecureTransport)
+        id: cache-ffmpeg-ios
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-ios-sdk
+          key: dongwen-ffmpeg-ios-arm64-n7.1.1-v1
+
+      - name: Build iOS arm64 LGPL FFmpeg 7.1 static SDK with Xcode iphoneos Clang
+        if: steps.cache-ffmpeg-ios.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC_BIN=$(xcrun --sdk iphoneos -f clang)
+          CXX_BIN=$(xcrun --sdk iphoneos -f clang++)
+          AR_BIN=$(xcrun --sdk iphoneos -f ar)
+          RANLIB_BIN=$(xcrun --sdk iphoneos -f ranlib)
+          STRIP_BIN=$(xcrun --sdk iphoneos -f strip)
+
+          WORK="$RUNNER_TEMP/ffmpeg-ios-src"
+          OUT="$RUNNER_TEMP/ffmpeg-ios-sdk"
+          mkdir -p "$WORK" "$OUT"
+          curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz -o "$WORK/ffmpeg.tar.xz"
+          tar -xf "$WORK/ffmpeg.tar.xz" -C "$WORK"
+          cd "$WORK/ffmpeg-7.1.1"
+
+          CFLAGS_IOS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=15.0 -O3"
+          ./configure \
+            --prefix="$OUT" \
+            --enable-cross-compile \
+            --target-os=darwin \
+            --arch=arm64 \
+            --cpu=armv8-a \
+            --sysroot="$IOS_SDK" \
+            --cc="$CC_BIN" \
+            --cxx="$CXX_BIN" \
+            --ar="$AR_BIN" \
+            --ranlib="$RANLIB_BIN" \
+            --strip="$STRIP_BIN" \
+            --enable-static \
+            --disable-shared \
+            --enable-pic \
+            --enable-neon \
+            --enable-videotoolbox \
+            --enable-audiotoolbox \
+            --enable-securetransport \
+            --disable-programs \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-avfilter \
+            --disable-encoders \
+            --disable-muxers \
+            --extra-cflags="$CFLAGS_IOS" \
+            --extra-cxxflags="$CFLAGS_IOS" \
+            --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=15.0"
+
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          ls -lh "$OUT/lib/"
+
+      - run: flutter config --no-enable-swift-package-manager
+      - run: flutter pub get
+
+      - name: Build iOS arm64 Release unsigned IPA with Dongwen Core v3 (VideoToolbox + Metal 16-bit EDR, ZERO MDK/MPV)
+        env:
+          FFMPEG_IOS_ROOT: ${{ runner.temp }}/ffmpeg-ios-sdk
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign
+          APP="build/ios/iphoneos/Runner.app"
+          test -d "$APP"
+          for forbidden in "Mpv.framework" "mdk.framework" "fvp.framework" "media_kit_video.framework" "media_kit_libs_ios_video.framework"; do
+            if [ -e "$APP/Frameworks/$forbidden" ]; then
+              echo "ERROR: Forbidden third-party framework $forbidden found in iOS app!" >&2
+              exit 1
+            fi
+          done
+          test -d "$APP/Frameworks/dongwen_core.framework" || {
+            echo "Checking static/framework symbol linkage in Runner..."
+            nm -g "$APP/Runner" | grep -q "DongwenCorePlugin"
+          }
+          rm -rf Payload Dongwen-Player-Core-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Dongwen-Player-Core-ios-unsigned.ipa Payload
+          ls -lh Dongwen-Player-Core-ios-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dongwen-player-core-ios-unsigned
+          path: Dongwen-Player-Core-ios-unsigned.ipa

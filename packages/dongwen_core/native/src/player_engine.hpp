@@ -26,9 +26,16 @@ extern "C" {
 #include "hwaccel.hpp"
 #include "iso_bluray.hpp"
 #include "packet_queue.hpp"
+#include "subtitle_bitmap.hpp"
 #ifdef _WIN32
 #include "audio_sink_wasapi.hpp"
 #include "d3d11_video_renderer.hpp"
+#elif defined(__ANDROID__)
+#include "audio_sink_aaudio.hpp"
+#include "egl_gles_video_renderer.hpp"
+#elif defined(__APPLE__)
+#include "audio_sink_audiounit.hpp"
+#include "metal_edr_video_renderer.hpp"
 #endif
 
 namespace dongwen {
@@ -50,6 +57,12 @@ class PlayerEngine {
   int32_t set_presentation_hwnd(void* hwnd, void* monitor_hwnd);
   int32_t set_viewport(int32_t width, int32_t height, int32_t fit_mode);
   int32_t is_swapchain_active() const;
+  int32_t has_first_frame() const { return first_frame_rendered_.load() ? 1 : 0; }
+  int32_t set_display_hdr_capabilities(
+      bool hdr_supported,
+      double max_nits,
+      double min_nits,
+      double sdr_white_nits);
   int32_t set_hdr_output_mode(int32_t hdr_output_mode);
   int32_t set_tone_map_curve(int32_t tone_map_curve);
 
@@ -84,6 +97,10 @@ class PlayerEngine {
   int32_t track_info(int32_t index, dw_track_info_t* out_info) const;
   int32_t video_info(dw_video_info_t* out_info) const;
   int32_t active_subtitle(char* out_buf, int32_t buf_size) const;
+  int32_t copy_active_subtitle_bitmap(
+      uint8_t* out_rgba,
+      int32_t buf_bytes,
+      dw_subtitle_bitmap_t* out_meta) const;
   int32_t poll_event(dw_event_t* out_event);
 
   int32_t copy_video_frame(uint8_t* out_rgba, int32_t buf_bytes, dw_frame_view_t* out_meta) const;
@@ -105,6 +122,21 @@ class PlayerEngine {
     int64_t start_us = 0;
     int64_t end_us = 0;
     std::string text;
+  };
+
+  struct BitmapSubtitleCue {
+    int64_t start_us = 0;
+    int64_t end_us = 0;
+    bool open_ended = false;
+    uint64_t seq = 0;
+    RgbaSubtitleBitmap bmp;
+  };
+
+  struct CachedSubtitlePacket {
+    int32_t stream_index = -1;
+    int64_t pts_us = 0;
+    size_t bytes = 0;
+    AVPacket* pkt = nullptr;
   };
 
   static int interrupt_callback(void* opaque);
@@ -146,6 +178,8 @@ class PlayerEngine {
   void subtitle_loop();
 
   void sync_subtitle_clock(int64_t clock_pts_us);
+  void clear_subtitle_packet_cache_locked();
+  bool replay_cached_subtitle_packets(int32_t stream_index, int64_t around_pts_us);
 
   dw_config_t config_{};
   std::atomic<dw_state_t> state_{DW_STATE_IDLE};
@@ -170,6 +204,11 @@ class PlayerEngine {
   std::atomic<bool> has_audio_stream_{false};
   std::atomic<bool> is_iso_session_{false};
   std::atomic<int32_t> active_title_idx_{0};
+  std::atomic<bool> first_frame_rendered_{false};
+  std::atomic<bool> display_hdr_supported_{false};
+  std::atomic<double> display_max_nits_{203.0};
+  std::atomic<double> display_min_nits_{0.05};
+  std::atomic<double> display_sdr_white_nits_{203.0};
 
   std::atomic<int32_t> video_stream_idx_{-1};
   std::atomic<int32_t> audio_stream_idx_{-1};
@@ -203,6 +242,12 @@ class PlayerEngine {
 #ifdef _WIN32
   WasapiAudioSink wasapi_sink_;
   mutable std::unique_ptr<D3D11VideoRenderer> d3d11_renderer_;
+#elif defined(__ANDROID__)
+  AAudioSink aaudio_sink_;
+  mutable std::unique_ptr<EglGlesVideoRenderer> egl_renderer_;
+#elif defined(__APPLE__)
+  AudioUnitSink audiounit_sink_;
+  mutable std::unique_ptr<MetalEdrVideoRenderer> metal_renderer_;
 #endif
   std::atomic<bool> gpu_surface_enabled_{false};
 
@@ -236,9 +281,16 @@ class PlayerEngine {
   dw_video_info_t video_info_{};
 
   std::string active_sub_text_;
-  int64_t active_sub_start_us_{0};
-  int64_t active_sub_end_us_{0};
+  std::vector<SubtitleCue> active_text_cues_;
   std::deque<SubtitleCue> pending_subs_;
+
+  BitmapSubtitleCue active_sub_bitmap_;
+  std::deque<BitmapSubtitleCue> pending_bitmap_subs_;
+  uint64_t next_sub_bitmap_seq_{1};
+
+  mutable std::mutex sub_cache_mu_;
+  std::deque<CachedSubtitlePacket> sub_pkt_cache_;
+  size_t sub_pkt_cache_bytes_{0};
 
   std::atomic<int64_t> video_seek_floor_us_{0};
   std::atomic<int64_t> audio_seek_floor_us_{0};

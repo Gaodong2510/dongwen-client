@@ -35,7 +35,9 @@ std::vector<AVHWDeviceType> preferred_hw_types_for_platform() {
 #if defined(__APPLE__)
   order.push_back(AV_HWDEVICE_TYPE_VIDEOTOOLBOX);
 #elif defined(__ANDROID__)
-  order.push_back(AV_HWDEVICE_TYPE_MEDIACODEC);
+  // Note: On Android, EglGlesVideoRenderer owns the ANativeWindow via 10-bit BT.2020 PQ EGLSurface
+  // to execute Dolby Vision P5 (IPTPQc2) & P8 RPU shaders; opaque Surface-bound AV_PIX_FMT_MEDIACODEC
+  // cannot share the same ANativeWindow with EGL, so we use multi-threaded ARM64 NEON + GPU EGL shader.
 #elif defined(_WIN32)
   order.push_back(AV_HWDEVICE_TYPE_D3D11VA);
   order.push_back(AV_HWDEVICE_TYPE_DXVA2);

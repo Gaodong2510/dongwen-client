@@ -1653,11 +1653,24 @@ class _DetailScreenState extends State<DetailScreen> {
     ];
     if (metrics.isEmpty && sources.length <= 1) return const SizedBox.shrink();
 
+    final cardTint = dw.isDark
+        ? const Color(0xB813192A)
+        : Colors.white.withValues(alpha: 0.88);
+    final cardBorder = dw.isDark
+        ? Colors.white.withValues(alpha: 0.10)
+        : dw.hairline;
+    final tileFill = dw.isDark
+        ? Colors.white.withValues(alpha: 0.045)
+        : Colors.black.withValues(alpha: 0.035);
+    final tileBorder = dw.isDark
+        ? Colors.white.withValues(alpha: 0.07)
+        : Colors.black.withValues(alpha: 0.06);
+
     return GlassSurface(
       borderRadius: BorderRadius.circular(16),
       blur: 20,
-      tint: Colors.white.withValues(alpha: 0.055),
-      borderColor: Colors.white.withValues(alpha: 0.12),
+      tint: cardTint,
+      borderColor: cardBorder,
       padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1682,10 +1695,10 @@ class _DetailScreenState extends State<DetailScreen> {
                             vertical: 8,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.04),
+                            color: tileFill,
                             borderRadius: BorderRadius.circular(11),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.07),
+                              color: tileBorder,
                               width: 0.5,
                             ),
                           ),

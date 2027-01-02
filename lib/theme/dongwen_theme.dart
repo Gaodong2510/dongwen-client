@@ -474,12 +474,14 @@ class GlassSurface extends StatelessWidget {
         defaultTargetPlatform != TargetPlatform.windows &&
         blur > 0;
 
+    final fallbackBase =
+        dw.isDark ? const Color(0xEB121624) : const Color(0xF2FFFFFF);
+    final resolvedBg = useRealBlur ? bg : Color.alphaBlend(bg, fallbackBase);
+
     final inner = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: useRealBlur
-            ? bg
-            : bg.withValues(alpha: (bg.a * 1.15).clamp(0.82, 0.96)),
+        color: resolvedBg,
         borderRadius: borderRadius,
         border: Border.all(color: border, width: 0.5),
       ),

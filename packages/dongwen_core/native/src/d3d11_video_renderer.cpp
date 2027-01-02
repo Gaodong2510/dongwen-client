@@ -735,6 +735,12 @@ bool D3D11VideoRenderer::set_presentation_hwnd(HWND present_hwnd, HWND monitor_h
       const int32_t ch = std::max<int32_t>(16, rc.bottom - rc.top);
       viewport_w_ = cw;
       viewport_h_ = ch;
+      // Immediately allocate & present an opaque pitch-black DXGI Flip buffer so DWM never exposes the desktop during initial buffering!
+      if (ensure_swapchain_locked(cw, ch, false) && swap_rtv_ && swap_chain_) {
+        const FLOAT black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        device_ctx_->ClearRenderTargetView(swap_rtv_, black);
+        swap_chain_->Present(0, 0);
+      }
     }
     return true;
   }

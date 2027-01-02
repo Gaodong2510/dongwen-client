@@ -182,6 +182,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   String _activeAudioId = '';
   String _activeSubtitleId = 'no';
   List<String> _subtitleLines = const [];
+  EngineSubtitleBitmap? _subtitleBitmap;
   bool _userPickedSubtitle = false;
   int _autoSubAppliedGen = -1;
 
@@ -683,6 +684,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         _chapters = const [];
         _activeTitleIndex = 0;
         _subtitleLines = const [];
+        _subtitleBitmap = null;
         _activeAudioId = '';
         _activeSubtitleId = 'no';
       });
@@ -791,6 +793,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       }),
       eng.subtitleLinesStream.listen((lines) {
         if (mounted) setState(() => _subtitleLines = lines);
+      }),
+      eng.subtitleBitmapStream.listen((bmp) {
+        if (mounted) setState(() => _subtitleBitmap = bmp);
       }),
       eng.videoInfoStream.listen((vi) {
         if (mounted) {
@@ -1190,6 +1195,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _activeExternalSubUrl = null;
       _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
+      _subtitleBitmap = null;
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
@@ -1288,6 +1294,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _activeExternalSubUrl = null;
       _subtitleDelaySec = 0.0;
       _subtitleLines = const [];
+      _subtitleBitmap = null;
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
@@ -2819,16 +2826,66 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Widget _buildSubtitleOverlay(double fontSize, {bool pipCompact = false}) {
+    final bmp = _subtitleBitmap;
     final cleaned = SubtitleHelper.cleanCueLines(_subtitleLines);
     final text = cleaned.join('\n');
-    if (text.isEmpty) return const SizedBox.shrink();
+    if (bmp == null && text.isEmpty) return const SizedBox.shrink();
 
-    final isPhone = MediaQuery.sizeOf(context).shortestSide < 600;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isPhone = screenSize.shortestSide < 600;
     final resolvedSize = pipCompact
         ? 12.0
-        : (isPhone ? fontSize.clamp(14.0, 32.0) : (fontSize * 1.25).clamp(18.0, 44.0));
+        : (isPhone
+            ? fontSize.clamp(14.0, 32.0)
+            : (fontSize * 1.25).clamp(18.0, 44.0));
 
-    return Positioned(
+    Widget? bitmapLayer;
+    if (bmp != null &&
+        bmp.width > 0 &&
+        bmp.height > 0 &&
+        bmp.canvasWidth > 0 &&
+        bmp.canvasHeight > 0) {
+      final videoRect = DanmakuOverlay.computeMaskTargetRect(
+        canvasSize: screenSize,
+        videoWidth: _videoInfo.width > 0 ? _videoInfo.width : bmp.canvasWidth,
+        videoHeight:
+            _videoInfo.height > 0 ? _videoInfo.height : bmp.canvasHeight,
+        videoFit: pipCompact ? BoxFit.contain : _videoFit,
+        maskMatchesViewport: false,
+      );
+      final sx = videoRect.width / bmp.canvasWidth;
+      final sy = videoRect.height / bmp.canvasHeight;
+      final drawW = (bmp.width * sx).clamp(1.0, screenSize.width);
+      final drawH = (bmp.height * sy).clamp(1.0, screenSize.height);
+      final drawLeft = videoRect.left + bmp.x * sx;
+      var drawTop = videoRect.top + bmp.y * sy;
+      if (!pipCompact && _controlsVisible) {
+        final maxBottom = screenSize.height - 96.0;
+        if (drawTop + drawH > maxBottom && drawH < maxBottom) {
+          drawTop = maxBottom - drawH;
+        }
+      }
+      bitmapLayer = Positioned(
+        left: drawLeft,
+        top: drawTop,
+        width: drawW,
+        height: drawH,
+        child: IgnorePointer(
+          child: RawImage(
+            key: const ValueKey('pgs_bitmap_subtitle'),
+            image: bmp.image,
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      );
+    }
+
+    if (text.isEmpty) {
+      return bitmapLayer ?? const SizedBox.shrink();
+    }
+
+    final textLayer = Positioned(
       left: pipCompact ? 8 : 36,
       right: pipCompact ? 8 : 36,
       bottom: pipCompact ? 10 : (_controlsVisible ? 102 : 28),
@@ -2865,6 +2922,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
           ),
         ),
       ),
+    );
+
+    if (bitmapLayer == null) return textLayer;
+    return Stack(
+      fit: StackFit.expand,
+      children: [bitmapLayer, textLayer],
     );
   }
 

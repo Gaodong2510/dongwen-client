@@ -100,6 +100,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final diyLibs = rawLibs.where((l) => l.isDiyLibrary).toList();
       final otherLibs = rawLibs.where((l) => !l.isDiyLibrary).toList();
       final libs = [...diyLibs, ...otherLibs];
+      if (libs.isNotEmpty) {
+        widget.appState.updateCachedLibraries(libs);
+      }
       final cont = results[1] as List<MediaItem>;
       final latest = results[2] as List<MediaItem>;
 
@@ -111,22 +114,31 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
 
-      // 拉取所有媒体库的精选剧照与最新片单后单次批量提交，避免 N 次并发 setState 触发整页卡顿风暴
-      final fetched = <String, List<MediaItem>>{};
-      await Future.wait(
-        libs.map((lib) async {
-          try {
-            final list =
-                await adapter.getLatestItems(parentId: lib.id, limit: 12);
-            if (list.isNotEmpty) {
-              fetched[lib.id] = list;
-            }
-          } catch (_) {}
-        }),
-      );
-      if (!mounted || widget.appState.sessionEpoch != epoch) return;
-      if (fetched.isNotEmpty) {
-        setState(() => _latestByLib.addAll(fetched));
+      // 分两波渐进并发加载：首屏可见的前 4 个频道先完成先上屏，避免单个大归档库拖慢整页海报墙
+      Future<void> loadWave(Iterable<MediaLibrary> waveLibs) async {
+        final waveMap = <String, List<MediaItem>>{};
+        await Future.wait(
+          waveLibs.map((lib) async {
+            try {
+              final list =
+                  await adapter.getLatestItems(parentId: lib.id, limit: 12);
+              if (list.isNotEmpty) {
+                waveMap[lib.id] = list;
+              }
+            } catch (_) {}
+          }),
+        );
+        if (!mounted || widget.appState.sessionEpoch != epoch) return;
+        if (waveMap.isNotEmpty) {
+          setState(() => _latestByLib.addAll(waveMap));
+        }
+      }
+
+      final firstWave = libs.take(4).toList();
+      final secondWave = libs.skip(4).toList();
+      await loadWave(firstWave);
+      if (secondWave.isNotEmpty) {
+        await loadWave(secondWave);
       }
     } catch (e) {
       if (!mounted) return;

@@ -135,6 +135,12 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     throw lastErr ?? Exception('无法连接到媒体服务器');
   }
 
+  // 海报墙/横排列表仅请求轻量核心字段，彻底免除服务端对数百部影片联表序列化 MediaSources/MediaStreams 与长简介的数兆开销
+  static const String _kPosterListFields =
+      'PrimaryImageAspectRatio,Genres,Path,DateCreated';
+  static const String _kHeroStageFields =
+      'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated';
+
   @override
   Future<List<MediaLibrary>> getLibraries() async {
     final resp = await _dio.get<Map<String, dynamic>>(
@@ -145,11 +151,23 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     return raw.whereType<Map>().map((e) {
       final m = Map<String, dynamic>.from(e);
       final id = (m['Id'] ?? '').toString();
+      final imageTags = (m['ImageTags'] is Map)
+          ? Map<String, dynamic>.from(m['ImageTags'] as Map)
+          : const <String, dynamic>{};
+      final primaryTag = imageTags['Primary']?.toString();
       return MediaLibrary(
         id: id,
         name: (m['Name'] ?? '').toString(),
         collectionType: (m['CollectionType'] ?? '').toString(),
-        imageUrl: _buildImageUrl(id, 'Primary', maxWidth: 640),
+        imageUrl: (primaryTag != null && primaryTag.isNotEmpty)
+            ? _buildImageUrl(
+                id,
+                'Primary',
+                tag: primaryTag,
+                maxWidth: 560,
+                quality: 82,
+              )
+            : null,
       );
     }).toList();
   }
@@ -162,8 +180,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         'Limit': limit,
         'Recursive': true,
         'MediaTypes': 'Video',
-        'Fields':
-            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
+        'Fields': _kPosterListFields,
         'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
       },
       options: Options(headers: _authHeaders()),
@@ -180,14 +197,15 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     String? parentId,
     int limit = 20,
   }) async {
+    final isSubLibraryRail = parentId != null && parentId.isNotEmpty;
     final resp = await _dio.get<dynamic>(
       _url('/Users/${profile.userId}/Items/Latest'),
       queryParameters: {
-        if (parentId != null && parentId.isNotEmpty) 'ParentId': parentId,
+        if (isSubLibraryRail) 'ParentId': parentId,
         'Limit': limit,
-        'Fields':
-            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
-        'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
+        'Fields': isSubLibraryRail ? _kPosterListFields : _kHeroStageFields,
+        'EnableImageTypes':
+            isSubLibraryRail ? 'Primary,Backdrop,Thumb' : 'Primary,Backdrop,Thumb,Logo',
       },
       options: Options(headers: _authHeaders()),
     );
@@ -229,9 +247,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         if (searchTerm != null && searchTerm.trim().isNotEmpty)
           'SearchTerm': searchTerm.trim(),
         if (onlyFavorites == true) 'Filters': 'IsFavorite',
-        'Fields':
-            'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path,Taglines,DateCreated',
-        'EnableImageTypes': 'Primary,Backdrop,Thumb,Logo',
+        'Fields': _kPosterListFields,
+        'EnableImageTypes': 'Primary,Backdrop,Thumb',
       },
       options: Options(headers: _authHeaders()),
     );
@@ -271,7 +288,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         queryParameters: {
           'UserId': profile.userId,
           'Limit': limit + 2,
-          'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path',
+          'Fields': _kPosterListFields,
           'EnableImageTypes': 'Primary,Backdrop,Thumb',
         },
         options: Options(headers: _authHeaders()),
@@ -299,7 +316,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
           'Limit': limit + 6,
           'SortBy': 'CommunityRating',
           'SortOrder': 'Descending',
-          'Fields': 'Overview,PrimaryImageAspectRatio,MediaSources,Genres,Path',
+          'Fields': _kPosterListFields,
           'EnableImageTypes': 'Primary,Backdrop,Thumb',
         },
         options: Options(headers: _authHeaders()),
@@ -379,7 +396,7 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
       },
       data: {
         'DeviceProfile': {
-          'Name': 'Dongwen libmpv',
+          'Name': 'Dongwen Core 3.0',
           'MaxStreamingBitrate': 200000000,
           'DirectPlayProfiles': [
             {'Type': 'Video'},
@@ -543,17 +560,25 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
             : null;
 
     String? posterUrl;
+    final seriesPrimaryTag = m['SeriesPrimaryImageTag']?.toString();
     if (imageTags['Primary'] != null) {
       posterUrl = _buildImageUrl(
         id,
         'Primary',
         tag: imageTags['Primary'].toString(),
-        maxWidth: 640,
+        maxWidth: 440,
+        quality: 82,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      posterUrl = _buildImageUrl(seriesId, 'Primary', maxWidth: 640);
-    } else if (backdropTags.isEmpty) {
-      posterUrl = _buildImageUrl(id, 'Primary', maxWidth: 640);
+      posterUrl = _buildImageUrl(
+        seriesId,
+        'Primary',
+        tag: (seriesPrimaryTag != null && seriesPrimaryTag.isNotEmpty)
+            ? seriesPrimaryTag
+            : null,
+        maxWidth: 440,
+        quality: 82,
+      );
     }
 
     String? backdropUrl;
@@ -562,7 +587,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Backdrop/0',
         tag: backdropTags.first.toString(),
-        maxWidth: 1600,
+        maxWidth: 1440,
+        quality: 84,
       );
     } else if (parentBackdropTags.isNotEmpty &&
         m['ParentBackdropItemId'] != null) {
@@ -570,10 +596,16 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         m['ParentBackdropItemId'].toString(),
         'Backdrop/0',
         tag: parentBackdropTags.first.toString(),
-        maxWidth: 1600,
+        maxWidth: 1440,
+        quality: 84,
       );
     } else if (seriesId != null && seriesId.isNotEmpty) {
-      backdropUrl = _buildImageUrl(seriesId, 'Backdrop/0', maxWidth: 1600);
+      backdropUrl = _buildImageUrl(
+        seriesId,
+        'Backdrop/0',
+        maxWidth: 1440,
+        quality: 84,
+      );
     }
 
     String? logoUrl;
@@ -582,7 +614,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         id,
         'Logo',
         tag: imageTags['Logo'].toString(),
-        maxWidth: 1000,
+        maxWidth: 840,
+        quality: 85,
       );
     } else if (m['ParentLogoItemId'] != null &&
         m['ParentLogoImageTag'] != null) {
@@ -590,10 +623,19 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
         m['ParentLogoItemId'].toString(),
         'Logo',
         tag: m['ParentLogoImageTag'].toString(),
-        maxWidth: 1000,
+        maxWidth: 840,
+        quality: 85,
       );
-    } else if (seriesId != null && seriesId.isNotEmpty) {
-      logoUrl = _buildImageUrl(seriesId, 'Logo', maxWidth: 1000);
+    } else if (seriesId != null &&
+        seriesId.isNotEmpty &&
+        m['SeriesLogoImageTag'] != null) {
+      logoUrl = _buildImageUrl(
+        seriesId,
+        'Logo',
+        tag: m['SeriesLogoImageTag'].toString(),
+        maxWidth: 840,
+        quality: 85,
+      );
     }
 
     final taglines = (m['Taglines'] as List?) ?? const [];
@@ -618,7 +660,13 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
             role: (pm['Role'] ?? '').toString(),
             type: (pm['Type'] ?? 'Actor').toString(),
             imageUrl: (pid.isNotEmpty && ptag != null && ptag.isNotEmpty)
-                ? _buildImageUrl(pid, 'Primary', tag: ptag, maxWidth: 360)
+                ? _buildImageUrl(
+                    pid,
+                    'Primary',
+                    tag: ptag,
+                    maxWidth: 280,
+                    quality: 80,
+                  )
                 : null,
           );
         })
@@ -630,7 +678,8 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
             id,
             'Thumb',
             tag: imageTags['Thumb'].toString(),
-            maxWidth: 800,
+            maxWidth: 640,
+            quality: 82,
           )
         : (type == MediaItemType.episode ? posterUrl : (backdropUrl ?? posterUrl));
 
@@ -775,11 +824,12 @@ class EmbyJellyfinAdapter implements MediaServerAdapter {
     String itemId,
     String imageType, {
     String? tag,
-    int maxWidth = 640,
+    int maxWidth = 440,
+    int quality = 82,
   }) {
     final params = <String, String>{
       'maxWidth': '$maxWidth',
-      'quality': '92',
+      'quality': '$quality',
       if (tag != null && tag.isNotEmpty) 'tag': tag,
     };
     final q = params.entries

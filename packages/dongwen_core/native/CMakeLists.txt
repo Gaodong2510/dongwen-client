@@ -25,6 +25,17 @@ if(WIN32)
     src/audio_sink_wasapi.cpp
     src/d3d11_video_renderer.cpp
   )
+elseif(ANDROID)
+  list(APPEND DONGWEN_CORE_SOURCES
+    src/audio_sink_aaudio.cpp
+    src/egl_gles_video_renderer.cpp
+  )
+elseif(APPLE)
+  enable_language(OBJCXX)
+  list(APPEND DONGWEN_CORE_SOURCES
+    src/audio_sink_audiounit.cpp
+    src/metal_edr_video_renderer.mm
+  )
 endif()
 
 if(DONGWEN_CORE_BUILD_SHARED)
@@ -75,6 +86,20 @@ endif()
 
 if(WIN32)
   target_link_libraries(dongwen_core PRIVATE d3d11 dxgi d3dcompiler dwmapi user32 gdi32 ole32 uuid)
+elseif(ANDROID)
+  target_link_libraries(dongwen_core PRIVATE android EGL GLESv3 log dl)
+  target_link_options(dongwen_core PRIVATE "-Wl,-z,max-page-size=16384")
+elseif(APPLE)
+  target_link_libraries(dongwen_core PRIVATE
+    "-framework AudioToolbox"
+    "-framework CoreGraphics"
+    "-framework CoreMedia"
+    "-framework CoreVideo"
+    "-framework Foundation"
+    "-framework Metal"
+    "-framework QuartzCore"
+    "-framework VideoToolbox"
+  )
 endif()
 
 target_link_libraries(dongwen_core PRIVATE Threads::Threads)
@@ -89,6 +114,10 @@ set_target_properties(dongwen_core PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION 3
 )
+if(ANDROID)
+  # Android System.loadLibrary requires plain libdongwen_core.so without versioned SONAME suffix
+  set_target_properties(dongwen_core PROPERTIES NO_SONAME OFF VERSION "" SOVERSION "")
+endif()
 
 if(DONGWEN_CORE_BUILD_TESTS)
   enable_testing()

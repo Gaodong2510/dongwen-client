@@ -105,11 +105,27 @@ PlayerEngine::~PlayerEngine() {
   if (cmd_thread_.joinable()) cmd_thread_.join();
 
   close();
+  {
+    std::lock_guard<std::mutex> cl(sub_cache_mu_);
+    clear_subtitle_packet_cache_locked();
+  }
 #ifdef _WIN32
   wasapi_sink_.stop();
   if (d3d11_renderer_) {
     d3d11_renderer_->shutdown();
     d3d11_renderer_.reset();
+  }
+#elif defined(__ANDROID__)
+  aaudio_sink_.stop();
+  if (egl_renderer_) {
+    egl_renderer_->shutdown();
+    egl_renderer_.reset();
+  }
+#elif defined(__APPLE__)
+  audiounit_sink_.stop();
+  if (metal_renderer_) {
+    metal_renderer_->shutdown();
+    metal_renderer_.reset();
   }
 #endif
 }
@@ -177,6 +193,52 @@ int32_t PlayerEngine::enable_native_audio(bool enable) {
     wasapi_sink_.stop();
     return 0;
   }
+#elif defined(__ANDROID__)
+  if (enable) {
+    const int32_t rate = config_.audio_sample_rate > 0 ? config_.audio_sample_rate : 48000;
+    const int32_t ch = config_.audio_channels > 0 ? config_.audio_channels : 2;
+    if (!aaudio_sink_.start(rate, ch)) return -1;
+    aaudio_sink_.set_paused(paused_.load());
+    std::lock_guard<std::mutex> lock(audio_cb_mu_);
+    audio_cb_ = &AAudioSink::callback_adapter;
+    audio_cb_user_ = &aaudio_sink_;
+    native_audio_enabled_ = true;
+    return 0;
+  } else {
+    {
+      std::lock_guard<std::mutex> lock(audio_cb_mu_);
+      if (native_audio_enabled_) {
+        audio_cb_ = nullptr;
+        audio_cb_user_ = nullptr;
+        native_audio_enabled_ = false;
+      }
+    }
+    aaudio_sink_.stop();
+    return 0;
+  }
+#elif defined(__APPLE__)
+  if (enable) {
+    const int32_t rate = config_.audio_sample_rate > 0 ? config_.audio_sample_rate : 48000;
+    const int32_t ch = config_.audio_channels > 0 ? config_.audio_channels : 2;
+    if (!audiounit_sink_.start(rate, ch)) return -1;
+    audiounit_sink_.set_paused(paused_.load());
+    std::lock_guard<std::mutex> lock(audio_cb_mu_);
+    audio_cb_ = &AudioUnitSink::callback_adapter;
+    audio_cb_user_ = &audiounit_sink_;
+    native_audio_enabled_ = true;
+    return 0;
+  } else {
+    {
+      std::lock_guard<std::mutex> lock(audio_cb_mu_);
+      if (native_audio_enabled_) {
+        audio_cb_ = nullptr;
+        audio_cb_user_ = nullptr;
+        native_audio_enabled_ = false;
+      }
+    }
+    audiounit_sink_.stop();
+    return 0;
+  }
 #else
   (void)enable;
   return -1;
@@ -197,6 +259,52 @@ int32_t PlayerEngine::enable_gpu_surface(bool enable) {
       d3d11_renderer_ = std::move(renderer);
     }
     gpu_surface_enabled_.store(d3d11_renderer_->is_initialized());
+    return gpu_surface_enabled_.load() ? 0 : -1;
+  } else {
+    gpu_surface_enabled_.store(false);
+    return 0;
+  }
+#elif defined(__ANDROID__)
+  if (enable) {
+    if (!egl_renderer_) {
+      auto renderer = std::make_unique<EglGlesVideoRenderer>();
+      if (!renderer->initialize()) {
+        gpu_surface_enabled_.store(false);
+        return -1;
+      }
+      renderer->set_display_hdr_capabilities(
+          display_hdr_supported_.load(),
+          display_max_nits_.load(),
+          display_min_nits_.load(),
+          display_sdr_white_nits_.load());
+      renderer->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(hdr_output_mode_.load()));
+      renderer->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(tone_map_curve_.load()));
+      egl_renderer_ = std::move(renderer);
+    }
+    gpu_surface_enabled_.store(egl_renderer_->is_initialized());
+    return gpu_surface_enabled_.load() ? 0 : -1;
+  } else {
+    gpu_surface_enabled_.store(false);
+    return 0;
+  }
+#elif defined(__APPLE__)
+  if (enable) {
+    if (!metal_renderer_) {
+      auto renderer = std::make_unique<MetalEdrVideoRenderer>();
+      if (!renderer->initialize()) {
+        gpu_surface_enabled_.store(false);
+        return -1;
+      }
+      renderer->set_display_hdr_capabilities(
+          display_hdr_supported_.load(),
+          display_max_nits_.load(),
+          display_min_nits_.load(),
+          display_sdr_white_nits_.load());
+      renderer->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(hdr_output_mode_.load()));
+      renderer->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(tone_map_curve_.load()));
+      metal_renderer_ = std::move(renderer);
+    }
+    gpu_surface_enabled_.store(metal_renderer_->is_initialized());
     return gpu_surface_enabled_.load() ? 0 : -1;
   } else {
     gpu_surface_enabled_.store(false);
@@ -228,6 +336,22 @@ int32_t PlayerEngine::set_presentation_hwnd(void* hwnd, void* monitor_hwnd) {
   const bool ok = d3d11_renderer_->set_presentation_hwnd(
       static_cast<HWND>(hwnd), static_cast<HWND>(monitor_hwnd));
   return ok ? 0 : -1;
+#elif defined(__ANDROID__)
+  (void)monitor_hwnd;
+  if (!egl_renderer_) {
+    if (enable_gpu_surface(true) != 0) return -1;
+  }
+  if (!egl_renderer_) return -1;
+  const bool ok = egl_renderer_->set_native_window(static_cast<ANativeWindow*>(hwnd));
+  return ok ? 0 : -1;
+#elif defined(__APPLE__)
+  (void)monitor_hwnd;
+  if (!metal_renderer_) {
+    if (enable_gpu_surface(true) != 0) return -1;
+  }
+  if (!metal_renderer_) return -1;
+  const bool ok = metal_renderer_->set_metal_layer(hwnd);
+  return ok ? 0 : -1;
 #else
   (void)hwnd;
   (void)monitor_hwnd;
@@ -241,6 +365,16 @@ int32_t PlayerEngine::set_viewport(int32_t width, int32_t height, int32_t fit_mo
   const auto fit = static_cast<dw_video_fit_mode_t>(std::clamp(fit_mode, 0, 4));
   d3d11_renderer_->set_viewport(width, height, fit);
   return 0;
+#elif defined(__ANDROID__)
+  if (!egl_renderer_) return -1;
+  const auto fit = static_cast<dw_video_fit_mode_t>(std::clamp(fit_mode, 0, 4));
+  egl_renderer_->set_viewport(width, height, fit);
+  return 0;
+#elif defined(__APPLE__)
+  if (!metal_renderer_) return -1;
+  const auto fit = static_cast<dw_video_fit_mode_t>(std::clamp(fit_mode, 0, 4));
+  metal_renderer_->set_viewport(width, height, fit);
+  return 0;
 #else
   (void)width;
   (void)height;
@@ -253,9 +387,39 @@ int32_t PlayerEngine::is_swapchain_active() const {
 #ifdef _WIN32
   if (!gpu_surface_enabled_.load() || !d3d11_renderer_) return 0;
   return d3d11_renderer_->is_swapchain_active() ? 1 : 0;
+#elif defined(__ANDROID__)
+  if (!gpu_surface_enabled_.load() || !egl_renderer_) return 0;
+  return egl_renderer_->is_surface_active() ? 1 : 0;
+#elif defined(__APPLE__)
+  if (!gpu_surface_enabled_.load() || !metal_renderer_) return 0;
+  return metal_renderer_->is_layer_active() ? 1 : 0;
 #else
   return 0;
 #endif
+}
+
+int32_t PlayerEngine::set_display_hdr_capabilities(
+    bool hdr_supported,
+    double max_nits,
+    double min_nits,
+    double sdr_white_nits) {
+  display_hdr_supported_.store(hdr_supported);
+  if (max_nits > 50.0) display_max_nits_.store(std::clamp(max_nits, 80.0, 10000.0));
+  if (min_nits > 0.0) display_min_nits_.store(std::clamp(min_nits, 0.0001, 10.0));
+  if (sdr_white_nits > 50.0) display_sdr_white_nits_.store(std::clamp(sdr_white_nits, 80.0, 500.0));
+#ifdef __ANDROID__
+  if (egl_renderer_) {
+    egl_renderer_->set_display_hdr_capabilities(
+        hdr_supported, display_max_nits_.load(), display_min_nits_.load(), display_sdr_white_nits_.load());
+  }
+#elif defined(__APPLE__)
+  if (metal_renderer_) {
+    metal_renderer_->set_display_hdr_capabilities(
+        hdr_supported, display_max_nits_.load(), display_min_nits_.load(), display_sdr_white_nits_.load());
+  }
+#endif
+  events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, clock_.now_us(), "");
+  return 0;
 }
 
 int32_t PlayerEngine::set_hdr_output_mode(int32_t hdr_output_mode) {
@@ -264,6 +428,14 @@ int32_t PlayerEngine::set_hdr_output_mode(int32_t hdr_output_mode) {
 #ifdef _WIN32
   if (d3d11_renderer_) {
     d3d11_renderer_->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(clamped));
+  }
+#elif defined(__ANDROID__)
+  if (egl_renderer_) {
+    egl_renderer_->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(clamped));
+  }
+#elif defined(__APPLE__)
+  if (metal_renderer_) {
+    metal_renderer_->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(clamped));
   }
 #endif
   events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, clock_.now_us(), "");
@@ -276,6 +448,14 @@ int32_t PlayerEngine::set_tone_map_curve(int32_t tone_map_curve) {
 #ifdef _WIN32
   if (d3d11_renderer_) {
     d3d11_renderer_->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(clamped));
+  }
+#elif defined(__ANDROID__)
+  if (egl_renderer_) {
+    egl_renderer_->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(clamped));
+  }
+#elif defined(__APPLE__)
+  if (metal_renderer_) {
+    metal_renderer_->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(clamped));
   }
 #endif
   events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, clock_.now_us(), "");
@@ -427,6 +607,7 @@ int32_t PlayerEngine::open_internal(
   seek_req_.store(false);
   video_eof_.store(false);
   audio_eof_.store(false);
+  first_frame_rendered_.store(false);
   hdr_format_.store(DW_HDR_NONE);
   stream_start_offset_us_.store(0);
   events_.clear();
@@ -434,9 +615,14 @@ int32_t PlayerEngine::open_internal(
   {
     std::lock_guard<std::mutex> sl(sub_mu_);
     active_sub_text_.clear();
-    active_sub_start_us_ = 0;
-    active_sub_end_us_ = 0;
+    active_text_cues_.clear();
     pending_subs_.clear();
+    active_sub_bitmap_ = BitmapSubtitleCue{};
+    pending_bitmap_subs_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> cl(sub_cache_mu_);
+    clear_subtitle_packet_cache_locked();
   }
 
   video_seek_floor_us_.store(clamp_nonneg(start_at_us));
@@ -636,9 +822,23 @@ int32_t PlayerEngine::open_internal(
   int32_t a_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, v_idx, nullptr, 0);
   int32_t s_idx = -1;
   for (const auto& t : extracted) {
-    if (t.type == DW_TRACK_SUBTITLE && t.is_default && !t.is_bitmap) {
+    if (t.type == DW_TRACK_SUBTITLE && t.is_default) {
       s_idx = t.stream_index;
       break;
+    }
+  }
+  if (s_idx < 0) {
+    for (const auto& t : extracted) {
+      if (t.type != DW_TRACK_SUBTITLE) continue;
+      const std::string lang(t.language);
+      const std::string title(t.title);
+      if (lang.find("zh") != std::string::npos || lang.find("chi") != std::string::npos ||
+          lang.find("zho") != std::string::npos || lang.find("chs") != std::string::npos ||
+          lang.find("cht") != std::string::npos || title.find("简") != std::string::npos ||
+          title.find("繁") != std::string::npos || title.find("中") != std::string::npos) {
+        s_idx = t.stream_index;
+        break;
+      }
     }
   }
   if (v_idx < 0 && a_idx < 0) {
@@ -748,6 +948,16 @@ int32_t PlayerEngine::open_internal(
     wasapi_sink_.flush();
     wasapi_sink_.set_paused(!should_play);
   }
+#elif defined(__ANDROID__)
+  if (native_audio_enabled_) {
+    aaudio_sink_.flush();
+    aaudio_sink_.set_paused(!should_play);
+  }
+#elif defined(__APPLE__)
+  if (native_audio_enabled_) {
+    audiounit_sink_.flush();
+    audiounit_sink_.set_paused(!should_play);
+  }
 #endif
   events_.push(DW_EVENT_OPENED, 0, initial_pts, "");
   set_state(should_play ? DW_STATE_PLAYING : DW_STATE_PAUSED);
@@ -847,14 +1057,37 @@ void PlayerEngine::update_video_info_locked(
   video_info_.max_cll_nits = fp.scene_max_nits > 0.0 ? fp.scene_max_nits : shdr.max_cll_nits;
   video_info_.max_fall_nits = fp.scene_avg_nits > 0.0 ? fp.scene_avg_nits : shdr.max_fall_nits;
 
-  bool hdr_passthrough = false;
+  bool hdr_passthrough = display_hdr_supported_.load() && video_info_.hdr_format != DW_HDR_NONE &&
+                         hdr_output_mode_.load() != DW_HDR_OUTPUT_FORCE_TONEMAP;
   bool swapchain = false;
-  double disp_nits = 203.0;
+  double disp_nits = display_max_nits_.load();
 #ifdef _WIN32
   if (gpu_surface_enabled_.load() && d3d11_renderer_) {
     const HdrRenderTelemetry tel = d3d11_renderer_->get_telemetry();
     hdr_passthrough = tel.hdr_passthrough_active;
     swapchain = tel.swapchain_active;
+    disp_nits = tel.display_max_nits;
+    if (tel.dovi_rpu_active) video_info_.dovi_rpu_active = 1;
+    if (tel.dovi_profile > 0) video_info_.dovi_profile = tel.dovi_profile;
+    if (tel.max_cll_nits > 0.0) video_info_.max_cll_nits = tel.max_cll_nits;
+    if (tel.max_fall_nits > 0.0) video_info_.max_fall_nits = tel.max_fall_nits;
+  }
+#elif defined(__ANDROID__)
+  if (gpu_surface_enabled_.load() && egl_renderer_) {
+    const AndroidHdrTelemetry tel = egl_renderer_->get_telemetry();
+    hdr_passthrough = tel.hdr_passthrough_active;
+    swapchain = tel.surface_active;
+    disp_nits = tel.display_max_nits;
+    if (tel.dovi_rpu_active) video_info_.dovi_rpu_active = 1;
+    if (tel.dovi_profile > 0) video_info_.dovi_profile = tel.dovi_profile;
+    if (tel.max_cll_nits > 0.0) video_info_.max_cll_nits = tel.max_cll_nits;
+    if (tel.max_fall_nits > 0.0) video_info_.max_fall_nits = tel.max_fall_nits;
+  }
+#elif defined(__APPLE__)
+  if (gpu_surface_enabled_.load() && metal_renderer_) {
+    const AppleEdrTelemetry tel = metal_renderer_->get_telemetry();
+    hdr_passthrough = tel.hdr_passthrough_active;
+    swapchain = tel.layer_active;
     disp_nits = tel.display_max_nits;
     if (tel.dovi_rpu_active) video_info_.dovi_rpu_active = 1;
     if (tel.dovi_profile > 0) video_info_.dovi_profile = tel.dovi_profile;
@@ -932,6 +1165,10 @@ void PlayerEngine::stop_threads() {
   pause_cv_.notify_all();
 #ifdef _WIN32
   if (native_audio_enabled_) wasapi_sink_.flush();
+#elif defined(__ANDROID__)
+  if (native_audio_enabled_) aaudio_sink_.flush();
+#elif defined(__APPLE__)
+  if (native_audio_enabled_) audiounit_sink_.flush();
 #endif
 
   if (demux_thread_.joinable()) demux_thread_.join();
@@ -960,6 +1197,10 @@ void PlayerEngine::stop_session_locked(bool close_iso_disc) {
   video_q_.clear();
   audio_q_.clear();
   sub_q_.clear();
+  {
+    std::lock_guard<std::mutex> cl(sub_cache_mu_);
+    clear_subtitle_packet_cache_locked();
+  }
 
   if (fmt_ctx_) {
     if (iso_title_avio_) {
@@ -1002,10 +1243,12 @@ void PlayerEngine::close() {
   {
     std::lock_guard<std::mutex> sl(sub_mu_);
     active_sub_text_.clear();
-    active_sub_start_us_ = 0;
-    active_sub_end_us_ = 0;
+    active_text_cues_.clear();
     pending_subs_.clear();
+    active_sub_bitmap_ = BitmapSubtitleCue{};
+    pending_bitmap_subs_.clear();
   }
+  first_frame_rendered_.store(false);
   set_state(DW_STATE_IDLE);
 }
 
@@ -1015,6 +1258,10 @@ int32_t PlayerEngine::play() {
   clock_.set_paused(false);
 #ifdef _WIN32
   if (native_audio_enabled_) wasapi_sink_.set_paused(false);
+#elif defined(__ANDROID__)
+  if (native_audio_enabled_) aaudio_sink_.set_paused(false);
+#elif defined(__APPLE__)
+  if (native_audio_enabled_) audiounit_sink_.set_paused(false);
 #endif
   pause_cv_.notify_all();
   if (state_.load() == DW_STATE_PAUSED || state_.load() == DW_STATE_BUFFERING) {
@@ -1029,6 +1276,10 @@ int32_t PlayerEngine::pause() {
   clock_.set_paused(true);
 #ifdef _WIN32
   if (native_audio_enabled_) wasapi_sink_.set_paused(true);
+#elif defined(__ANDROID__)
+  if (native_audio_enabled_) aaudio_sink_.set_paused(true);
+#elif defined(__APPLE__)
+  if (native_audio_enabled_) audiounit_sink_.set_paused(true);
 #endif
   pause_cv_.notify_all();
   if (state_.load() == DW_STATE_PLAYING || state_.load() == DW_STATE_BUFFERING) {
@@ -1057,16 +1308,24 @@ int32_t PlayerEngine::seek(int64_t position_us) {
   sub_q_.flush(true);
 #ifdef _WIN32
   if (native_audio_enabled_) wasapi_sink_.flush();
+#elif defined(__ANDROID__)
+  if (native_audio_enabled_) aaudio_sink_.flush();
+#elif defined(__APPLE__)
+  if (native_audio_enabled_) audiounit_sink_.flush();
 #endif
 
   {
     std::lock_guard<std::mutex> sl(sub_mu_);
     pending_subs_.clear();
+    active_text_cues_.clear();
+    pending_bitmap_subs_.clear();
     if (!active_sub_text_.empty()) {
       active_sub_text_.clear();
-      active_sub_start_us_ = 0;
-      active_sub_end_us_ = 0;
       events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, target, "");
+    }
+    if (active_sub_bitmap_.seq != 0) {
+      active_sub_bitmap_ = BitmapSubtitleCue{};
+      events_.push(DW_EVENT_SUBTITLE_BITMAP_UPDATED, 0, target, "");
     }
   }
 
@@ -1093,7 +1352,38 @@ int32_t PlayerEngine::set_hw_mode(int32_t hw_mode) {
 
 int32_t PlayerEngine::set_subtitle_delay(double delay_sec) {
   subtitle_delay_sec_.store(std::clamp(delay_sec, -30.0, 30.0));
+  sync_subtitle_clock(clock_.now_us());
   return 0;
+}
+
+void PlayerEngine::clear_subtitle_packet_cache_locked() {
+  for (auto& item : sub_pkt_cache_) {
+    if (item.pkt) av_packet_free(&item.pkt);
+  }
+  sub_pkt_cache_.clear();
+  sub_pkt_cache_bytes_ = 0;
+}
+
+bool PlayerEngine::replay_cached_subtitle_packets(int32_t stream_index, int64_t around_pts_us) {
+  std::vector<AVPacket*> to_push;
+  {
+    std::lock_guard<std::mutex> cl(sub_cache_mu_);
+    if (sub_pkt_cache_.empty()) return false;
+    const int64_t min_pts_us = std::max<int64_t>(0, around_pts_us - 20000000);
+    for (const auto& item : sub_pkt_cache_) {
+      if (item.stream_index != stream_index || !item.pkt) continue;
+      if (item.pts_us >= min_pts_us) {
+        AVPacket* clone = av_packet_clone(item.pkt);
+        if (clone) to_push.push_back(clone);
+      }
+    }
+  }
+  const uint64_t serial = sub_q_.serial();
+  for (AVPacket* p : to_push) {
+    sub_q_.push_packet(p, serial, false);
+    av_packet_free(&p);
+  }
+  return !to_push.empty();
 }
 
 int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
@@ -1105,16 +1395,24 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
       sub_q_.flush(true);
       std::lock_guard<std::mutex> sl(sub_mu_);
       active_sub_text_.clear();
-      active_sub_start_us_ = 0;
-      active_sub_end_us_ = 0;
+      active_text_cues_.clear();
       pending_subs_.clear();
+      active_sub_bitmap_ = BitmapSubtitleCue{};
+      pending_bitmap_subs_.clear();
       events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, clock_.now_us(), "");
+      events_.push(DW_EVENT_SUBTITLE_BITMAP_UPDATED, 0, clock_.now_us(), "");
       return 0;
     }
 
     if (static_cast<unsigned int>(stream_index) >= fmt_ctx_->nb_streams ||
         fmt_ctx_->streams[stream_index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) {
       return -2;
+    }
+
+    const int32_t prev_idx = sub_stream_idx_.load();
+    if (prev_idx == stream_index && sub_ctx_ != nullptr) {
+      sync_subtitle_clock(clock_.now_us());
+      return 0;
     }
 
     {
@@ -1132,11 +1430,17 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
     {
       std::lock_guard<std::mutex> sl(sub_mu_);
       active_sub_text_.clear();
-      active_sub_start_us_ = 0;
-      active_sub_end_us_ = 0;
+      active_text_cues_.clear();
       pending_subs_.clear();
+      active_sub_bitmap_ = BitmapSubtitleCue{};
+      pending_bitmap_subs_.clear();
     }
-    events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, clock_.now_us(), "");
+    const int64_t now_us = clock_.now_us();
+    events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, now_us, "");
+    events_.push(DW_EVENT_SUBTITLE_BITMAP_UPDATED, 0, now_us, "");
+
+    // Instant 0ms track switch from our bounded multi-stream subtitle packet cache!
+    replay_cached_subtitle_packets(stream_index, now_us);
     return 0;
   }
 
@@ -1249,6 +1553,33 @@ int32_t PlayerEngine::active_subtitle(char* out_buf, int32_t buf_size) const {
   return len;
 }
 
+int32_t PlayerEngine::copy_active_subtitle_bitmap(
+    uint8_t* out_rgba,
+    int32_t buf_bytes,
+    dw_subtitle_bitmap_t* out_meta) const {
+  if (!out_meta) return -1;
+  std::memset(out_meta, 0, sizeof(*out_meta));
+  std::lock_guard<std::mutex> sl(sub_mu_);
+  if (active_sub_bitmap_.seq == 0 || active_sub_bitmap_.bmp.empty()) {
+    return 0;
+  }
+  const auto& b = active_sub_bitmap_.bmp;
+  out_meta->canvas_width = b.canvas_width;
+  out_meta->canvas_height = b.canvas_height;
+  out_meta->x = b.x;
+  out_meta->y = b.y;
+  out_meta->width = b.width;
+  out_meta->height = b.height;
+  out_meta->bitmap_seq = active_sub_bitmap_.seq;
+
+  const int32_t needed = static_cast<int32_t>(b.rgba.size());
+  if (!out_rgba || buf_bytes < needed) {
+    return -1;
+  }
+  std::memcpy(out_rgba, b.rgba.data(), b.rgba.size());
+  return 1;
+}
+
 int32_t PlayerEngine::poll_event(dw_event_t* out_event) {
   return events_.pop(out_event) ? 1 : 0;
 }
@@ -1270,32 +1601,78 @@ int32_t PlayerEngine::capture_low_res_rgba(
     const int32_t rc = d3d11_renderer_->capture_low_res_rgba(tw, th, out_rgba, buf_bytes);
     if (rc != 0) return rc;
   }
+#elif defined(__ANDROID__)
+  if (gpu_surface_enabled_.load() && egl_renderer_) {
+    const int32_t rc = egl_renderer_->capture_low_res_rgba(tw, th, out_rgba, buf_bytes);
+    if (rc != 0) return rc;
+  }
 #endif
   return frame_buf_.capture_low_res(tw, th, out_rgba, buf_bytes);
 }
 
 void PlayerEngine::sync_subtitle_clock(int64_t clock_pts_us) {
+  const int64_t delay_us = static_cast<int64_t>(subtitle_delay_sec_.load() * 1000000.0);
+  const int64_t eff_us = clock_pts_us - delay_us;
+
   std::lock_guard<std::mutex> sl(sub_mu_);
-  while (!pending_subs_.empty() && pending_subs_.front().end_us > 0 &&
-         clock_pts_us > pending_subs_.front().end_us) {
+
+  // 1. Multi-cue overlapping text subtitles (supports dual-Dialogue bilingual ASS/SRT)
+  while (!pending_subs_.empty() && pending_subs_.front().start_us <= eff_us + 20000) {
+    SubtitleCue cue = std::move(pending_subs_.front());
     pending_subs_.pop_front();
-  }
-  if (!pending_subs_.empty() && clock_pts_us >= pending_subs_.front().start_us) {
-    const SubtitleCue cue = pending_subs_.front();
-    pending_subs_.pop_front();
-    if (active_sub_text_ != cue.text || active_sub_start_us_ != cue.start_us) {
-      active_sub_text_ = cue.text;
-      active_sub_start_us_ = cue.start_us;
-      active_sub_end_us_ = cue.end_us;
-      events_.push(DW_EVENT_SUBTITLE_UPDATED, 1, cue.start_us, cue.text);
+    if (cue.end_us <= 0 || eff_us <= cue.end_us) {
+      active_text_cues_.push_back(std::move(cue));
     }
-    return;
   }
-  if (!active_sub_text_.empty() && active_sub_end_us_ > 0 && clock_pts_us > active_sub_end_us_) {
-    active_sub_text_.clear();
-    active_sub_start_us_ = 0;
-    active_sub_end_us_ = 0;
-    events_.push(DW_EVENT_SUBTITLE_UPDATED, 0, clock_pts_us, "");
+
+  active_text_cues_.erase(
+      std::remove_if(
+          active_text_cues_.begin(),
+          active_text_cues_.end(),
+          [eff_us](const SubtitleCue& c) { return c.end_us > 0 && eff_us > c.end_us; }),
+      active_text_cues_.end());
+
+  std::string joined;
+  for (const auto& c : active_text_cues_) {
+    if (c.text.empty()) continue;
+    if (joined.find(c.text) != std::string::npos) continue;
+    if (!joined.empty()) joined.push_back('\n');
+    joined += c.text;
+  }
+  if (joined != active_sub_text_) {
+    active_sub_text_ = std::move(joined);
+    events_.push(
+        DW_EVENT_SUBTITLE_UPDATED,
+        active_sub_text_.empty() ? 0 : 1,
+        clock_pts_us,
+        active_sub_text_);
+  }
+
+  // 2. Graphical bitmap subtitles (HDMV PGS / DVD VobSub / DVB)
+  if (active_sub_bitmap_.seq != 0 && active_sub_bitmap_.end_us > 0 &&
+      eff_us >= active_sub_bitmap_.end_us) {
+    active_sub_bitmap_ = BitmapSubtitleCue{};
+    events_.push(DW_EVENT_SUBTITLE_BITMAP_UPDATED, 0, clock_pts_us, "");
+  }
+
+  while (!pending_bitmap_subs_.empty() &&
+         pending_bitmap_subs_.front().end_us > 0 &&
+         eff_us >= pending_bitmap_subs_.front().end_us) {
+    pending_bitmap_subs_.pop_front();
+  }
+
+  while (!pending_bitmap_subs_.empty() &&
+         pending_bitmap_subs_.front().start_us <= eff_us + 20000) {
+    BitmapSubtitleCue next_bmp = std::move(pending_bitmap_subs_.front());
+    pending_bitmap_subs_.pop_front();
+    if (next_bmp.end_us <= 0 || eff_us < next_bmp.end_us) {
+      active_sub_bitmap_ = std::move(next_bmp);
+      events_.push(
+          DW_EVENT_SUBTITLE_BITMAP_UPDATED,
+          1,
+          clock_pts_us,
+          "");
+    }
   }
 }
 
@@ -1306,6 +1683,10 @@ void PlayerEngine::demux_loop() {
   bool eof_sent = false;
   while (!quit_req_.load()) {
     if (seek_req_.exchange(false)) {
+      {
+        std::lock_guard<std::mutex> cl(sub_cache_mu_);
+        clear_subtitle_packet_cache_locked();
+      }
       const int64_t target_us = seek_target_us_.load();
       bool used_byte_seek = false;
 
@@ -1383,8 +1764,36 @@ void PlayerEngine::demux_loop() {
       video_q_.push_packet(pkt, video_q_.serial(), true);
     } else if (pkt->stream_index == a_idx) {
       audio_q_.push_packet(pkt, audio_q_.serial(), true);
-    } else if (pkt->stream_index == s_idx) {
-      sub_q_.push_packet(pkt, sub_q_.serial(), false);
+    } else if (pkt->stream_index >= 0 &&
+               static_cast<unsigned int>(pkt->stream_index) < fmt_ctx_->nb_streams &&
+               fmt_ctx_->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+      AVPacket* cached_clone = av_packet_clone(pkt);
+      if (cached_clone) {
+        const AVRational stb = fmt_ctx_->streams[pkt->stream_index]->time_base;
+        int64_t p_us = to_us(pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts, stb);
+        p_us = (p_us >= 0) ? clamp_nonneg(p_us - stream_start_offset_us_.load()) : clock_.now_us();
+        const size_t entry_bytes = static_cast<size_t>(std::max(0, cached_clone->size)) + 96u;
+        constexpr size_t kMaxSubCacheBytes = 12u * 1024u * 1024u;
+        std::lock_guard<std::mutex> cl(sub_cache_mu_);
+        sub_pkt_cache_.push_back(CachedSubtitlePacket{
+            pkt->stream_index, p_us, entry_bytes, cached_clone});
+        sub_pkt_cache_bytes_ += entry_bytes;
+        const int64_t keep_floor_us = std::max<int64_t>(0, clock_.now_us() - 25000000);
+        while (sub_pkt_cache_bytes_ > kMaxSubCacheBytes && sub_pkt_cache_.size() > 16) {
+          if (sub_pkt_cache_.front().pts_us > keep_floor_us &&
+              sub_pkt_cache_bytes_ <= kMaxSubCacheBytes * 2) {
+            break;
+          }
+          CachedSubtitlePacket old = sub_pkt_cache_.front();
+          sub_pkt_cache_.pop_front();
+          sub_pkt_cache_bytes_ =
+              (sub_pkt_cache_bytes_ >= old.bytes) ? (sub_pkt_cache_bytes_ - old.bytes) : 0;
+          if (old.pkt) av_packet_free(&old.pkt);
+        }
+      }
+      if (pkt->stream_index == s_idx) {
+        sub_q_.push_packet(pkt, sub_q_.serial(), false);
+      }
     }
     av_packet_unref(pkt);
   }
@@ -1404,7 +1813,7 @@ void PlayerEngine::video_loop() {
   int sws_dst_h = 0;
   bool first_frame_shown = false;
   bool info_refreshed_from_frame = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__) || defined(__APPLE__)
   int64_t last_telemetry_push_ms = 0;
   int32_t prev_hdr_passthrough = -1;
   int32_t prev_dovi_rpu = -1;
@@ -1520,6 +1929,9 @@ void PlayerEngine::video_loop() {
           clock_.update_video_fallback(pts_us, clock_.serial());
           sync_subtitle_clock(pts_us);
           first_frame_shown = true;
+          if (!first_frame_rendered_.exchange(true)) {
+            events_.push(DW_EVENT_FIRST_FRAME_RENDERED, 1, pts_us, "");
+          }
           notify_frame_ready(ginfo.width, ginfo.height, pts_us, ginfo.frame_seq);
 
           const int32_t cur_pass = tel.hdr_passthrough_active ? 1 : 0;
@@ -1532,6 +1944,83 @@ void PlayerEngine::video_loop() {
             if (vstream) {
               const bool zero_copy = (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt);
               update_video_info_locked(vstream, video_ctx_, video_hw_, raw, zero_copy);
+              events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, pts_us, "");
+            }
+            info_refreshed_from_frame = true;
+            prev_hdr_passthrough = cur_pass;
+            prev_dovi_rpu = cur_rpu;
+            last_telemetry_push_ms = now_ms;
+          }
+        }
+      }
+#elif defined(__ANDROID__)
+      if (gpu_surface_enabled_.load() && egl_renderer_ && egl_renderer_->is_surface_active()) {
+        AndroidHdrTelemetry tel{};
+        const dw_hdr_format_t frame_hdr = detect_hdr_format(vstream, raw);
+        hdr_format_.store(static_cast<int32_t>(frame_hdr));
+        if (egl_renderer_->render_frame(
+                vstream, raw, frame_hdr, static_hdr_meta_, pts_us, &tel)) {
+          rendered_gpu = true;
+          clock_.update_video_fallback(pts_us, clock_.serial());
+          sync_subtitle_clock(pts_us);
+          first_frame_shown = true;
+          if (!first_frame_rendered_.exchange(true)) {
+            events_.push(DW_EVENT_FIRST_FRAME_RENDERED, 1, pts_us, "");
+          }
+
+          const int32_t cur_pass = tel.hdr_passthrough_active ? 1 : 0;
+          const int32_t cur_rpu = tel.dovi_rpu_active ? 1 : 0;
+          const int64_t now_ms = steady_ms();
+          if (!info_refreshed_from_frame || cur_pass != prev_hdr_passthrough ||
+              cur_rpu != prev_dovi_rpu || (now_ms - last_telemetry_push_ms > 1500 && cur_rpu != 0)) {
+            std::lock_guard<std::mutex> vl(video_dec_mu_);
+            std::lock_guard<std::mutex> il(info_mu_);
+            if (vstream) {
+              update_video_info_locked(vstream, video_ctx_, video_hw_, raw, false);
+              std::snprintf(
+                  video_info_.pipeline_label,
+                  sizeof(video_info_.pipeline_label),
+                  "Dongwen Core 3.0 · %s",
+                  tel.hdr_passthrough_active ? "EGL 10-bit PQ HDR Direct" : "EGL GLES3 Shader");
+              events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, pts_us, "");
+            }
+            info_refreshed_from_frame = true;
+            prev_hdr_passthrough = cur_pass;
+            prev_dovi_rpu = cur_rpu;
+            last_telemetry_push_ms = now_ms;
+          }
+        }
+      }
+#elif defined(__APPLE__)
+      if (gpu_surface_enabled_.load() && metal_renderer_ && metal_renderer_->is_layer_active()) {
+        AppleEdrTelemetry tel{};
+        const dw_hdr_format_t frame_hdr = detect_hdr_format(vstream, raw);
+        hdr_format_.store(static_cast<int32_t>(frame_hdr));
+        if (metal_renderer_->render_frame(
+                vstream, raw, frame_hdr, static_hdr_meta_, pts_us, &tel)) {
+          rendered_gpu = true;
+          clock_.update_video_fallback(pts_us, clock_.serial());
+          sync_subtitle_clock(pts_us);
+          first_frame_shown = true;
+          if (!first_frame_rendered_.exchange(true)) {
+            events_.push(DW_EVENT_FIRST_FRAME_RENDERED, 1, pts_us, "");
+          }
+
+          const int32_t cur_pass = tel.hdr_passthrough_active ? 1 : 0;
+          const int32_t cur_rpu = tel.dovi_rpu_active ? 1 : 0;
+          const int64_t now_ms = steady_ms();
+          if (!info_refreshed_from_frame || cur_pass != prev_hdr_passthrough ||
+              cur_rpu != prev_dovi_rpu || (now_ms - last_telemetry_push_ms > 1500 && cur_rpu != 0)) {
+            std::lock_guard<std::mutex> vl(video_dec_mu_);
+            std::lock_guard<std::mutex> il(info_mu_);
+            if (vstream) {
+              const bool zero_copy = (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt);
+              update_video_info_locked(vstream, video_ctx_, video_hw_, raw, zero_copy);
+              std::snprintf(
+                  video_info_.pipeline_label,
+                  sizeof(video_info_.pipeline_label),
+                  "Dongwen Core 3.0 · %s",
+                  tel.hdr_passthrough_active ? "VideoToolbox Metal 16-bit EDR" : "VideoToolbox Metal Shader");
               events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, pts_us, "");
             }
             info_refreshed_from_frame = true;
@@ -1595,6 +2084,9 @@ void PlayerEngine::video_loop() {
           clock_.update_video_fallback(pts_us, clock_.serial());
           sync_subtitle_clock(pts_us);
           first_frame_shown = true;
+          if (!first_frame_rendered_.exchange(true)) {
+            events_.push(DW_EVENT_FIRST_FRAME_RENDERED, 1, pts_us, "");
+          }
           notify_frame_ready(dst_w, dst_h, pts_us, frame_buf_.seq());
         }
       }
@@ -1752,6 +2244,14 @@ void PlayerEngine::audio_loop() {
                 if (is_native) {
                   sink_latency_us = wasapi_sink_.buffered_duration_us();
                 }
+#elif defined(__ANDROID__)
+                if (is_native) {
+                  sink_latency_us = aaudio_sink_.buffered_duration_us();
+                }
+#elif defined(__APPLE__)
+                if (is_native) {
+                  sink_latency_us = audiounit_sink_.buffered_duration_us();
+                }
 #else
                 (void)is_native;
 #endif
@@ -1797,14 +2297,24 @@ void PlayerEngine::subtitle_loop() {
     AVSubtitle sub{};
     int got_sub = 0;
     int decoded = -1;
+    int32_t sub_canvas_w = 0;
+    int32_t sub_canvas_h = 0;
     {
       std::lock_guard<std::mutex> dl(sub_dec_mu_);
       if (sub_ctx_) {
+        sub_canvas_w = sub_ctx_->width;
+        sub_canvas_h = sub_ctx_->height;
         decoded = avcodec_decode_subtitle2(sub_ctx_, &sub, &got_sub, q.pkt);
       }
     }
+    if (sub_canvas_w <= 0 || sub_canvas_h <= 0) {
+      std::lock_guard<std::mutex> il(info_mu_);
+      if (sub_canvas_w <= 0) sub_canvas_w = video_info_.width > 0 ? video_info_.width : 1920;
+      if (sub_canvas_h <= 0) sub_canvas_h = video_info_.height > 0 ? video_info_.height : 1080;
+    }
 
-    int64_t pkt_pts_us = to_us(q.pkt->pts, sub_tb_);
+    const int64_t raw_ts = (q.pkt->pts != AV_NOPTS_VALUE) ? q.pkt->pts : q.pkt->dts;
+    int64_t pkt_pts_us = to_us(raw_ts, sub_tb_);
     if (pkt_pts_us >= 0) {
       pkt_pts_us = clamp_nonneg(pkt_pts_us - stream_start_offset_us_.load());
     }
@@ -1813,10 +2323,26 @@ void PlayerEngine::subtitle_loop() {
     av_packet_free(&q.pkt);
 
     if (decoded >= 0 && got_sub) {
+      const int64_t base_us = pkt_pts_us >= 0 ? pkt_pts_us : clock_.now_us();
+      const int64_t raw_start_us =
+          base_us + static_cast<int64_t>(sub.start_display_time) * 1000;
+      const bool has_valid_end_ms =
+          sub.end_display_time > sub.start_display_time &&
+          sub.end_display_time < 0x7FFFFFFFu;
+      const bool has_explicit_end = has_valid_end_ms || (pkt_dur_us > 0);
+      const int64_t raw_end_us = has_valid_end_ms
+                                     ? (base_us + static_cast<int64_t>(sub.end_display_time) * 1000)
+                                     : (base_us + (pkt_dur_us > 0 ? pkt_dur_us : 12000000));
+
       std::ostringstream oss;
+      bool has_bitmap_rect = false;
       for (unsigned int i = 0; i < sub.num_rects; ++i) {
         const AVSubtitleRect* r = sub.rects[i];
         if (!r) continue;
+        if (r->type == SUBTITLE_BITMAP) {
+          has_bitmap_rect = true;
+          continue;
+        }
         std::string piece;
         if (r->type == SUBTITLE_ASS && r->ass) {
           piece = extract_ass_dialogue_text(r->ass);
@@ -1831,26 +2357,53 @@ void PlayerEngine::subtitle_loop() {
 
       const std::string text = oss.str();
       if (!text.empty()) {
-        const int64_t delay_us = static_cast<int64_t>(subtitle_delay_sec_.load() * 1000000.0);
-        const int64_t base_us = pkt_pts_us >= 0 ? pkt_pts_us : clock_.now_us();
-        const int64_t start_us = base_us + static_cast<int64_t>(sub.start_display_time) * 1000 + delay_us;
-        const int64_t end_us =
-            (sub.end_display_time > sub.start_display_time)
-                ? (base_us + static_cast<int64_t>(sub.end_display_time) * 1000 + delay_us)
-                : (base_us + (pkt_dur_us > 0 ? pkt_dur_us : 4000000) + delay_us);
+        const int64_t text_end_us = has_explicit_end ? raw_end_us : (raw_start_us + 4500000);
+        std::lock_guard<std::mutex> sl(sub_mu_);
+        auto pos = std::upper_bound(
+            pending_subs_.begin(),
+            pending_subs_.end(),
+            raw_start_us,
+            [](int64_t lhs, const SubtitleCue& rhs) { return lhs < rhs.start_us; });
+        pending_subs_.insert(pos, SubtitleCue{raw_start_us, text_end_us, text});
+      }
+
+      if (has_bitmap_rect || sub.num_rects == 0) {
+        RgbaSubtitleBitmap composited;
+        const bool ok_bmp =
+            has_bitmap_rect &&
+            composite_subtitle_bitmaps(sub, sub_canvas_w, sub_canvas_h, &composited);
         {
           std::lock_guard<std::mutex> sl(sub_mu_);
-          const int64_t now = clock_.now_us();
-          if (now >= start_us && now <= end_us) {
-            active_sub_text_ = text;
-            active_sub_start_us_ = start_us;
-            active_sub_end_us_ = end_us;
-            events_.push(DW_EVENT_SUBTITLE_UPDATED, 1, start_us, text);
-          } else if (end_us >= now) {
-            pending_subs_.push_back(SubtitleCue{start_us, end_us, text});
+          // Close any open-ended Blu-ray PGS cue upon receiving a PGS Clear Display Set or next PGS Display Set
+          if (active_sub_bitmap_.seq != 0 && active_sub_bitmap_.open_ended &&
+              raw_start_us >= active_sub_bitmap_.start_us) {
+            active_sub_bitmap_.end_us = std::min(active_sub_bitmap_.end_us, raw_start_us);
+            active_sub_bitmap_.open_ended = false;
+          }
+          for (auto& pb : pending_bitmap_subs_) {
+            if (pb.open_ended && raw_start_us >= pb.start_us) {
+              pb.end_us = std::min(pb.end_us, raw_start_us);
+              pb.open_ended = false;
+            }
+          }
+          if (ok_bmp) {
+            BitmapSubtitleCue bcue;
+            bcue.start_us = raw_start_us;
+            bcue.end_us = raw_end_us;
+            bcue.open_ended = !has_explicit_end;
+            bcue.seq = next_sub_bitmap_seq_++;
+            bcue.bmp = std::move(composited);
+            auto pos = std::upper_bound(
+                pending_bitmap_subs_.begin(),
+                pending_bitmap_subs_.end(),
+                raw_start_us,
+                [](int64_t lhs, const BitmapSubtitleCue& rhs) { return lhs < rhs.start_us; });
+            pending_bitmap_subs_.insert(pos, std::move(bcue));
           }
         }
       }
+
+      sync_subtitle_clock(clock_.now_us());
       avsubtitle_free(&sub);
     }
   }

@@ -1,0 +1,65 @@
+group = "cc.dongwen.core"
+version = "3.0.0"
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: "com.android.library"
+
+def ffmpegAndroidRoot = System.getenv("FFMPEG_ANDROID_ROOT")
+if (ffmpegAndroidRoot == null || ffmpegAndroidRoot.trim().isEmpty()) {
+    ffmpegAndroidRoot = new File(projectDir, "ffmpeg").absolutePath
+}
+def ffmpegJniLibsDir = new File(ffmpegAndroidRoot, "jniLibs")
+
+android {
+    namespace = "cc.dongwen.core"
+    compileSdk = 35
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        minSdk = 24
+        externalNativeBuild {
+            cmake {
+                cppFlags "-std=c++17 -O3 -fvisibility=hidden"
+                arguments "-DANDROID_STL=c++_shared",
+                          "-DFFMPEG_ANDROID_ROOT=${ffmpegAndroidRoot.replace('\\', '/')}"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+        }
+    }
+
+    sourceSets {
+        main {
+            if (ffmpegJniLibsDir.exists()) {
+                jniLibs.srcDirs += [ffmpegJniLibsDir]
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += ["**/libc++_shared.so", "**/libdongwen_core.so"]
+        }
+    }
+}

@@ -6,8 +6,26 @@ import 'package:flutter/services.dart';
 
 import 'app.dart';
 
+/// 提升同域名海报并发连接数与长连接复用，彻底消除海报墙多图排队等待
+class _DongwenHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final client = super.createHttpClient(context);
+    client.maxConnectionsPerHost = 14;
+    client.idleTimeout = const Duration(seconds: 30);
+    return client;
+  }
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb) {
+    HttpOverrides.global = _DongwenHttpOverrides();
+    final imageCache = PaintingBinding.instance.imageCache;
+    imageCache.maximumSize = 600;
+    imageCache.maximumSizeBytes =
+        (Platform.isIOS || Platform.isAndroid) ? (128 << 20) : (192 << 20);
+  }
   if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(

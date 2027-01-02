@@ -147,21 +147,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final adapter = widget.appState.adapter;
     if (adapter == null) return;
     _loadedEpoch = widget.appState.sessionEpoch;
-    try {
-      final rawLibs = await adapter.getLibraries();
-      final libs = [
-        ...rawLibs.where((l) => l.isDiyLibrary),
-        ...rawLibs.where((l) => !l.isDiyLibrary),
-      ];
-      if (!mounted) return;
-      setState(() {
-        _libraries = libs;
-        if (!_userPickedSort) {
-          _sortBy = _defaultSortForLibrary(_activeLibrary);
+
+    // 优先复用首页已拉取的媒体库缓存并立即并发请求海报页，消除 getLibraries -> getItems 串行瀑布等待
+    final preCached = widget.appState.cachedLibraries;
+    if (preCached.isNotEmpty && _libraries.isEmpty) {
+      _libraries = preCached;
+      if (!_userPickedSort) {
+        _sortBy = _defaultSortForLibrary(_activeLibrary);
+      }
+    }
+
+    final libsFut = () async {
+      try {
+        final rawLibs = await adapter.getLibraries();
+        final libs = [
+          ...rawLibs.where((l) => l.isDiyLibrary),
+          ...rawLibs.where((l) => !l.isDiyLibrary),
+        ];
+        if (libs.isNotEmpty) {
+          widget.appState.updateCachedLibraries(libs);
         }
-      });
-    } catch (_) {}
-    await _reloadItems();
+        if (!mounted) return false;
+        final prevSort = _sortBy;
+        final prevBoxSet = _activeLibrary?.isBoxSetLibrary ?? false;
+        setState(() {
+          _libraries = libs;
+          if (!_userPickedSort) {
+            _sortBy = _defaultSortForLibrary(_activeLibrary);
+          }
+        });
+        final nextBoxSet = _activeLibrary?.isBoxSetLibrary ?? false;
+        return _sortBy != prevSort || nextBoxSet != prevBoxSet;
+      } catch (_) {
+        return false;
+      }
+    }();
+
+    final results = await Future.wait<dynamic>([
+      libsFut,
+      _reloadItems(),
+    ]);
+    if (results[0] == true && mounted) {
+      await _reloadItems();
+    }
   }
 
   Future<void> _reloadItems() async {

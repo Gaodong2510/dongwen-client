@@ -24,6 +24,9 @@ class DongwenCorePlatformPlayer {
   bool _gpuZeroCopy = false;
   bool _swapchainPassthrough = false;
   bool _requiresSeeThrough = false;
+  bool _usePlatformView = false;
+  String _platformViewType = 'dongwen_core/video_view';
+  bool _hasFirstFrame = false;
   String _version = 'Dongwen Core 3.0';
   String _hwBackends = '';
   Timer? _pollTimer;
@@ -38,6 +41,7 @@ class DongwenCorePlatformPlayer {
   int _lastDurUs = -1;
   int _lastActiveTitle = -1;
   String _lastSub = '';
+  int _lastSubBitmapSeq = 0;
   String _lastVideoInfoSig = '';
 
   final _stateCtrl = StreamController<DwState>.broadcast();
@@ -52,19 +56,28 @@ class DongwenCorePlatformPlayer {
   final _activeTitleCtrl = StreamController<int>.broadcast();
   final _videoInfoCtrl = StreamController<CoreVideoInfo>.broadcast();
   final _subtitleCtrl = StreamController<String>.broadcast();
+  final _subtitleBitmapCtrl =
+      StreamController<CoreSubtitleBitmap?>.broadcast();
+  final _firstFrameCtrl = StreamController<bool>.broadcast();
   final _warningCtrl = StreamController<String>.broadcast();
   final _errorCtrl = StreamController<String>.broadcast();
   final _completedCtrl = StreamController<void>.broadcast();
 
+  int? get playerId => _playerId;
   int? get textureId => (_textureId != null && _textureId! >= 0) ? _textureId : null;
   bool get gpuZeroCopy => _gpuZeroCopy;
   bool get swapchainPassthrough => _swapchainPassthrough;
   bool get requiresSeeThrough => _requiresSeeThrough;
+  bool get usePlatformView => _usePlatformView;
+  String get platformViewType => _platformViewType;
+  bool get hasFirstFrame => _hasFirstFrame;
   String get version => _version;
   String get hwBackends => _hwBackends;
   bool get isReady =>
       _playerId != null &&
-      (_swapchainPassthrough || (_textureId != null && _textureId! >= 0)) &&
+      (_swapchainPassthrough ||
+          _usePlatformView ||
+          (_textureId != null && _textureId! >= 0)) &&
       !_disposed;
 
   Stream<DwState> get stateStream => _stateCtrl.stream;
@@ -79,6 +92,9 @@ class DongwenCorePlatformPlayer {
   Stream<int> get activeTitleStream => _activeTitleCtrl.stream;
   Stream<CoreVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
   Stream<String> get subtitleStream => _subtitleCtrl.stream;
+  Stream<CoreSubtitleBitmap?> get subtitleBitmapStream =>
+      _subtitleBitmapCtrl.stream;
+  Stream<bool> get hasFirstFrameStream => _firstFrameCtrl.stream;
   Stream<String> get warningStream => _warningCtrl.stream;
   Stream<String> get errorStream => _errorCtrl.stream;
   Stream<void> get completedStream => _completedCtrl.stream;
@@ -117,10 +133,15 @@ class DongwenCorePlatformPlayer {
     _gpuZeroCopy = res['gpuZeroCopy'] == true;
     _swapchainPassthrough = res['swapchainPassthrough'] == true;
     _requiresSeeThrough = res['requiresSeeThrough'] == true;
+    _usePlatformView = res['usePlatformView'] == true;
+    _platformViewType =
+        (res['platformViewType'] as String?) ?? 'dongwen_core/video_view';
     _version = (res['version'] as String?) ?? 'Dongwen Core 3.0';
     _hwBackends = (res['hwBackends'] as String?) ?? '';
     if (_playerId == null ||
-        (!_swapchainPassthrough && (_textureId == null || _textureId! < 0))) {
+        (!_swapchainPassthrough &&
+            !_usePlatformView &&
+            (_textureId == null || _textureId! < 0))) {
       throw StateError('Dongwen Core failed to allocate player or video output');
     }
     _pollTimer?.cancel();
@@ -140,6 +161,14 @@ class DongwenCorePlatformPlayer {
     _chaptersDirty = true;
     _videoInfoDirty = true;
     _lastVideoInfoSig = '';
+    if (_hasFirstFrame) {
+      _hasFirstFrame = false;
+      _firstFrameCtrl.add(false);
+    }
+    if (_lastSubBitmapSeq != 0) {
+      _lastSubBitmapSeq = 0;
+      _subtitleBitmapCtrl.add(null);
+    }
     final headersBuf =
         headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
     final rc = await _channel.invokeMethod<int>('open', {
@@ -156,6 +185,14 @@ class DongwenCorePlatformPlayer {
   Future<void> close() async {
     final id = _playerId;
     if (id == null || _disposed) return;
+    if (_hasFirstFrame) {
+      _hasFirstFrame = false;
+      _firstFrameCtrl.add(false);
+    }
+    if (_lastSubBitmapSeq != 0) {
+      _lastSubBitmapSeq = 0;
+      _subtitleBitmapCtrl.add(null);
+    }
     await _channel.invokeMethod<void>('close', {'playerId': id});
     unawaited(_pollSnapshot());
   }
@@ -294,8 +331,15 @@ class DongwenCorePlatformPlayer {
         'includeTitles': forceAll || _titlesDirty,
         'includeChapters': forceAll || _chaptersDirty,
         'includeVideoInfo': forceAll || _videoInfoDirty,
+        'lastSubtitleBitmapSeq': _lastSubBitmapSeq,
       });
       if (snap == null || _disposed) return;
+
+      final firstFrame = snap['hasFirstFrame'] == true;
+      if (firstFrame != _hasFirstFrame) {
+        _hasFirstFrame = firstFrame;
+        _firstFrameCtrl.add(firstFrame);
+      }
 
       final state = DwState.fromValue((snap['state'] as num?)?.toInt() ?? 0);
       if (state != _lastState) {
@@ -329,6 +373,31 @@ class DongwenCorePlatformPlayer {
       if (sub != _lastSub) {
         _lastSub = sub;
         _subtitleCtrl.add(sub);
+      }
+
+      final bmpSeq = (snap['subtitleBitmapSeq'] as num?)?.toInt() ?? 0;
+      if (bmpSeq == 0 && _lastSubBitmapSeq != 0) {
+        _lastSubBitmapSeq = 0;
+        _subtitleBitmapCtrl.add(null);
+      } else if (bmpSeq != 0 && bmpSeq != _lastSubBitmapSeq) {
+        final bmRaw = snap['subtitleBitmap'];
+        if (bmRaw is Map) {
+          final bm = Map<String, dynamic>.from(bmRaw);
+          final rgba = bm['rgba'];
+          if (rgba is Uint8List && rgba.isNotEmpty) {
+            _lastSubBitmapSeq = bmpSeq;
+            _subtitleBitmapCtrl.add(CoreSubtitleBitmap(
+              seq: bmpSeq,
+              canvasWidth: (bm['canvasWidth'] as num?)?.toInt() ?? 1920,
+              canvasHeight: (bm['canvasHeight'] as num?)?.toInt() ?? 1080,
+              x: (bm['x'] as num?)?.toInt() ?? 0,
+              y: (bm['y'] as num?)?.toInt() ?? 0,
+              width: (bm['width'] as num?)?.toInt() ?? 0,
+              height: (bm['height'] as num?)?.toInt() ?? 0,
+              rgba: rgba,
+            ));
+          }
+        }
       }
 
       final viRaw = snap['videoInfo'];
@@ -488,6 +557,8 @@ class DongwenCorePlatformPlayer {
       _activeTitleCtrl.close(),
       _videoInfoCtrl.close(),
       _subtitleCtrl.close(),
+      _subtitleBitmapCtrl.close(),
+      _firstFrameCtrl.close(),
       _warningCtrl.close(),
       _errorCtrl.close(),
       _completedCtrl.close(),

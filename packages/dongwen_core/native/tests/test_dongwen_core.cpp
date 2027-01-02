@@ -20,6 +20,7 @@ extern "C" {
 #include "dongwen_core.h"
 #include "hdr_dovi_metadata.hpp"
 #include "media_info.hpp"
+#include "subtitle_bitmap.hpp"
 
 namespace {
 
@@ -252,6 +253,85 @@ void test_hdr_and_dolby_vision_math() {
   av_frame_free(&dv5_frame);
   std::cout << "[INFO] Verified HDR10 ST.2084 PQ + Dolby Vision P5 (IPTPQc2) & P8 RPU math ("
             << "203-nit D65 -> R=" << r_nits << ", G=" << g_nits << ", B=" << b_nits << " nits)"
+            << std::endl;
+}
+
+void test_pgs_bitmap_subtitle_compositor() {
+  // Construct a synthetic 2-region Blu-ray HDMV_PGS_SUBTITLE AVSubtitle on a 3840x2160 4K canvas:
+  // Rect 0: Top bilingual English line at (1200, 1820, 4x2) with semi-transparent black shadow (idx 1)
+  // Rect 1: Bottom Simplified Chinese line at (1100, 1900, 6x2) with crisp white glyph (idx 2)
+  uint32_t palette[256]{};
+  palette[0] = 0x00000000u;  // Transparent
+  palette[1] = 0x80102030u;  // 50% alpha dark shadow (A=0x80, R=0x10, G=0x20, B=0x30)
+  palette[2] = 0xFFF5FAFFu;  // Opaque cinema white (A=0xFF, R=0xF5, G=0xFA, B=0xFF)
+
+  uint8_t idx_r0[8] = {
+      1, 1, 1, 1,
+      0, 2, 2, 0,
+  };
+  uint8_t idx_r1[12] = {
+      2, 2, 2, 2, 2, 2,
+      1, 1, 1, 1, 1, 1,
+  };
+
+  AVSubtitleRect r0{};
+  r0.type = SUBTITLE_BITMAP;
+  r0.x = 1200;
+  r0.y = 1820;
+  r0.w = 4;
+  r0.h = 2;
+  r0.nb_colors = 256;
+  r0.data[0] = idx_r0;
+  r0.linesize[0] = 4;
+  r0.data[1] = reinterpret_cast<uint8_t*>(palette);
+
+  AVSubtitleRect r1{};
+  r1.type = SUBTITLE_BITMAP;
+  r1.x = 1100;
+  r1.y = 1900;
+  r1.w = 6;
+  r1.h = 2;
+  r1.nb_colors = 256;
+  r1.data[0] = idx_r1;
+  r1.linesize[0] = 6;
+  r1.data[1] = reinterpret_cast<uint8_t*>(palette);
+
+  AVSubtitleRect* rects[2] = {&r0, &r1};
+  AVSubtitle sub{};
+  sub.format = 0;
+  sub.num_rects = 2;
+  sub.rects = rects;
+
+  dongwen::RgbaSubtitleBitmap bmp;
+  const bool ok = dongwen::composite_subtitle_bitmaps(sub, 3840, 2160, &bmp);
+  CHECK(ok, "composite_subtitle_bitmaps should succeed on multi-rect PGS subtitle");
+  CHECK(bmp.canvas_width == 3840 && bmp.canvas_height == 2160, "PGS 4K canvas size mismatch");
+  CHECK(bmp.x == 1100 && bmp.y == 1820, "PGS tight bounding-box origin mismatch");
+  CHECK(bmp.width == 104 && bmp.height == 82, "PGS tight bounding-box dimensions mismatch");
+
+  // Sample pixel at (1200, 1820) -> relative (100, 0) = palette[1] (R=0x10, G=0x20, B=0x30, A=0x80)
+  const size_t off_shadow = (0u * static_cast<size_t>(bmp.width) + 100u) * 4u;
+  CHECK(bmp.rgba[off_shadow + 0] == 0x10 &&
+        bmp.rgba[off_shadow + 1] == 0x20 &&
+        bmp.rgba[off_shadow + 2] == 0x30 &&
+        bmp.rgba[off_shadow + 3] == 0x80,
+        "PGS ARGB -> straight RGBA8888 shadow pixel conversion mismatch");
+
+  // Sample pixel at (1100, 1900) -> relative (0, 80) = palette[2] (R=0xF5, G=0xFA, B=0xFF, A=0xFF)
+  const size_t off_white = (80u * static_cast<size_t>(bmp.width) + 0u) * 4u;
+  CHECK(bmp.rgba[off_white + 0] == 0xF5 &&
+        bmp.rgba[off_white + 1] == 0xFA &&
+        bmp.rgba[off_white + 2] == 0xFF &&
+        bmp.rgba[off_white + 3] == 0xFF,
+        "PGS ARGB -> straight RGBA8888 white glyph conversion mismatch");
+
+  // Verify PGS Clear Display Set (num_rects == 0) returns false cleanly
+  AVSubtitle clear_sub{};
+  clear_sub.num_rects = 0;
+  dongwen::RgbaSubtitleBitmap clear_bmp;
+  CHECK(!dongwen::composite_subtitle_bitmaps(clear_sub, 1920, 1080, &clear_bmp),
+        "PGS Clear Display Set must return empty bitmap");
+  std::cout << "[INFO] Verified Blu-ray HDMV_PGS_SUBTITLE PAL8 -> RGBA8888 multi-region compositor"
             << std::endl;
 }
 
@@ -522,6 +602,13 @@ void test_media_playback(const char* media_path) {
   dw_player_set_audio_callback(p, &on_audio_pcm, &audio_stats);
   dw_player_set_frame_ready_callback(p, &on_frame_ready, &frame_stats);
 
+  CHECK(dw_player_has_first_frame(p) == 0, "has_first_frame must be 0 before opening media");
+  CHECK(dw_player_set_display_hdr_capabilities(p, 1, 1200.0, 0.005, 203.0) == 0,
+        "set_display_hdr_capabilities failed");
+  dw_subtitle_bitmap_t empty_bmp{};
+  CHECK(dw_player_copy_active_subtitle_bitmap(p, nullptr, 0, &empty_bmp) == 0,
+        "copy_active_subtitle_bitmap must return 0 when no PGS bitmap is active");
+
   CHECK(dw_player_set_hdr_output_mode(p, DW_HDR_OUTPUT_AUTO_PASSTHROUGH) == 0,
         "set_hdr_output_mode failed");
   CHECK(dw_player_set_tone_map_curve(p, DW_TONEMAP_SPLINE) == 0,
@@ -585,6 +672,7 @@ void test_media_playback(const char* media_path) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   CHECK(frame_stats.pushes.load() >= 1, "Expected frame_ready push callback");
+  CHECK(dw_player_has_first_frame(p) == 1, "has_first_frame must turn 1 once first video frame renders");
   CHECK(frame_stats.width.load() == 640 && frame_stats.height.load() == 360,
         "Unexpected pushed frame dimensions");
 
@@ -649,6 +737,7 @@ void test_media_playback(const char* media_path) {
   }
 
   dw_player_close(p);
+  CHECK(dw_player_has_first_frame(p) == 0, "has_first_frame must reset to 0 after close");
   CHECK(dw_player_get_state(p) == DW_STATE_IDLE, "State should be IDLE after close");
   dw_player_destroy(p);
 }
@@ -658,6 +747,7 @@ void test_media_playback(const char* media_path) {
 int main(int argc, char** argv) {
   test_abi_and_probe();
   test_hdr_and_dolby_vision_math();
+  test_pgs_bitmap_subtitle_compositor();
 
   const char* sample = (argc >= 2) ? argv[1] : std::getenv("DONGWEN_TEST_MEDIA");
   if (sample && sample[0] != '\0') {

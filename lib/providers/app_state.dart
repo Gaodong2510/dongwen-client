@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/media_models.dart';
 import '../models/server_profile.dart';
 import '../services/dongwen_api.dart';
 import '../services/download_service.dart';
@@ -64,6 +65,13 @@ class AppState extends ChangeNotifier {
   int _sessionEpoch = 0;
   int get sessionEpoch => _sessionEpoch;
 
+  List<MediaLibrary> _cachedLibraries = const [];
+  List<MediaLibrary> get cachedLibraries => _cachedLibraries;
+
+  void updateCachedLibraries(List<MediaLibrary> libs) {
+    _cachedLibraries = List.unmodifiable(libs);
+  }
+
   Future<void> init() async {
     _deviceId = await _storage.getOrCreateDeviceId();
     _settings = await _storage.loadPlayerSettings();
@@ -90,6 +98,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _rebuildAdapter() {
+    _cachedLibraries = const [];
     final p = activeProfile;
     if (p == null) {
       _adapter = null;

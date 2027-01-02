@@ -5,7 +5,10 @@ import 'dart:ui' as ui;
 
 import 'package:dongwen_core/dongwen_core.dart' as dwc;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import '../models/media_models.dart';
 import '../services/storage_service.dart';
@@ -152,6 +155,29 @@ class EngineVideoInfo {
 
   bool get isHdrSource => hdrFormat.isHdr;
   bool get isDolbyVision => hdrFormat.isDolbyVision || doviProfile > 0;
+}
+
+/// 蓝光 HDMV PGS / DVD VobSub 原生图形位图字幕帧（GPU 纹理图像 + 原盘标准画布坐标）
+class EngineSubtitleBitmap {
+  const EngineSubtitleBitmap({
+    required this.seq,
+    required this.image,
+    required this.canvasWidth,
+    required this.canvasHeight,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+  });
+
+  final int seq;
+  final ui.Image image;
+  final int canvasWidth;
+  final int canvasHeight;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
 }
 
 /// 外挂 SRT / WebVTT / ASS / SSA 字幕解析器（零外部依赖，直接灌入 [TimedSubtitleScheduler]）
@@ -336,6 +362,7 @@ abstract class DongwenPlayerEngine {
   Stream<String> get activeAudioIdStream;
   Stream<String> get activeSubtitleIdStream;
   Stream<List<String>> get subtitleLinesStream;
+  Stream<EngineSubtitleBitmap?> get subtitleBitmapStream;
   Stream<EngineVideoInfo> get videoInfoStream;
   Stream<String> get fatalErrorStream;
   Stream<String> get warningStream;
@@ -438,10 +465,13 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
   final List<StreamSubscription<dynamic>> _subs = [];
   bool _disposed = false;
   bool _playing = false;
+  bool _hasFirstFrame = false;
   int _videoWidth = 1920;
   int _videoHeight = 1080;
   String _activeAudioId = '';
   String _activeSubId = 'no';
+  int _subBmpDecodeGen = 0;
+  ui.Image? _activeSubBmpImage;
 
   // 外挂 SRT / ASS / VTT 与 AI 双语字幕精确时间轴调度器
   final TimedSubtitleScheduler _extSubScheduler = TimedSubtitleScheduler();
@@ -463,6 +493,8 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
   final _activeAudioCtrl = StreamController<String>.broadcast();
   final _activeSubCtrl = StreamController<String>.broadcast();
   final _subtitleLinesCtrl = StreamController<List<String>>.broadcast();
+  final _subtitleBitmapCtrl =
+      StreamController<EngineSubtitleBitmap?>.broadcast();
   final _videoInfoCtrl = StreamController<EngineVideoInfo>.broadcast();
   final _fatalErrCtrl = StreamController<String>.broadcast();
   final _warnCtrl = StreamController<String>.broadcast();
@@ -471,7 +503,7 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
 
   @override
   bool get requiresSeeThroughScaffold =>
-      _usePlatformChannel && _platform.requiresSeeThrough;
+      _usePlatformChannel && _platform.requiresSeeThrough && _hasFirstFrame;
 
   @override
   Stream<bool> get playingStream => _playingCtrl.stream;
@@ -500,6 +532,9 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
   Stream<String> get activeSubtitleIdStream => _activeSubCtrl.stream;
   @override
   Stream<List<String>> get subtitleLinesStream => _subtitleLinesCtrl.stream;
+  @override
+  Stream<EngineSubtitleBitmap?> get subtitleBitmapStream =>
+      _subtitleBitmapCtrl.stream;
   @override
   Stream<EngineVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
   @override
@@ -572,6 +607,8 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
         duration: _platform.durationStream,
         buffered: _platform.bufferedStream,
         subtitle: _platform.subtitleStream,
+        subtitleBitmap: _platform.subtitleBitmapStream,
+        hasFirstFrame: _platform.hasFirstFrameStream,
         videoInfo: _platform.videoInfoStream,
         tracks: _platform.tracksStream,
         titles: _platform.titlesStream,
@@ -604,6 +641,8 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
         duration: ctrl.durationStream,
         buffered: ctrl.bufferedStream,
         subtitle: ctrl.subtitleStream,
+        subtitleBitmap: ctrl.subtitleBitmapStream,
+        hasFirstFrame: ctrl.hasFirstFrameStream,
         videoInfo: ctrl.videoInfoStream,
         tracks: ctrl.tracksStream,
         titles: ctrl.titlesStream,
@@ -629,6 +668,8 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     required Stream<Duration> duration,
     required Stream<Duration> buffered,
     required Stream<String> subtitle,
+    required Stream<dwc.CoreSubtitleBitmap?> subtitleBitmap,
+    required Stream<bool> hasFirstFrame,
     required Stream<dwc.CoreVideoInfo> videoInfo,
     required Stream<List<dwc.CoreTrack>> tracks,
     required Stream<List<dwc.CoreTitle>> titles,
@@ -663,6 +704,16 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
         if (_externalSubActive) return;
         if (!_subtitleLinesCtrl.isClosed) {
           _subtitleLinesCtrl.add(text.isEmpty ? const [] : text.split('\n'));
+        }
+      }),
+      subtitleBitmap.listen((bmp) {
+        if (_externalSubActive) return;
+        _handleCoreSubtitleBitmap(bmp);
+      }),
+      hasFirstFrame.listen((ready) {
+        if (_hasFirstFrame != ready) {
+          _hasFirstFrame = ready;
+          if (!_surfaceCtrl.isClosed) _surfaceCtrl.add(null);
         }
       }),
       videoInfo.listen((vi) {
@@ -725,7 +776,6 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
               isBitmap: t.isBitmap,
             ));
             if (t.isDefault &&
-                !t.isBitmap &&
                 !_externalSubActive &&
                 _activeSubId == 'no') {
               _activeSubId = '${t.streamIndex}';
@@ -801,6 +851,63 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     return true;
   }
 
+  void _clearSubtitleBitmap() {
+    _subBmpDecodeGen++;
+    final prev = _activeSubBmpImage;
+    _activeSubBmpImage = null;
+    if (!_subtitleBitmapCtrl.isClosed) {
+      _subtitleBitmapCtrl.add(null);
+    }
+    if (prev != null) {
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        try {
+          prev.dispose();
+        } catch (_) {}
+      });
+    }
+  }
+
+  void _handleCoreSubtitleBitmap(dwc.CoreSubtitleBitmap? bmp) {
+    if (bmp == null || bmp.width <= 0 || bmp.height <= 0 || bmp.rgba.isEmpty) {
+      _clearSubtitleBitmap();
+      return;
+    }
+    final gen = ++_subBmpDecodeGen;
+    ui.decodeImageFromPixels(
+      bmp.rgba,
+      bmp.width,
+      bmp.height,
+      ui.PixelFormat.rgba8888,
+      (img) {
+        if (_disposed || gen != _subBmpDecodeGen || _externalSubActive) {
+          img.dispose();
+          return;
+        }
+        final prev = _activeSubBmpImage;
+        _activeSubBmpImage = img;
+        if (!_subtitleBitmapCtrl.isClosed) {
+          _subtitleBitmapCtrl.add(EngineSubtitleBitmap(
+            seq: bmp.seq,
+            image: img,
+            canvasWidth: bmp.canvasWidth,
+            canvasHeight: bmp.canvasHeight,
+            x: bmp.x,
+            y: bmp.y,
+            width: bmp.width,
+            height: bmp.height,
+          ));
+        }
+        if (prev != null) {
+          Future<void>.delayed(const Duration(milliseconds: 120), () {
+            try {
+              prev.dispose();
+            } catch (_) {}
+          });
+        }
+      },
+    );
+  }
+
   void _pumpFfiVideoFrame() {
     final ctrl = _ffiFallback;
     if (_disposed || ctrl == null || _ffiDecodingImage) return;
@@ -846,6 +953,11 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     _externalSubActive = false;
     _extSubScheduler.clear();
     _lastEmittedExtLines = const [];
+    _clearSubtitleBitmap();
+    if (_hasFirstFrame) {
+      _hasFirstFrame = false;
+      if (!_surfaceCtrl.isClosed) _surfaceCtrl.add(null);
+    }
 
     int rc;
     if (_usePlatformChannel) {
@@ -947,6 +1059,7 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     _externalSubActive = false;
     _extSubScheduler.clear();
     _lastEmittedExtLines = const [];
+    _clearSubtitleBitmap();
     if (track == null) {
       _activeSubId = 'no';
       if (_usePlatformChannel) {
@@ -1019,6 +1132,7 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
       }
       _externalSubActive = true;
       _lastEmittedExtLines = const [];
+      _clearSubtitleBitmap();
       _activeSubId = 'ext:$uriOrPath';
       if (!_activeSubCtrl.isClosed) _activeSubCtrl.add(_activeSubId);
       _syncExternalSubAt(_latestPos);
@@ -1102,9 +1216,84 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     }
 
     // Windows 10-bit PQ / 16-bit scRGB 原生 HDR SwapChain 穿透模式：
-    // 画面由底层 click-through HDR HostWindow 直接以原片亮度合成至显示器，此处透出全透明视口！
+    // 首帧未解码就绪前保持 100% 纯黑遮罩，彻底根治起播缓冲阶段穿透显示 Windows 桌面；
+    // 首帧就绪后透出底层 click-through HDR HostWindow 原片亮度画面！
     if (_usePlatformChannel && _platform.swapchainPassthrough) {
+      if (!_hasFirstFrame) {
+        return const ColoredBox(color: Colors.black, child: SizedBox.expand());
+      }
       return const SizedBox.expand();
+    }
+
+    // Android 10-bit EGL SurfaceView / iOS Metal EDR CAMetalLayer 原生 HDR 视图模式
+    if (_usePlatformChannel && _platform.usePlatformView) {
+      final pid = _platform.playerId;
+      if (pid == null) {
+        return const ColoredBox(color: Colors.black, child: SizedBox.expand());
+      }
+      final params = <String, dynamic>{'playerId': pid};
+      Widget nativeView;
+      if (!kIsWeb && Platform.isAndroid) {
+        nativeView = IgnorePointer(
+          child: Builder(
+            builder: (context) {
+              final layoutDirection =
+                  Directionality.maybeOf(context) ?? TextDirection.ltr;
+              return PlatformViewLink(
+                key: ValueKey<String>('dw_android_hdr_view_$pid'),
+                viewType: _platform.platformViewType,
+                surfaceFactory: (context, controller) {
+                  return AndroidViewSurface(
+                    controller: controller as AndroidViewController,
+                    gestureRecognizers:
+                        const <Factory<OneSequenceGestureRecognizer>>{},
+                    hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+                  );
+                },
+                onCreatePlatformView: (viewParams) {
+                  final controller =
+                      PlatformViewsService.initExpensiveAndroidView(
+                    id: viewParams.id,
+                    viewType: viewParams.viewType,
+                    layoutDirection: layoutDirection,
+                    creationParams: params,
+                    creationParamsCodec: const StandardMessageCodec(),
+                  );
+                  controller
+                      .addOnPlatformViewCreatedListener(
+                        viewParams.onPlatformViewCreated,
+                      );
+                  unawaited(controller.create());
+                  return controller;
+                },
+              );
+            },
+          ),
+        );
+      } else if (!kIsWeb && Platform.isIOS) {
+        nativeView = IgnorePointer(
+          child: UiKitView(
+            key: ValueKey<String>('dw_ios_edr_view_$pid'),
+            viewType: _platform.platformViewType,
+            creationParams: params,
+            creationParamsCodec: const StandardMessageCodec(),
+            hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+          ),
+        );
+      } else {
+        nativeView = const SizedBox.expand();
+      }
+      return ColoredBox(
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            nativeView,
+            if (!_hasFirstFrame)
+              const ColoredBox(color: Colors.black, child: SizedBox.expand()),
+          ],
+        ),
+      );
     }
 
     if (_usePlatformChannel) {
@@ -1165,10 +1354,15 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
     final img = _ffiImage.value;
     _ffiImage.value = null;
     _ffiImage.dispose();
-    if (img != null) {
+    final subImg = _activeSubBmpImage;
+    _activeSubBmpImage = null;
+    if (img != null || subImg != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         try {
-          img.dispose();
+          img?.dispose();
+        } catch (_) {}
+        try {
+          subImg?.dispose();
         } catch (_) {}
       });
     }
@@ -1186,6 +1380,7 @@ class DongwenCorePlayerEngine extends DongwenPlayerEngine {
       _activeAudioCtrl,
       _activeSubCtrl,
       _subtitleLinesCtrl,
+      _subtitleBitmapCtrl,
       _videoInfoCtrl,
       _fatalErrCtrl,
       _warnCtrl,

@@ -19,11 +19,12 @@ class AppChangelog {
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
       version: '2.3.0',
-      date: '2027-01-02',
+      date: '2027-01-03',
       items: [
-        '全面切换至 100% 自研商业播放引擎 Dongwen Core 3.0：彻底移除全部第三方播放内核（MDK / MPV / ExoPlayer）及 28 项冗余依赖，大幅瘦身并根治桌面端运行卡顿',
-        '支持 10-bit ST.2084 PQ / 16-bit scRGB 原片亮度 HDR 直通与杜比视界 Profile 5 / Profile 8 逐帧 RPU 动态重塑（IPTPQc2 -> PQ EOTF -> LMS -> BT.2020 零偏色管线 + 动态色调映射曲线）',
-        '原生支持 Blu-ray / 4K UHD .iso 蓝光原盘直读播放（自研 UDF 2.50 / ISO9660 + BDMV/PLAYLIST/*.mpls 解析器，支持远端 80GB 原盘秒级起播、多标题与章节切换 UI）',
+        'Windows / Android / iOS 三端全面切换至 100% 自研商业影院播放引擎 Dongwen Core 3.0：彻底移除全部第三方播放内核（MDK / MPV / ExoPlayer）及 28 项冗余依赖，大幅瘦身并根治桌面端运行卡顿',
+        '三端原生 HDR 直通与杜比视界 P5 / P8 动态重塑：Windows 采用 D3D11VA + IDXGISwapChain4 10-bit PQ / 16-bit scRGB 原片亮度直通；Android 采用 AAudio + EGL 10-bit BT.2020 PQ / GLES 3.0 着色器管线；iOS 采用 AudioUnit + VideoToolbox 10-bit 零拷贝 CVMetalTextureCache + CAMetalLayer .rgba16Float EDR 管线，完整支持 IPTPQc2 与逐帧 RPU 动态色调映射',
+        '原生支持蓝光 HDMV PGS / DVD VobSub 图形位图字幕高清合成与全轨字幕环形缓存（播放中途 0ms 秒切任意内封字幕轨），并支持 Blu-ray / 4K UHD .iso 原盘（UDF 2.50 + MPLS 多标题/章节）直读播放',
+        '修复 Windows 播放缓冲期穿透显示桌面壁纸、详情页深色模式媒体规格卡发灰发白问题，并大幅提速全站海报墙加载（剥离列表查询重型 MediaSources 联表序列化、补齐 CDN 边缘缓存 tag 与高并发 HTTP 连接池）',
       ],
     ),
     ChangelogEntry(

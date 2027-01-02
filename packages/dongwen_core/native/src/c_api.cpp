@@ -116,6 +116,22 @@ int32_t dw_player_is_swapchain_active(const dw_player_t* player) {
   return player->engine.is_swapchain_active();
 }
 
+int32_t dw_player_has_first_frame(const dw_player_t* player) {
+  if (!player) return 0;
+  return player->engine.has_first_frame();
+}
+
+int32_t dw_player_set_display_hdr_capabilities(
+    dw_player_t* player,
+    int32_t hdr_supported,
+    double max_luminance_nits,
+    double min_luminance_nits,
+    double sdr_white_nits) {
+  if (!player) return -1;
+  return player->engine.set_display_hdr_capabilities(
+      hdr_supported != 0, max_luminance_nits, min_luminance_nits, sdr_white_nits);
+}
+
 int32_t dw_player_set_hdr_output_mode(
     dw_player_t* player,
     int32_t hdr_output_mode) {
@@ -258,6 +274,14 @@ int32_t dw_player_get_active_subtitle(
     char* out_buf,
     int32_t buf_size) {
   return player ? player->engine.active_subtitle(out_buf, buf_size) : -1;
+}
+
+int32_t dw_player_copy_active_subtitle_bitmap(
+    const dw_player_t* player,
+    uint8_t* out_rgba,
+    int32_t buf_bytes,
+    dw_subtitle_bitmap_t* out_meta) {
+  return player ? player->engine.copy_active_subtitle_bitmap(out_rgba, buf_bytes, out_meta) : -1;
 }
 
 int32_t dw_player_poll_event(

@@ -90,6 +90,8 @@ typedef enum dw_event_type {
   DW_EVENT_OPENED = 8,
   DW_EVENT_TITLES_CHANGED = 9,
   DW_EVENT_CHAPTERS_CHANGED = 10,
+  DW_EVENT_FIRST_FRAME_RENDERED = 11,
+  DW_EVENT_SUBTITLE_BITMAP_UPDATED = 12,
 } dw_event_type_t;
 
 typedef struct dw_config {
@@ -183,6 +185,16 @@ typedef struct dw_gpu_surface_info {
   uint64_t frame_seq;
 } dw_gpu_surface_info_t;
 
+typedef struct dw_subtitle_bitmap {
+  int32_t canvas_width;  /* Reference subtitle plane width, e.g. 1920 or 3840 */
+  int32_t canvas_height; /* Reference subtitle plane height, e.g. 1080 or 2160 */
+  int32_t x;             /* Left offset inside canvas */
+  int32_t y;             /* Top offset inside canvas */
+  int32_t width;         /* Cropped RGBA8888 bitmap width */
+  int32_t height;        /* Cropped RGBA8888 bitmap height */
+  uint64_t bitmap_seq;   /* Monotonic sequence id (0 = no active bitmap) */
+} dw_subtitle_bitmap_t;
+
 typedef void (*dw_audio_pcm_callback_t)(
     const int16_t* pcm_samples,
     int32_t frame_count,
@@ -244,6 +256,14 @@ DW_API int32_t dw_player_set_viewport(
     int32_t fit_mode);
 
 DW_API int32_t dw_player_is_swapchain_active(const dw_player_t* player);
+DW_API int32_t dw_player_has_first_frame(const dw_player_t* player);
+
+DW_API int32_t dw_player_set_display_hdr_capabilities(
+    dw_player_t* player,
+    int32_t hdr_supported,
+    double max_luminance_nits,
+    double min_luminance_nits,
+    double sdr_white_nits);
 
 DW_API int32_t dw_player_set_hdr_output_mode(
     dw_player_t* player,
@@ -316,6 +336,12 @@ DW_API int32_t dw_player_get_active_subtitle(
     const dw_player_t* player,
     char* out_buf,
     int32_t buf_size);
+
+DW_API int32_t dw_player_copy_active_subtitle_bitmap(
+    const dw_player_t* player,
+    uint8_t* out_rgba,
+    int32_t buf_bytes,
+    dw_subtitle_bitmap_t* out_meta);
 
 DW_API int32_t dw_player_poll_event(
     dw_player_t* player,

@@ -20,5 +20,10 @@ dev_dependencies:
 flutter:
   plugin:
     platforms:
+      android:
+        package: cc.dongwen.core
+        pluginClass: DongwenCorePlugin
+      ios:
+        pluginClass: DongwenCorePlugin
       windows:
         pluginClass: DongwenCorePluginCApi

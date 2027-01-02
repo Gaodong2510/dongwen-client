@@ -128,6 +128,28 @@ class CoreFrameSnapshot {
   final int seq;
 }
 
+class CoreSubtitleBitmap {
+  const CoreSubtitleBitmap({
+    required this.seq,
+    required this.canvasWidth,
+    required this.canvasHeight,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.rgba,
+  });
+
+  final int seq;
+  final int canvasWidth;
+  final int canvasHeight;
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+  final Uint8List rgba;
+}
+
 /// High-level Dart controller backed by the self-owned libdongwen_core C++ engine.
 class DongwenCoreController {
   DongwenCoreController({
@@ -184,6 +206,9 @@ class DongwenCoreController {
   final _activeTitleCtrl = StreamController<int>.broadcast();
   final _videoInfoCtrl = StreamController<CoreVideoInfo>.broadcast();
   final _subtitleCtrl = StreamController<String>.broadcast();
+  final _subtitleBitmapCtrl =
+      StreamController<CoreSubtitleBitmap?>.broadcast();
+  final _firstFrameCtrl = StreamController<bool>.broadcast();
   final _warningCtrl = StreamController<String>.broadcast();
   final _errorCtrl = StreamController<String>.broadcast();
   final _completedCtrl = StreamController<void>.broadcast();
@@ -192,6 +217,8 @@ class DongwenCoreController {
   int _lastDurUs = -1;
   int _lastActiveTitle = -1;
   String _lastSub = '';
+  int _lastSubBitmapSeq = 0;
+  bool _lastHasFirstFrame = false;
 
   Stream<DwState> get stateStream => _stateCtrl.stream;
   Stream<bool> get playingStream => _playingCtrl.stream;
@@ -204,9 +231,15 @@ class DongwenCoreController {
   Stream<int> get activeTitleStream => _activeTitleCtrl.stream;
   Stream<CoreVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
   Stream<String> get subtitleStream => _subtitleCtrl.stream;
+  Stream<CoreSubtitleBitmap?> get subtitleBitmapStream =>
+      _subtitleBitmapCtrl.stream;
+  Stream<bool> get hasFirstFrameStream => _firstFrameCtrl.stream;
   Stream<String> get warningStream => _warningCtrl.stream;
   Stream<String> get errorStream => _errorCtrl.stream;
   Stream<void> get completedStream => _completedCtrl.stream;
+
+  bool get hasFirstFrame =>
+      !_disposed && _bindings.playerHasFirstFrame(_handle) != 0;
 
   String get version => _bindings.versionString().toDartString();
 
@@ -251,6 +284,14 @@ class DongwenCoreController {
     final headersBuf =
         headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
     final headersPtr = headersBuf.isEmpty ? nullptr : headersBuf.toNativeUtf8();
+    if (_lastHasFirstFrame) {
+      _lastHasFirstFrame = false;
+      _firstFrameCtrl.add(false);
+    }
+    if (_lastSubBitmapSeq != 0) {
+      _lastSubBitmapSeq = 0;
+      _subtitleBitmapCtrl.add(null);
+    }
     try {
       final fn = asyncOpen ? _bindings.playerOpenAsync : _bindings.playerOpen;
       final rc = fn(
@@ -450,14 +491,56 @@ class DongwenCoreController {
 
   String getActiveSubtitle() {
     if (_disposed) return '';
-    final buf = calloc<Uint8>(1024);
+    final buf = calloc<Uint8>(2048);
     try {
       final len =
-          _bindings.playerGetActiveSubtitle(_handle, buf.cast<Utf8>(), 1024);
+          _bindings.playerGetActiveSubtitle(_handle, buf.cast<Utf8>(), 2048);
       if (len <= 0) return '';
       return buf.cast<Utf8>().toDartString();
     } finally {
       calloc.free(buf);
+    }
+  }
+
+  CoreSubtitleBitmap? copyActiveSubtitleBitmap() {
+    if (_disposed) return null;
+    final meta = calloc<DwSubtitleBitmap>();
+    try {
+      final probe =
+          _bindings.playerCopyActiveSubtitleBitmap(_handle, nullptr, 0, meta);
+      if (probe == 0 ||
+          meta.ref.bitmapSeq == 0 ||
+          meta.ref.width <= 0 ||
+          meta.ref.height <= 0) {
+        return null;
+      }
+      final byteCount = meta.ref.width * meta.ref.height * 4;
+      if (byteCount <= 0 || byteCount > 32 * 1024 * 1024) return null;
+      final buf = calloc<Uint8>(byteCount);
+      try {
+        final rc = _bindings.playerCopyActiveSubtitleBitmap(
+          _handle,
+          buf,
+          byteCount,
+          meta,
+        );
+        if (rc != 1) return null;
+        final m = meta.ref;
+        return CoreSubtitleBitmap(
+          seq: m.bitmapSeq,
+          canvasWidth: m.canvasWidth,
+          canvasHeight: m.canvasHeight,
+          x: m.x,
+          y: m.y,
+          width: m.width,
+          height: m.height,
+          rgba: Uint8List.fromList(buf.asTypedList(byteCount)),
+        );
+      } finally {
+        calloc.free(buf);
+      }
+    } finally {
+      calloc.free(meta);
     }
   }
 
@@ -529,9 +612,22 @@ class DongwenCoreController {
           case DwEventType.videoInfoChanged:
             _videoInfoCtrl.add(getVideoInfo());
           case DwEventType.subtitleUpdated:
-            if (msg != _lastSub) {
-              _lastSub = msg;
-              _subtitleCtrl.add(msg);
+            final fullSub = getActiveSubtitle();
+            if (fullSub != _lastSub) {
+              _lastSub = fullSub;
+              _subtitleCtrl.add(fullSub);
+            }
+          case DwEventType.subtitleBitmapUpdated:
+            final bmp = copyActiveSubtitleBitmap();
+            final nextSeq = bmp?.seq ?? 0;
+            if (nextSeq != _lastSubBitmapSeq) {
+              _lastSubBitmapSeq = nextSeq;
+              _subtitleBitmapCtrl.add(bmp);
+            }
+          case DwEventType.firstFrameRendered:
+            if (!_lastHasFirstFrame) {
+              _lastHasFirstFrame = true;
+              _firstFrameCtrl.add(true);
             }
           case DwEventType.completed:
             _completedCtrl.add(null);
@@ -552,6 +648,12 @@ class DongwenCoreController {
       }
     } finally {
       calloc.free(evPtr);
+    }
+
+    final hasFirst = _bindings.playerHasFirstFrame(_handle) != 0;
+    if (hasFirst != _lastHasFirstFrame) {
+      _lastHasFirstFrame = hasFirst;
+      _firstFrameCtrl.add(hasFirst);
     }
 
     final actTitle = _bindings.playerGetActiveTitle(_handle);
@@ -594,6 +696,8 @@ class DongwenCoreController {
       _activeTitleCtrl.close(),
       _videoInfoCtrl.close(),
       _subtitleCtrl.close(),
+      _subtitleBitmapCtrl.close(),
+      _firstFrameCtrl.close(),
       _warningCtrl.close(),
       _errorCtrl.close(),
       _completedCtrl.close(),

@@ -84,8 +84,25 @@ LRESULT CALLBACK HdrHostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
       return HTTRANSPARENT;
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
-    case WM_ERASEBKGND:
+    case WM_ERASEBKGND: {
+      RECT rc{};
+      if (GetClientRect(hwnd, &rc)) {
+        FillRect(
+            reinterpret_cast<HDC>(wparam),
+            &rc,
+            static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+      }
       return 1;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      if (hdc) {
+        FillRect(hdc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
     default:
       return DefWindowProcW(hwnd, msg, wparam, lparam);
   }
@@ -178,6 +195,7 @@ struct PlayerSession {
   int64_t texture_id = -1;
   bool gpu_zero_copy = false;
   bool swapchain_passthrough = false;
+  bool see_through_active = false;
   HWND top_hwnd = nullptr;
   HWND host_hwnd = nullptr;
   int32_t fit_mode = DW_FIT_CONTAIN;
@@ -200,7 +218,8 @@ struct PlayerSession {
       if (host_hwnd) {
         if (dw_player_set_presentation_hwnd(handle, host_hwnd, top_hwnd) == 0) {
           dw_player_set_viewport(handle, init_w, init_h, fit_mode);
-          SetDwmPerPixelSeeThrough(top_hwnd, true);
+          // Do NOT enable DWM see-through before the first video frame is decoded & presented!
+          // Keeping top_hwnd opaque black during buffering prevents Windows desktop bleed-through.
           swapchain_passthrough = true;
         } else {
           DestroyWindow(host_hwnd);
@@ -299,7 +318,31 @@ struct PlayerSession {
     }
   }
 
+  void UpdateSeeThroughOnUiThread(bool enable) {
+    if (!swapchain_passthrough || !top_hwnd || !IsWindow(top_hwnd)) return;
+    if (see_through_active == enable) return;
+    see_through_active = enable;
+    if (enable) {
+      SyncHostWindow();
+    }
+    SetDwmPerPixelSeeThrough(top_hwnd, enable);
+  }
+
+  void EnsureZOrderOnUiThread() {
+    if (closing.load() || !swapchain_passthrough || !host_hwnd || !top_hwnd ||
+        !IsWindow(host_hwnd) || !IsWindow(top_hwnd) || IsIconic(top_hwnd)) {
+      return;
+    }
+    if (GetWindow(top_hwnd, GW_HWNDNEXT) != host_hwnd) {
+      SyncHostWindow();
+    }
+  }
+
   void DetachHostWindowOnUiThread() {
+    if (see_through_active && top_hwnd && IsWindow(top_hwnd)) {
+      SetDwmPerPixelSeeThrough(top_hwnd, false);
+      see_through_active = false;
+    }
     if (handle && swapchain_passthrough) {
       dw_player_set_presentation_hwnd(handle, nullptr, nullptr);
     }
@@ -399,8 +442,11 @@ class DongwenCorePlugin::Impl {
     switch (message) {
       case WM_MOVE:
       case WM_SIZE:
+      case WM_EXITSIZEMOVE:
       case WM_WINDOWPOSCHANGED:
       case WM_ACTIVATE:
+      case WM_NCACTIVATE:
+      case WM_SETFOCUS:
       case WM_SHOWWINDOW:
       case WM_DISPLAYCHANGE:
       case WM_DPICHANGED: {
@@ -553,6 +599,7 @@ class DongwenCorePlugin::Impl {
       const std::string headers = GetStringArg(*args, "headers");
       const int64_t start_us = GetInt64Arg(*args, "startAtUs", 0);
       const bool auto_play = GetBoolArg(*args, "autoPlay", true);
+      session->UpdateSeeThroughOnUiThread(false);
       session->SyncHostWindow();
       const int32_t rc = dw_player_open_async(
           session->handle,
@@ -565,6 +612,7 @@ class DongwenCorePlugin::Impl {
     }
 
     if (method == "close") {
+      session->UpdateSeeThroughOnUiThread(false);
       std::thread([s = session]() {
         if (s->handle) dw_player_close(s->handle);
       }).detach();
@@ -629,18 +677,60 @@ class DongwenCorePlugin::Impl {
     }
 
     if (method == "pollSnapshot") {
+      const bool has_first_frame = (dw_player_has_first_frame(session->handle) != 0);
+      session->UpdateSeeThroughOnUiThread(has_first_frame);
+      if (has_first_frame) {
+        session->EnsureZOrderOnUiThread();
+      }
+
       EncodableMap snap;
       snap[EncodableValue("state")] = EncodableValue(dw_player_get_state(session->handle));
+      snap[EncodableValue("hasFirstFrame")] = EncodableValue(has_first_frame);
       snap[EncodableValue("positionUs")] = EncodableValue(dw_player_get_position_us(session->handle));
       snap[EncodableValue("durationUs")] = EncodableValue(dw_player_get_duration_us(session->handle));
       snap[EncodableValue("bufferedUs")] = EncodableValue(dw_player_get_buffered_us(session->handle));
       snap[EncodableValue("activeTitle")] = EncodableValue(dw_player_get_active_title(session->handle));
 
-      char sub_buf[1024]{};
+      char sub_buf[2048]{};
       const int32_t sub_len = dw_player_get_active_subtitle(
           session->handle, sub_buf, static_cast<int32_t>(sizeof(sub_buf)));
       snap[EncodableValue("activeSubtitle")] =
           EncodableValue(sub_len > 0 ? std::string(sub_buf) : std::string());
+
+      const uint64_t client_bmp_seq =
+          static_cast<uint64_t>(std::max<int64_t>(0, GetInt64Arg(*args, "lastSubtitleBitmapSeq", 0)));
+      dw_subtitle_bitmap_t bmp_meta{};
+      const int32_t bmp_probe =
+          dw_player_copy_active_subtitle_bitmap(session->handle, nullptr, 0, &bmp_meta);
+      if (bmp_probe == 0 || bmp_meta.bitmap_seq == 0 || bmp_meta.width <= 0 || bmp_meta.height <= 0) {
+        snap[EncodableValue("subtitleBitmapSeq")] = EncodableValue(static_cast<int64_t>(0));
+      } else {
+        snap[EncodableValue("subtitleBitmapSeq")] =
+            EncodableValue(static_cast<int64_t>(bmp_meta.bitmap_seq));
+        if (bmp_meta.bitmap_seq != client_bmp_seq) {
+          const size_t rgba_bytes =
+              static_cast<size_t>(bmp_meta.width) * static_cast<size_t>(bmp_meta.height) * 4u;
+          if (rgba_bytes > 0 && rgba_bytes <= 32u * 1024u * 1024u) {
+            std::vector<uint8_t> rgba(rgba_bytes);
+            if (dw_player_copy_active_subtitle_bitmap(
+                    session->handle,
+                    rgba.data(),
+                    static_cast<int32_t>(rgba_bytes),
+                    &bmp_meta) == 1) {
+              EncodableMap bm;
+              bm[EncodableValue("seq")] = EncodableValue(static_cast<int64_t>(bmp_meta.bitmap_seq));
+              bm[EncodableValue("canvasWidth")] = EncodableValue(bmp_meta.canvas_width);
+              bm[EncodableValue("canvasHeight")] = EncodableValue(bmp_meta.canvas_height);
+              bm[EncodableValue("x")] = EncodableValue(bmp_meta.x);
+              bm[EncodableValue("y")] = EncodableValue(bmp_meta.y);
+              bm[EncodableValue("width")] = EncodableValue(bmp_meta.width);
+              bm[EncodableValue("height")] = EncodableValue(bmp_meta.height);
+              bm[EncodableValue("rgba")] = EncodableValue(rgba);
+              snap[EncodableValue("subtitleBitmap")] = EncodableValue(bm);
+            }
+          }
+        }
+      }
 
       bool video_info_changed = GetBoolArg(*args, "includeVideoInfo", false);
       bool include_tracks = GetBoolArg(*args, "includeTracks", false);
