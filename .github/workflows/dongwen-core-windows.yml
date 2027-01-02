@@ -204,6 +204,7 @@ jobs:
             --disable-avfilter \
             --disable-encoders \
             --disable-muxers \
+            --disable-lzma \
             --extra-cflags="-O3 -fPIC" \
             --extra-ldflags="-Wl,-z,max-page-size=16384"
 
@@ -354,6 +355,7 @@ jobs:
             --disable-avfilter \
             --disable-encoders \
             --disable-muxers \
+            --disable-lzma \
             --extra-cflags="$CFLAGS_IOS" \
             --extra-cxxflags="$CFLAGS_IOS" \
             --extra-ldflags="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=15.0"
@@ -363,13 +365,16 @@ jobs:
           ls -lh "$OUT/lib/"
 
       - run: flutter config --no-enable-swift-package-manager
-      - run: flutter pub get
+      - env:
+          FFMPEG_IOS_ROOT: ${{ runner.temp }}/ffmpeg-ios-sdk
+        run: flutter pub get
 
       - name: Build iOS arm64 Release unsigned IPA with Dongwen Core v3 (VideoToolbox + Metal 16-bit EDR, ZERO MDK/MPV)
         env:
           FFMPEG_IOS_ROOT: ${{ runner.temp }}/ffmpeg-ios-sdk
         run: |
           set -euo pipefail
+          (cd ios && pod install)
           flutter build ios --release --no-codesign
           APP="build/ios/iphoneos/Runner.app"
           test -d "$APP"

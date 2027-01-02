@@ -49,6 +49,7 @@ app.*.map.json
 
 # Local downloaded release artifacts
 /releases/
+packages/dongwen_core/ios/NativeCore/
 
 # Android release signing secrets (never commit!)
 /.secrets/

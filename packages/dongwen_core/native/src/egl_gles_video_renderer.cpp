@@ -7,6 +7,9 @@
 #include <cstring>
 #include <string>
 
+#ifndef WINDOW_FORMAT_RGBA_8888
+#define WINDOW_FORMAT_RGBA_8888 1
+#endif
 #ifndef EGL_GL_COLORSPACE_KHR
 #define EGL_GL_COLORSPACE_KHR 0x309D
 #endif

@@ -69,7 +69,13 @@ if(FFMPEG_ROOT)
   message(STATUS "Using FFmpeg SDK from FFMPEG_ROOT=${FFMPEG_ROOT}")
   target_include_directories(dongwen_core PRIVATE "${FFMPEG_ROOT}/include")
   foreach(fflib avformat avcodec avutil swresample swscale)
-    find_library(FFMPEG_${fflib}_LIB NAMES ${fflib} HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
+    find_library(FFMPEG_${fflib}_LIB
+      NAMES ${fflib}
+      PATHS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin"
+      NO_DEFAULT_PATH
+      NO_CMAKE_FIND_ROOT_PATH
+      REQUIRED
+    )
     target_link_libraries(dongwen_core PRIVATE "${FFMPEG_${fflib}_LIB}")
   endforeach()
 else()

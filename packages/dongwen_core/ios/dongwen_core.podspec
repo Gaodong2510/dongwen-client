@@ -1,3 +1,5 @@
+require 'fileutils'
+
 Pod::Spec.new do |s|
   s.name             = 'dongwen_core'
   s.version          = '3.0.0'
@@ -10,11 +12,15 @@ Self-owned Dongwen Core 3.0 playback engine featuring VideoToolbox 10-bit zero-c
   s.author           = { 'Dongwen' => 'support@dongwen.cc' }
   s.source           = { :path => '.' }
 
-  # Prepare symlink to ../native inside ios/NativeCore so CocoaPods strictly finds all sources inside pod root
-  native_link = File.join(__dir__, 'NativeCore')
+  # Copy ../native/{include,src} as real directories inside ios/NativeCore so CocoaPods PathList
+  # (Ruby Find.find, which skips directory symlinks) indexes and compiles every C++/ObjC++ source.
+  native_dir = File.join(__dir__, 'NativeCore')
   native_target = File.expand_path('../native', __dir__)
-  if !File.exist?(native_link) && File.directory?(native_target)
-    FileUtils.ln_s(native_target, native_link)
+  if File.directory?(native_target)
+    FileUtils.rm_rf(native_dir)
+    FileUtils.mkdir_p(native_dir)
+    FileUtils.cp_r(File.join(native_target, 'include'), native_dir)
+    FileUtils.cp_r(File.join(native_target, 'src'), native_dir)
   end
 
   ffmpeg_root = ENV['FFMPEG_IOS_ROOT']
@@ -26,7 +32,8 @@ Self-owned Dongwen Core 3.0 playback engine featuring VideoToolbox 10-bit zero-c
   src_files = ['Classes/**/*.{h,m,mm}']
   if has_ffmpeg
     src_files += [
-      'NativeCore/include/**/*.h',
+      'NativeCore/include/*.h',
+      'NativeCore/src/*.hpp',
       'NativeCore/src/hwaccel.cpp',
       'NativeCore/src/hdr_dovi_metadata.cpp',
       'NativeCore/src/iso_bluray.cpp',
@@ -41,12 +48,14 @@ Self-owned Dongwen Core 3.0 playback engine featuring VideoToolbox 10-bit zero-c
 
   s.source_files = src_files
   s.public_header_files = 'Classes/**/*.h'
+  s.private_header_files = has_ffmpeg ? ['NativeCore/include/*.h', 'NativeCore/src/*.hpp'] : []
   s.dependency 'Flutter'
   s.platform = :ios, '15.0'
 
   s.frameworks = [
     'AudioToolbox',
     'AVFoundation',
+    'CoreFoundation',
     'CoreGraphics',
     'CoreMedia',
     'CoreVideo',
@@ -68,10 +77,10 @@ Self-owned Dongwen Core 3.0 playback engine featuring VideoToolbox 10-bit zero-c
   }
 
   if has_ffmpeg
-    xcconfig['GCC_PREPROCESSOR_DEFINITIONS'] = '$(inherited) DONGWEN_CORE_HAS_NATIVE=1'
+    xcconfig['GCC_PREPROCESSOR_DEFINITIONS'] = '$(inherited) DONGWEN_CORE_HAS_NATIVE=1 DONGWEN_CORE_EXPORTS=1'
     xcconfig['HEADER_SEARCH_PATHS'] = "$(inherited) \"$(PODS_TARGET_SRCROOT)/NativeCore/include\" \"$(PODS_TARGET_SRCROOT)/NativeCore/src\" \"#{ffmpeg_root}/include\""
     xcconfig['LIBRARY_SEARCH_PATHS'] = "$(inherited) \"#{ffmpeg_root}/lib\""
-    xcconfig['OTHER_LDFLAGS'] = '$(inherited) -lavformat -lavcodec -lavutil -lswresample -lswscale'
+    xcconfig['OTHER_LDFLAGS'] = "$(inherited) \"#{ffmpeg_root}/lib/libavformat.a\" \"#{ffmpeg_root}/lib/libavcodec.a\" \"#{ffmpeg_root}/lib/libswresample.a\" \"#{ffmpeg_root}/lib/libswscale.a\" \"#{ffmpeg_root}/lib/libavutil.a\""
   end
 
   s.pod_target_xcconfig = xcconfig
