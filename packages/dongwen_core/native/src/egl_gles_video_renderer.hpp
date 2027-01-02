@@ -124,6 +124,7 @@ class EglGlesVideoRenderer {
   dw_hdr_output_mode_t hdr_output_mode_ = DW_HDR_OUTPUT_AUTO_PASSTHROUGH;
   dw_tone_map_curve_t tone_map_curve_ = DW_TONEMAP_AUTO;
   uint64_t last_hdr_meta_hash_ = 0;
+  uint64_t uploaded_rpu_sig_ = 0;
 
   // GLES 3.0 resources (owned per active context)
   GLuint program_ = 0;

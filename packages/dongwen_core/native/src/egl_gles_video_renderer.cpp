@@ -654,6 +654,7 @@ void EglGlesVideoRenderer::release_gl_resources_locked() {
   tex_y_w_ = tex_y_h_ = tex_c_w_ = tex_c_h_ = 0;
   tex_bytes_per_sample_ = 0;
   tex_is_semiplanar_ = 0;
+  uploaded_rpu_sig_ = 0;
 
   if (vao_) {
     glDeleteVertexArrays(1, &vao_);
@@ -916,16 +917,17 @@ bool EglGlesVideoRenderer::render_frame(
     return false;
   }
 
-  if (fp.reshape_lut.active) {
+  if (fp.reshape_active && (fp.rpu_signature == 0 || fp.rpu_signature != uploaded_rpu_sig_)) {
     float lut_f[1024 * 4];
     for (int i = 0; i < 1024; ++i) {
-      lut_f[i * 4 + 0] = static_cast<float>(fp.reshape_lut.lut_y[i]) / 65535.0f;
-      lut_f[i * 4 + 1] = static_cast<float>(fp.reshape_lut.lut_cb[i]) / 65535.0f;
-      lut_f[i * 4 + 2] = static_cast<float>(fp.reshape_lut.lut_cr[i]) / 65535.0f;
+      lut_f[i * 4 + 0] = static_cast<float>(fp.reshape_lut_rgba16[i * 4 + 0]) / 65535.0f;
+      lut_f[i * 4 + 1] = static_cast<float>(fp.reshape_lut_rgba16[i * 4 + 1]) / 65535.0f;
+      lut_f[i * 4 + 2] = static_cast<float>(fp.reshape_lut_rgba16[i * 4 + 2]) / 65535.0f;
       lut_f[i * 4 + 3] = 1.0f;
     }
     glBindTexture(GL_TEXTURE_2D, tex_rpu_);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 1, GL_RGBA, GL_FLOAT, lut_f);
+    uploaded_rpu_sig_ = fp.rpu_signature;
   }
 
   EGLint surf_w = viewport_w_;
@@ -961,8 +963,15 @@ bool EglGlesVideoRenderer::render_frame(
         m[2], m[5], m[8]};
     glUniformMatrix3fv(glGetUniformLocation(program_, name), 1, GL_FALSE, col);
   };
-  set_mat3_row_major("u_ycc_to_nonlin", fp.ycc_to_nonlinear_lms);
+  set_mat3_row_major("u_ycc_to_nonlin", fp.ycc_to_rgb_matrix);
   set_mat3_row_major("u_lms_to_bt2020", fp.linear_lms_to_bt2020);
+
+  int32_t eotf_mode = 0;
+  if (fp.hdr_format == DW_HDR_HLG) {
+    eotf_mode = 1;
+  } else if (fp.hdr_format != DW_HDR_NONE) {
+    eotf_mode = 2;
+  }
 
   const float src_peak = static_cast<float>(
       std::max(fp.scene_max_nits > 0.0 ? fp.scene_max_nits : fp.source_max_nits, 203.0));
@@ -982,8 +991,8 @@ bool EglGlesVideoRenderer::render_frame(
   glUniform4i(
       glGetUniformLocation(program_, "u_flags0"),
       fp.input_full_range ? 1 : 0,
-      fp.reshape_lut.active ? 1 : 0,
-      fp.eotf_mode,
+      fp.reshape_active ? 1 : 0,
+      eotf_mode,
       surface_is_hdr_pq_ ? 0 : 2);
   glUniform4i(
       glGetUniformLocation(program_, "u_flags1"),
@@ -1018,8 +1027,8 @@ bool EglGlesVideoRenderer::render_frame(
     glUniform4i(
         glGetUniformLocation(program_, "u_flags0"),
         fp.input_full_range ? 1 : 0,
-        fp.reshape_lut.active ? 1 : 0,
-        fp.eotf_mode,
+        fp.reshape_active ? 1 : 0,
+        eotf_mode,
         2);  // SDR output for AI person segmentation model
     glDrawArrays(GL_TRIANGLES, 0, 3);
     const size_t cap_bytes = static_cast<size_t>(cap_w_) * static_cast<size_t>(cap_h_) * 4u;

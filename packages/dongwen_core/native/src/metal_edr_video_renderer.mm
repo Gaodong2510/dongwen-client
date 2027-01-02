@@ -294,6 +294,7 @@ struct MetalEdrVideoRenderer::Impl {
   bool layer_configured_edr = false;
   bool layer_configured_once = false;
   uint64_t last_edr_meta_hash = 0;
+  uint64_t uploaded_rpu_sig = 0;
 
   int32_t viewport_w = 1920;
   int32_t viewport_h = 1080;
@@ -391,6 +392,7 @@ void MetalEdrVideoRenderer::shutdown() {
     impl_->queue = nil;
     impl_->device = nil;
     impl_->metal_layer = nil;
+    impl_->uploaded_rpu_sig = 0;
     impl_->initialized = false;
   }
 }
@@ -647,18 +649,12 @@ bool MetalEdrVideoRenderer::render_frame(
       layout_mode = semi ? 0.0f : 1.0f;
     }
 
-    if (fp.reshape_lut.active) {
-      uint16_t packed[1024 * 4];
-      for (int i = 0; i < 1024; ++i) {
-        packed[i * 4 + 0] = fp.reshape_lut.lut_y[i];
-        packed[i * 4 + 1] = fp.reshape_lut.lut_cb[i];
-        packed[i * 4 + 2] = fp.reshape_lut.lut_cr[i];
-        packed[i * 4 + 3] = 65535u;
-      }
+    if (fp.reshape_active && (fp.rpu_signature == 0 || fp.rpu_signature != impl_->uploaded_rpu_sig)) {
       [impl_->rpu_lut_tex replaceRegion:MTLRegionMake2D(0, 0, 1024, 1)
                             mipmapLevel:0
-                              withBytes:packed
+                              withBytes:fp.reshape_lut_rgba16.data()
                             bytesPerRow:1024 * 8];
+      impl_->uploaded_rpu_sig = fp.rpu_signature;
     }
 
     id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -668,21 +664,28 @@ bool MetalEdrVideoRenderer::render_frame(
       return false;
     }
 
+    int32_t eotf_mode = 0;
+    if (fp.hdr_format == DW_HDR_HLG) {
+      eotf_mode = 1;
+    } else if (fp.hdr_format != DW_HDR_NONE) {
+      eotf_mode = 2;
+    }
+
     MetalHdrUniforms u{};
     u.ycc_offset_and_scale[0] = fp.ycc_offset[0];
     u.ycc_offset_and_scale[1] = fp.ycc_offset[1];
     u.ycc_offset_and_scale[2] = fp.ycc_offset[2];
     u.ycc_offset_and_scale[3] = p010_scale;
-    u.ycc_row0[0] = fp.ycc_to_nonlinear_lms[0];
-    u.ycc_row0[1] = fp.ycc_to_nonlinear_lms[1];
-    u.ycc_row0[2] = fp.ycc_to_nonlinear_lms[2];
+    u.ycc_row0[0] = fp.ycc_to_rgb_matrix[0];
+    u.ycc_row0[1] = fp.ycc_to_rgb_matrix[1];
+    u.ycc_row0[2] = fp.ycc_to_rgb_matrix[2];
     u.ycc_row0[3] = layout_mode;
-    u.ycc_row1[0] = fp.ycc_to_nonlinear_lms[3];
-    u.ycc_row1[1] = fp.ycc_to_nonlinear_lms[4];
-    u.ycc_row1[2] = fp.ycc_to_nonlinear_lms[5];
-    u.ycc_row2[0] = fp.ycc_to_nonlinear_lms[6];
-    u.ycc_row2[1] = fp.ycc_to_nonlinear_lms[7];
-    u.ycc_row2[2] = fp.ycc_to_nonlinear_lms[8];
+    u.ycc_row1[0] = fp.ycc_to_rgb_matrix[3];
+    u.ycc_row1[1] = fp.ycc_to_rgb_matrix[4];
+    u.ycc_row1[2] = fp.ycc_to_rgb_matrix[5];
+    u.ycc_row2[0] = fp.ycc_to_rgb_matrix[6];
+    u.ycc_row2[1] = fp.ycc_to_rgb_matrix[7];
+    u.ycc_row2[2] = fp.ycc_to_rgb_matrix[8];
 
     u.lms_row0[0] = fp.linear_lms_to_bt2020[0];
     u.lms_row0[1] = fp.linear_lms_to_bt2020[1];
@@ -706,8 +709,8 @@ bool MetalEdrVideoRenderer::render_frame(
     u.dovi_trim[3] = fp.trim_saturation_gain;
 
     u.flags0[0] = fp.input_full_range ? 1 : 0;
-    u.flags0[1] = fp.reshape_lut.active ? 1 : 0;
-    u.flags0[2] = fp.eotf_mode;
+    u.flags0[1] = fp.reshape_active ? 1 : 0;
+    u.flags0[2] = eotf_mode;
     u.flags0[3] = want_edr ? 1 : 2;
 
     u.flags1[0] = static_cast<int32_t>(impl_->tone_map_curve);

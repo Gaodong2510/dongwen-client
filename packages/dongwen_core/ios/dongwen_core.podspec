@@ -55,8 +55,10 @@ Self-owned Dongwen Core 3.0 playback engine featuring VideoToolbox 10-bit zero-c
   s.frameworks = [
     'AudioToolbox',
     'AVFoundation',
+    'CFNetwork',
     'CoreFoundation',
     'CoreGraphics',
+    'CoreImage',
     'CoreMedia',
     'CoreVideo',
     'Foundation',

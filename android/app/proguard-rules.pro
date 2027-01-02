@@ -5,7 +5,6 @@
 -dontwarn org.tensorflow.lite.**
 -dontwarn com.google.ai.edge.litert.**
 
-# Keep Dongwen native ExoPlayer & AI danmaku mask bridge classes
+# Keep Dongwen Core 3.0 JNI & AI danmaku mask bridge classes
+-keep class cc.dongwen.core.** { *; }
 -keep class cc.dongwen.dongwen.DanmakuMaskEngine { *; }
--keep class cc.dongwen.dongwen.DongwenExoPlayerView { *; }
--keep class cc.dongwen.dongwen.DongwenExoPlayerView$Companion { *; }

@@ -92,6 +92,7 @@ android {
 
     packaging {
         jniLibs {
+            useLegacyPackaging = false
             pickFirsts += "**/libc++_shared.so"
             pickFirsts += "**/libavcodec.so"
             pickFirsts += "**/libavformat.so"
