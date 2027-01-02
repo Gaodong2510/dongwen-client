@@ -525,7 +525,7 @@ void evaluate_hdr_dovi_to_linear_bt2020_ref(
     // ITU-R BT.2100 HLG OETF^-1 -> OOTF normalized to 1000 nits peak (0.1 in 10,000-nit PQ scale)
     constexpr double a = 0.17883277;
     constexpr double b = 1.0 - 4.0 * a;
-    constexpr double c = 0.5 - a * std::log(4.0 * a);
+    constexpr double c = 0.5599107295296615;  // 0.5 - a * ln(4 * a) per ITU-R BT.2100
     double scene[3]{};
     for (int i = 0; i < 3; ++i) {
       const double e = std::clamp(static_cast<double>(nonlin_rgb_or_lms[i]), 0.0, 1.0);
