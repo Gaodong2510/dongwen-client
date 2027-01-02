@@ -74,9 +74,7 @@ class DanmakuMaskStatus {
 
 /// 端侧 AI 弹幕防挡脸调度器（Android 离线 LiteRT + DeepLabV3）：
 /// - 单飞节拍（~4.5 FPS / 220ms），全链路带严格超时保护，绝不阻塞或卡死
-/// - 全三引擎真原生取帧（彻底告别 Android RepaintBoundary.toImage 全黑与 fvp MdkSnapshot 空指针闪退）：
-///   - EXO：原生 Media3 `SurfaceView` + `PixelCopy`（纯净视频画面），失败自动回退窗口直采
-///   - MDK / MPV：Android 原生 `Window PixelCopy`（硬件直采合成画面，3ms 零黑屏、零 GL 渲染线程阻塞、零闪退）
+/// - 基于自研 Dongwen Core 视口与 Android 原生 `Window PixelCopy` 硬件直采合成画面（3ms 零黑屏、零 GL 渲染线程阻塞）
 /// - 延迟安全释放旧 `ui.Image`（320ms 缓冲窗），杜绝 Impeller/Skia 渲染线程读到已释放纹理
 class DanmakuMaskService {
   static const MethodChannel _channel = MethodChannel('dongwen/danmaku_mask');
@@ -234,35 +232,12 @@ class DanmakuMaskService {
       bool matchesViewport = false;
       String captureSource = '';
 
-      if (eng.kind == EngineKind.exo) {
-        final viewId = eng.exoPlatformViewId;
-        if (viewId != null) {
-          res = await _channel.invokeMapMethod<dynamic, dynamic>(
-            'captureExoAndSegment',
-            {'viewId': viewId, 'width': 256, 'height': 144},
-          );
-          if (res != null && res['frameBlack'] == true) {
-            res = null;
-          } else {
-            matchesViewport = false;
-            captureSource = 'EXO Surface';
-          }
-        }
-      }
-
-      // MDK / MPV（以及 EXO 黑帧兜底）：直接走原生 Window PixelCopy 硬件直采，
-      // 严禁调用 fvp 0.40 的 mdk.Player.snapshot（其在失败回调 ret==nullptr 时会空指针解引用闪退并卡住 GL 线程）
-      if (res == null && !_disposed && _active && gen == _generation) {
+      if (!_disposed && _active && gen == _generation) {
         res = await _channel.invokeMapMethod<dynamic, dynamic>(
           'captureWindowAndSegment',
         );
         matchesViewport = true;
-        captureSource = switch (eng.kind) {
-          EngineKind.mpv => 'MPV 视口',
-          EngineKind.mdk => 'MDK 视口',
-          EngineKind.exo => '窗口直采',
-          EngineKind.core => 'Dongwen Core',
-        };
+        captureSource = eng.kind.shortTag;
       }
 
       if (_disposed || !_active || gen != _generation) return;

@@ -37,13 +37,6 @@ class AccountScreen extends StatelessWidget {
         final profile = appState.activeProfile;
         final settings = appState.settings;
 
-        final validEngines = isAndroid
-            ? const ['auto', 'mdk', 'exo', 'mpv']
-            : const ['auto', 'mdk', 'mpv'];
-        final currentEngine = validEngines.contains(settings.playerEngine)
-            ? settings.playerEngine
-            : 'auto';
-
         return SafeArea(
           bottom: false,
           child: Center(
@@ -236,46 +229,66 @@ class AccountScreen extends StatelessWidget {
                   ),
 
                   const SizedBox(height: 26),
-                  _sectionHeader('播放内核与画质（MDK / EXO / MPV）', dw),
+                  _sectionHeader('自研播放引擎与 HDR 原彩（Dongwen Core 3.0）', dw),
                   const SizedBox(height: 8),
                   _groupedCard(
                     dw,
                     children: [
-                      _dropdownRow<String>(
-                        dw: dw,
-                        icon: CupertinoIcons.play_rectangle_fill,
-                        iconColor: dw.accent,
-                        title: '播放内核',
-                        subtitle: isAndroid
-                            ? '安卓推荐 MDK（杜比 P5/P7 硬解零掉帧），亦可切 EXO / MPV'
-                            : '桌面推荐 MPV（gpu-next 真 HDR），亦可切换 MDK',
-                        value: currentEngine,
-                        items: [
-                          const DropdownMenuItem(
-                            value: 'auto',
-                            child: Text('智能推荐'),
-                          ),
-                          const DropdownMenuItem(
-                            value: 'mdk',
-                            child: Text('MDK 内核'),
-                          ),
-                          if (isAndroid)
-                            const DropdownMenuItem(
-                              value: 'exo',
-                              child: Text('EXO 原生'),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              CupertinoIcons.play_rectangle_fill,
+                              color: dw.accent,
+                              size: 22,
                             ),
-                          const DropdownMenuItem(
-                            value: 'mpv',
-                            child: Text('MPV 内核'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) {
-                            appState.updateSettings(
-                              settings.copyWith(playerEngine: v),
-                            );
-                          }
-                        },
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '自研播放内核 · Dongwen Core 3.0',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: dw.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    '10-bit HDR 直通 · 杜比视界 P5/P8 RPU 重塑 · 蓝光 ISO 原盘直读',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: dw.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                gradient: DongwenColors.remuxGradient,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const Text(
+                                '自研旗舰',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF1A1205),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       _sep(dw),
                       _switchRow(
@@ -283,10 +296,23 @@ class AccountScreen extends StatelessWidget {
                         icon: CupertinoIcons.bolt_fill,
                         iconColor: const Color(0xFF0A84FF),
                         title: '硬件解码加速',
-                        subtitle: '4K HEVC / HDR / 杜比视界优先走显卡硬解',
+                        subtitle: '4K HEVC 10-bit P010 / 杜比视界 / 高码蓝光原盘零拷贝硬解',
                         value: settings.hardwareDecode,
                         onChanged: (v) => appState.updateSettings(
                           settings.copyWith(hardwareDecode: v),
+                        ),
+                      ),
+                      _sep(dw),
+                      _switchRow(
+                        dw: dw,
+                        icon: CupertinoIcons.sun_max_fill,
+                        iconColor: DongwenColors.remuxGold,
+                        title: 'HDR 原片亮度直通',
+                        subtitle:
+                            'HDR 显示器输出 10-bit PQ / 16-bit scRGB 真实峰值亮度，SDR 自动色调映射',
+                        value: settings.hdrPassthrough,
+                        onChanged: (v) => appState.updateSettings(
+                          settings.copyWith(hdrPassthrough: v),
                         ),
                       ),
                       _sep(dw),
@@ -294,21 +320,21 @@ class AccountScreen extends StatelessWidget {
                         dw: dw,
                         icon: CupertinoIcons.sparkles,
                         iconColor: const Color(0xFFFF9F0A),
-                        title: '杜比视界色彩防偏色',
-                        subtitle: '智能模式自动重塑杜比 P5 色彩，消除绿紫偏色',
+                        title: '杜比视界 P5 / P8 动态重塑',
+                        subtitle: '逐帧解析 RPU 多项式与 MMR 曲线，精准还原 IPTPQc2 与 BT.2020 原彩',
                         value: settings.dolbyVisionMode,
                         items: const [
                           DropdownMenuItem(
                             value: 'auto',
-                            child: Text('智能防偏色'),
+                            child: Text('智能 RPU 重塑'),
                           ),
                           DropdownMenuItem(
                             value: 'hardware',
-                            child: Text('始终硬解'),
+                            child: Text('强制硬解直出'),
                           ),
                           DropdownMenuItem(
                             value: 'software',
-                            child: Text('始终软解'),
+                            child: Text('高精度软解'),
                           ),
                         ],
                         onChanged: (v) {
@@ -322,22 +348,25 @@ class AccountScreen extends StatelessWidget {
                       _sep(dw),
                       _dropdownRow<String>(
                         dw: dw,
-                        icon: CupertinoIcons.sun_max_fill,
+                        icon: CupertinoIcons.slider_horizontal_3,
                         iconColor: const Color(0xFFFF375F),
-                        title: 'HDR 色调映射',
-                        subtitle: 'libplacebo 动态峰值映射，保持自然肤色与高光',
+                        title: 'HDR 色调映射曲线',
+                        subtitle: 'SDR 屏幕或超峰高光采用动态滚降曲线，忠实保留原片暗部与高光层次',
                         value: settings.toneMapping,
                         items: const [
-                          DropdownMenuItem(value: 'auto', child: Text('自动')),
+                          DropdownMenuItem(
+                            value: 'auto',
+                            child: Text('自动 (BT.2446a+RPU)'),
+                          ),
                           DropdownMenuItem(
                             value: 'bt.2446a',
-                            child: Text('BT.2446a'),
+                            child: Text('ITU-R BT.2446a'),
                           ),
                           DropdownMenuItem(
                             value: 'spline',
-                            child: Text('Spline'),
+                            child: Text('Spline (保原片亮度)'),
                           ),
-                          DropdownMenuItem(value: 'hable', child: Text('Hable')),
+                          DropdownMenuItem(value: 'hable', child: Text('Hable 胶片')),
                           DropdownMenuItem(
                             value: 'reinhard',
                             child: Text('Reinhard'),
@@ -811,7 +840,7 @@ class AccountScreen extends StatelessWidget {
                   const SizedBox(height: 28),
                   Center(
                     child: Text(
-                      'Dongwen Player ${AppVersion.version} · MDK / EXO / MPV Tri-Engine',
+                      'Dongwen Player ${AppVersion.version} · Powered by Dongwen Core 3.0',
                       style: TextStyle(
                         fontSize: 12,
                         color: dw.textFaint,

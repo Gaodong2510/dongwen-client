@@ -22,7 +22,9 @@ extern "C" {
 #include "dongwen_core.h"
 #include "event_queue.hpp"
 #include "frame_buffer.hpp"
+#include "hdr_dovi_metadata.hpp"
 #include "hwaccel.hpp"
+#include "iso_bluray.hpp"
 #include "packet_queue.hpp"
 #ifdef _WIN32
 #include "audio_sink_wasapi.hpp"
@@ -45,6 +47,12 @@ class PlayerEngine {
   int32_t enable_gpu_surface(bool enable);
   int32_t get_gpu_surface(dw_gpu_surface_info_t* out_info) const;
 
+  int32_t set_presentation_hwnd(void* hwnd, void* monitor_hwnd);
+  int32_t set_viewport(int32_t width, int32_t height, int32_t fit_mode);
+  int32_t is_swapchain_active() const;
+  int32_t set_hdr_output_mode(int32_t hdr_output_mode);
+  int32_t set_tone_map_curve(int32_t tone_map_curve);
+
   int32_t open(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
   int32_t open_async(const char* uri, const char* headers_crlf, int64_t start_at_us, int32_t auto_play);
   void close();
@@ -57,6 +65,15 @@ class PlayerEngine {
   int32_t set_hw_mode(int32_t hw_mode);
   int32_t set_subtitle_delay(double delay_sec);
   int32_t select_track(int32_t track_type, int32_t stream_index);
+
+  // Blu-ray / 4K UHD ISO Titles & Container Chapters
+  int32_t title_count() const;
+  int32_t title_info(int32_t index, dw_title_info_t* out_info) const;
+  int32_t active_title() const { return active_title_idx_.load(); }
+  int32_t select_title(int32_t title_index);
+
+  int32_t chapter_count() const;
+  int32_t chapter_info(int32_t index, dw_chapter_info_t* out_info) const;
 
   int32_t state() const { return static_cast<int32_t>(state_.load()); }
   int64_t position_us() const;
@@ -79,6 +96,8 @@ class PlayerEngine {
     std::string headers;
     int64_t start_at_us = 0;
     int32_t auto_play = 1;
+    int32_t iso_title_index = 0;
+    bool is_title_switch = false;
     bool is_close = false;
   };
 
@@ -96,10 +115,12 @@ class PlayerEngine {
       const char* headers_crlf,
       int64_t start_at_us,
       int32_t auto_play,
+      int32_t requested_title_index,
+      bool reuse_open_iso,
       uint64_t expected_gen);
 
   void set_state(dw_state_t next, const std::string& msg = "");
-  void stop_session_locked();
+  void stop_session_locked(bool close_iso_disc = true);
   void start_threads();
   void stop_threads();
 
@@ -135,21 +156,26 @@ class PlayerEngine {
   std::atomic<int64_t> seek_target_us_{0};
   std::atomic<int64_t> open_deadline_ms_{0};
   std::atomic<int64_t> duration_us_{0};
+  std::atomic<int64_t> stream_start_offset_us_{0};
   std::atomic<double> volume_{1.0};
   std::atomic<double> subtitle_delay_sec_{0.0};
   std::atomic<int32_t> hw_mode_{DW_HW_AUTO};
   std::atomic<int32_t> hdr_format_{DW_HDR_NONE};
+  std::atomic<int32_t> hdr_output_mode_{DW_HDR_OUTPUT_AUTO_PASSTHROUGH};
+  std::atomic<int32_t> tone_map_curve_{DW_TONEMAP_AUTO};
 
   std::atomic<bool> video_eof_{false};
   std::atomic<bool> audio_eof_{false};
   std::atomic<bool> has_video_stream_{false};
   std::atomic<bool> has_audio_stream_{false};
+  std::atomic<bool> is_iso_session_{false};
+  std::atomic<int32_t> active_title_idx_{0};
 
   std::atomic<int32_t> video_stream_idx_{-1};
   std::atomic<int32_t> audio_stream_idx_{-1};
   std::atomic<int32_t> sub_stream_idx_{-1};
 
-  // Async command runner (prevents open/probe/close from ever blocking Flutter UI thread).
+  // Async command runner
   std::atomic<uint64_t> open_gen_{0};
   std::atomic<bool> cmd_quit_{false};
   std::mutex cmd_mu_;
@@ -163,7 +189,6 @@ class PlayerEngine {
   mutable std::mutex sub_mu_;
   mutable std::mutex info_mu_;
 
-  // Dedicated per-stream decoder mutexes — ZERO cross-stream lock contention!
   mutable std::mutex video_dec_mu_;
   mutable std::mutex audio_dec_mu_;
   mutable std::mutex sub_dec_mu_;
@@ -181,11 +206,18 @@ class PlayerEngine {
 #endif
   std::atomic<bool> gpu_surface_enabled_{false};
 
+  // Blu-ray / 4K UHD ISO virtual disc state
+  std::string current_uri_;
+  std::string current_headers_;
+  std::unique_ptr<IsoBlurayDisc> iso_disc_;
+  AVIOContext* iso_title_avio_{nullptr};
+
   AVFormatContext* fmt_ctx_{nullptr};
   AVCodecContext* video_ctx_{nullptr};
   AVCodecContext* audio_ctx_{nullptr};
   AVCodecContext* sub_ctx_{nullptr};
   HwBackendChoice video_hw_{};
+  StaticHdrMetadata static_hdr_meta_{};
 
   AVRational video_tb_{1, 1000};
   AVRational audio_tb_{1, 1000};
@@ -199,6 +231,8 @@ class PlayerEngine {
   EventQueue events_;
 
   std::vector<dw_track_info_t> tracks_;
+  std::vector<dw_title_info_t> titles_;
+  std::vector<dw_chapter_info_t> chapters_;
   dw_video_info_t video_info_{};
 
   std::string active_sub_text_;

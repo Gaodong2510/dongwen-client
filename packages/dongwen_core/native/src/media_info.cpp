@@ -1,5 +1,6 @@
 #include "media_info.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -59,8 +60,20 @@ int32_t detect_bit_depth(const AVCodecParameters* par) {
 
 dw_hdr_format_t detect_hdr_format(const AVStream* stream, const AVFrame* frame) {
   if (frame) {
-#ifdef AV_FRAME_DATA_DOVI_METADATA
-    if (av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA)) {
+    if (const AVFrameSideData* f_dovi = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA)) {
+      if (f_dovi->data) {
+        const auto* dovi_meta = reinterpret_cast<const AVDOVIMetadata*>(f_dovi->data);
+        const AVDOVIRpuDataHeader* hdr = av_dovi_get_header(dovi_meta);
+        const AVDOVIColorMetadata* col = av_dovi_get_color(dovi_meta);
+        if (hdr) {
+          if (hdr->vdr_rpu_profile == 5) return DW_HDR_DOVI_P5;
+          if (hdr->vdr_rpu_profile == 7) return DW_HDR_DOVI_P7;
+          if (hdr->vdr_rpu_profile == 8) return DW_HDR_DOVI_P8;
+        }
+        if (col && col->signal_color_space == 2) {
+          return DW_HDR_DOVI_P5;
+        }
+      }
       if (stream && stream->codecpar) {
         const AVPacketSideData* sd = av_packet_side_data_get(
             stream->codecpar->coded_side_data,
@@ -73,19 +86,23 @@ dw_hdr_format_t detect_hdr_format(const AVStream* stream, const AVFrame* frame) 
           if (dovi->dv_profile == 8) return DW_HDR_DOVI_P8;
         }
       }
+      // Fallback check: if frame TRC is PQ or BT.2020, default to DV P8; if unspecified/proprietary, DV P5.
+      const AVColorTransferCharacteristic trc =
+          (frame->color_trc != AVCOL_TRC_UNSPECIFIED)
+              ? frame->color_trc
+              : (stream && stream->codecpar ? stream->codecpar->color_trc : AVCOL_TRC_UNSPECIFIED);
+      if (trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67) {
+        return DW_HDR_DOVI_P8;
+      }
       return DW_HDR_DOVI_OTHER;
     }
-#endif
-#ifdef AV_FRAME_DATA_DYNAMIC_HDR_PLUS
     if (av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS)) {
       return DW_HDR_HDR10_PLUS;
     }
-#endif
   }
 
   if (stream && stream->codecpar) {
     const AVCodecParameters* par = stream->codecpar;
-#ifdef AV_PKT_DATA_DOVI_CONF
     const AVPacketSideData* dovi_sd = av_packet_side_data_get(
         par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DOVI_CONF);
     if (dovi_sd && dovi_sd->data && dovi_sd->size >= sizeof(AVDOVIDecoderConfigurationRecord)) {
@@ -95,13 +112,10 @@ dw_hdr_format_t detect_hdr_format(const AVStream* stream, const AVFrame* frame) 
       if (dovi->dv_profile == 8) return DW_HDR_DOVI_P8;
       return DW_HDR_DOVI_OTHER;
     }
-#endif
-#ifdef AV_PKT_DATA_DYNAMIC_HDR10_PLUS
     if (av_packet_side_data_get(
             par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DYNAMIC_HDR10_PLUS)) {
       return DW_HDR_HDR10_PLUS;
     }
-#endif
     const AVColorTransferCharacteristic trc =
         (frame && frame->color_trc != AVCOL_TRC_UNSPECIFIED) ? frame->color_trc : par->color_trc;
     if (trc == AVCOL_TRC_ARIB_STD_B67) {
@@ -118,11 +132,11 @@ dw_hdr_format_t detect_hdr_format(const AVStream* stream, const AVFrame* frame) 
 std::string format_hdr_label(dw_hdr_format_t fmt, int32_t bit_depth) {
   switch (fmt) {
     case DW_HDR_DOVI_P5:
-      return "DV P5";
+      return "Dolby Vision P5";
     case DW_HDR_DOVI_P7:
-      return "DV P7";
+      return "Dolby Vision P7";
     case DW_HDR_DOVI_P8:
-      return "DV P8";
+      return "Dolby Vision P8";
     case DW_HDR_DOVI_OTHER:
       return "Dolby Vision";
     case DW_HDR_HDR10_PLUS:
@@ -192,6 +206,33 @@ std::vector<dw_track_info_t> extract_tracks(const AVFormatContext* fmt_ctx) {
     out.push_back(info);
   }
 
+  return out;
+}
+
+std::vector<dw_chapter_info_t> extract_chapters(
+    const AVFormatContext* fmt_ctx,
+    int64_t start_offset_us) {
+  std::vector<dw_chapter_info_t> out;
+  if (!fmt_ctx || fmt_ctx->nb_chapters == 0 || !fmt_ctx->chapters) return out;
+  out.reserve(fmt_ctx->nb_chapters);
+
+  for (unsigned int i = 0; i < fmt_ctx->nb_chapters; ++i) {
+    const AVChapter* ch = fmt_ctx->chapters[i];
+    if (!ch || ch->time_base.den <= 0) continue;
+    dw_chapter_info_t info{};
+    info.index = static_cast<int32_t>(out.size());
+    const int64_t s_us = av_rescale_q(ch->start, ch->time_base, AVRational{1, 1000000});
+    const int64_t e_us = av_rescale_q(ch->end, ch->time_base, AVRational{1, 1000000});
+    info.start_us = std::max<int64_t>(0, s_us - start_offset_us);
+    info.end_us = std::max<int64_t>(info.start_us, e_us - start_offset_us);
+    const char* name = dict_get_str(ch->metadata, "title");
+    if (name) {
+      copy_cstr(info.title, sizeof(info.title), name);
+    } else {
+      std::snprintf(info.title, sizeof(info.title), "第 %d 章", info.index + 1);
+    }
+    out.push_back(info);
+  }
   return out;
 }
 

@@ -1,4 +1,4 @@
-name: Build Dongwen Core (Windows Phase 2)
+name: Build Dongwen Core v3 (Windows HDR Passthrough + DV P5/P8 + Blu-ray ISO)
 
 on:
   push:
@@ -46,7 +46,7 @@ jobs:
           "FFMPEG_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "FFMPEG_ROOT=$root"
 
-      - name: Build and test native dongwen_core.dll with MSVC + CTest
+      - name: Build and test native dongwen_core.dll v3 (HDR/DV P5&P8 + UDF 2.50 Blu-ray ISO) with MSVC + CTest
         shell: pwsh
         run: |
           $src = "packages/dongwen_core/native"
@@ -59,14 +59,14 @@ jobs:
           cmake --build $build --config Release
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
-          # Generate real multi-track test MKV using the downloaded LGPL ffmpeg.exe
           $ffmpegExe = Join-Path $env:FFMPEG_ROOT "bin\ffmpeg.exe"
           $sampleMkv = "$env:RUNNER_TEMP\sample_multi.mkv"
+          $sampleM2ts = "$env:RUNNER_TEMP\sample_bluray.m2ts"
           $sampleSrt = "$env:RUNNER_TEMP\sample.srt"
           @"
           1
           00:00:00,100 --> 00:00:02,000
-          你好，Dongwen Core Windows!
+          你好，Dongwen Core 3.0 Windows!
           "@ | Out-File -FilePath $sampleSrt -Encoding utf8
           & $ffmpegExe -y -hide_banner -loglevel warning `
             -f lavfi -i "testsrc=duration=3:size=640x360:rate=24" `
@@ -83,7 +83,16 @@ jobs:
             $sampleMkv
           if ($LASTEXITCODE -ne 0) { throw "Sample MKV generation failed" }
 
+          & $ffmpegExe -y -hide_banner -loglevel warning `
+            -f lavfi -i "testsrc=duration=3:size=640x360:rate=24" `
+            -f lavfi -i "sine=frequency=440:duration=3" `
+            -c:v mpeg2video -q:v 5 `
+            -c:a ac3 -b:a 192k `
+            $sampleM2ts
+          if ($LASTEXITCODE -ne 0) { throw "Sample M2TS generation failed" }
+
           $env:DONGWEN_TEST_MEDIA = $sampleMkv
+          $env:DONGWEN_TEST_M2TS = $sampleM2ts
           ctest --test-dir $build -C Release -V --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
 
@@ -94,7 +103,7 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Build Windows Release bundle with Dongwen Core v2 (D3D11 Zero-Copy + Event WASAPI, ZERO MDK/MPV)
+      - name: Build Windows Release bundle with Dongwen Core v3 (10-bit HDR SwapChain + DV P5/P8 + ISO, ZERO MDK/MPV)
         shell: pwsh
         run: |
           flutter build windows --release
@@ -116,7 +125,7 @@ jobs:
               throw "Legacy third-party kernel binary must NOT be bundled on Windows: $forbidden"
             }
           }
-          Write-Host "OK Pure Dongwen Core v2 Windows bundle (ZERO MDK/MPV):"
+          Write-Host "OK Pure Dongwen Core v3 Windows bundle (ZERO MDK/MPV/EXO):"
           Get-ChildItem "$releaseDir" -Filter "*.dll" | Select-Object Name, @{N='MB';E={[Math]::Round($_.Length/1MB,2)}}
           Compress-Archive -Path "$releaseDir/*" -DestinationPath Dongwen-Player-Core-windows-x64.zip -Force
           $zipMb = [Math]::Round((Get-Item "Dongwen-Player-Core-windows-x64.zip").Length / 1MB, 1)

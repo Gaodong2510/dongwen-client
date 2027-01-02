@@ -21,7 +21,7 @@ uint32_t dw_core_abi_version(void) {
 }
 
 const char* dw_core_version_string(void) {
-  return "Dongwen Core 2.0.0";
+  return "Dongwen Core 3.0.0";
 }
 
 void dw_config_init_default(dw_config_t* out_config) {
@@ -36,6 +36,8 @@ void dw_config_init_default(dw_config_t* out_config) {
   out_config->audio_channels = 2;
   out_config->enable_audio_clock = 1;
   out_config->open_timeout_sec = 15.0;
+  out_config->hdr_output_mode = DW_HDR_OUTPUT_AUTO_PASSTHROUGH;
+  out_config->tone_map_curve = DW_TONEMAP_AUTO;
 }
 
 dw_player_t* dw_player_create(const dw_config_t* config) {
@@ -90,6 +92,42 @@ int32_t dw_player_get_gpu_surface(
     dw_gpu_surface_info_t* out_info) {
   if (!player) return -1;
   return player->engine.get_gpu_surface(out_info);
+}
+
+int32_t dw_player_set_presentation_hwnd(
+    dw_player_t* player,
+    void* hwnd,
+    void* monitor_hwnd) {
+  if (!player) return -1;
+  return player->engine.set_presentation_hwnd(hwnd, monitor_hwnd);
+}
+
+int32_t dw_player_set_viewport(
+    dw_player_t* player,
+    int32_t width,
+    int32_t height,
+    int32_t fit_mode) {
+  if (!player) return -1;
+  return player->engine.set_viewport(width, height, fit_mode);
+}
+
+int32_t dw_player_is_swapchain_active(const dw_player_t* player) {
+  if (!player) return 0;
+  return player->engine.is_swapchain_active();
+}
+
+int32_t dw_player_set_hdr_output_mode(
+    dw_player_t* player,
+    int32_t hdr_output_mode) {
+  if (!player) return -1;
+  return player->engine.set_hdr_output_mode(hdr_output_mode);
+}
+
+int32_t dw_player_set_tone_map_curve(
+    dw_player_t* player,
+    int32_t tone_map_curve) {
+  if (!player) return -1;
+  return player->engine.set_tone_map_curve(tone_map_curve);
 }
 
 int32_t dw_player_open(
@@ -150,6 +188,36 @@ int32_t dw_player_select_track(
     int32_t track_type,
     int32_t stream_index) {
   return player ? player->engine.select_track(track_type, stream_index) : -1;
+}
+
+int32_t dw_player_get_title_count(const dw_player_t* player) {
+  return player ? player->engine.title_count() : 0;
+}
+
+int32_t dw_player_get_title_info(
+    const dw_player_t* player,
+    int32_t index,
+    dw_title_info_t* out_info) {
+  return player ? player->engine.title_info(index, out_info) : -1;
+}
+
+int32_t dw_player_get_active_title(const dw_player_t* player) {
+  return player ? player->engine.active_title() : 0;
+}
+
+int32_t dw_player_select_title(dw_player_t* player, int32_t title_index) {
+  return player ? player->engine.select_title(title_index) : -1;
+}
+
+int32_t dw_player_get_chapter_count(const dw_player_t* player) {
+  return player ? player->engine.chapter_count() : 0;
+}
+
+int32_t dw_player_get_chapter_info(
+    const dw_player_t* player,
+    int32_t index,
+    dw_chapter_info_t* out_info) {
+  return player ? player->engine.chapter_info(index, out_info) : -1;
 }
 
 int32_t dw_player_get_state(const dw_player_t* player) {

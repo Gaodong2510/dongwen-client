@@ -8,6 +8,7 @@ import '../models/server_profile.dart';
 class PlayerSettings {
   const PlayerSettings({
     this.hardwareDecode = true,
+    this.hdrPassthrough = true,
     this.bufferSizeMb = 64,
     this.darkTheme = true,
     this.subtitleFontSize = 22,
@@ -15,7 +16,7 @@ class PlayerSettings {
     this.toneMapping = 'auto',
     this.fastStartProxy = true,
     this.showPlaybackStats = false,
-    this.playerEngine = 'auto',
+    this.playerEngine = 'core',
     this.subtitlePref = 'chs',
     this.danmakuEnabled = true,
     this.danmakuAntiFace = false,
@@ -30,6 +31,10 @@ class PlayerSettings {
   });
 
   final bool hardwareDecode;
+
+  /// 原片亮度与动态范围直通（HDR 显示器输出 10-bit PQ / 16-bit scRGB 原彩，SDR 显示器自动动态色调映射）
+  final bool hdrPassthrough;
+
   final int bufferSizeMb;
   final bool darkTheme;
   final double subtitleFontSize;
@@ -46,7 +51,7 @@ class PlayerSettings {
   /// 播放器内实时画质/网速参数浮窗
   final bool showPlaybackStats;
 
-  /// auto（Android 默认 MDK，桌面默认 MPV） | mdk | exo | mpv
+  /// 自研播放内核标识（固定为 Dongwen Core）
   final String playerEngine;
 
   /// 默认字幕偏好：chs（简体中文优先） | cht（繁体中文优先） | off（默认关闭）
@@ -82,6 +87,7 @@ class PlayerSettings {
 
   PlayerSettings copyWith({
     bool? hardwareDecode,
+    bool? hdrPassthrough,
     int? bufferSizeMb,
     bool? darkTheme,
     double? subtitleFontSize,
@@ -104,6 +110,7 @@ class PlayerSettings {
   }) {
     return PlayerSettings(
       hardwareDecode: hardwareDecode ?? this.hardwareDecode,
+      hdrPassthrough: hdrPassthrough ?? this.hdrPassthrough,
       bufferSizeMb: bufferSizeMb ?? this.bufferSizeMb,
       darkTheme: darkTheme ?? this.darkTheme,
       subtitleFontSize: subtitleFontSize ?? this.subtitleFontSize,
@@ -136,6 +143,7 @@ class PlayerSettings {
     subSize = subSize.clamp(14.0, 38.0);
     return PlayerSettings(
       hardwareDecode: json['hardwareDecode'] != false,
+      hdrPassthrough: json['hdrPassthrough'] != false,
       bufferSizeMb: (json['bufferSizeMb'] as num?)?.toInt() ?? 64,
       darkTheme: true,
       subtitleFontSize: subSize,
@@ -143,7 +151,7 @@ class PlayerSettings {
       toneMapping: (json['toneMapping'] as String?) ?? 'auto',
       fastStartProxy: json['fastStartProxy'] != false,
       showPlaybackStats: json['showPlaybackStats'] == true,
-      playerEngine: (json['playerEngine'] as String?) ?? 'auto',
+      playerEngine: 'core',
       subtitlePref: (json['subtitlePref'] as String?) ?? 'chs',
       danmakuEnabled: json['danmakuEnabled'] != false,
       danmakuAntiFace: json['danmakuAntiFace'] == true,
@@ -159,8 +167,9 @@ class PlayerSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'schemaVersion': 2,
+        'schemaVersion': 3,
         'hardwareDecode': hardwareDecode,
+        'hdrPassthrough': hdrPassthrough,
         'bufferSizeMb': bufferSizeMb,
         'darkTheme': darkTheme,
         'subtitleFontSize': subtitleFontSize,

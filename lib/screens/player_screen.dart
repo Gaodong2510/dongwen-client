@@ -26,7 +26,17 @@ import '../theme/dongwen_theme.dart';
 import '../widgets/danmaku_overlay.dart';
 import '../widgets/line_switcher_sheet.dart';
 
-enum _DrawerKind { none, audio, subtitle, episodes, speed, video, danmaku }
+enum _DrawerKind {
+  none,
+  audio,
+  subtitle,
+  episodes,
+  titles,
+  chapters,
+  speed,
+  video,
+  danmaku,
+}
 
 enum _VerticalAdjustKind { none, brightness, volume }
 
@@ -48,9 +58,9 @@ class _PreparedPlayable {
   final String? proxySessionId;
 }
 
-/// 冬温影院级三引擎全屏播放器（MDK / EXO / MPV）：
-/// - Android 默认 MDK（AMediaCodec 硬件杜比视界 P5/P7 不偏色零掉帧 + DTS/TrueHD），支持热切 EXO / MPV
-/// - Windows / Linux 默认 MPV（libmpv 0.41 + libplacebo gpu-next 真 HDR），支持热切 MDK
+/// 冬温影院级自研全屏播放器（Dongwen Core 3.0）：
+/// - 100% 自研单内核架构：10-bit ST.2084 PQ / 16-bit scRGB 原片亮度直通 + 杜比视界 P5 (`IPTPQc2`) / P8 RPU 动态重塑
+/// - 原生支持 Blu-ray / 4K UHD `.iso` 蓝光原盘（UDF 2.50 / ISO9660 + `BDMV/PLAYLIST/*.mpls` 标题与章节无缝播放）
 /// - 完整支持：原生后台画中画（PiP）、切后台返回自动恢复零报错、默认简体中文字幕优先、
 ///   冬温 DeepSeek AI 双语字幕一键翻译、冬温官方/自定义弹幕渲染与手动搜源
 class PlayerScreen extends StatefulWidget {
@@ -163,9 +173,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   final List<StreamSubscription<dynamic>> _engineSubs = [];
   final FocusNode _focusNode = FocusNode();
 
-  // 音轨 / 字幕
+  // 音轨 / 字幕 / 蓝光 ISO 原盘标题与章节
   List<EngineTrack> _audioTracks = const [];
   List<EngineTrack> _subtitleTracks = const [];
+  List<EngineTitle> _discTitles = const [];
+  List<EngineChapter> _chapters = const [];
+  int _activeTitleIndex = 0;
   String _activeAudioId = '';
   String _activeSubtitleId = 'no';
   List<String> _subtitleLines = const [];
@@ -666,6 +679,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         _engineVideoFps = null;
         _audioTracks = const [];
         _subtitleTracks = const [];
+        _discTitles = const [];
+        _chapters = const [];
+        _activeTitleIndex = 0;
         _subtitleLines = const [];
         _activeAudioId = '';
         _activeSubtitleId = 'no';
@@ -757,6 +773,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
           setState(() => _subtitleTracks = list);
           unawaited(_tryAutoSelectSubtitle(_openGeneration));
         }
+      }),
+      eng.titlesStream.listen((list) {
+        if (mounted) setState(() => _discTitles = list);
+      }),
+      eng.chaptersStream.listen((list) {
+        if (mounted) setState(() => _chapters = list);
+      }),
+      eng.activeTitleIndexStream.listen((idx) {
+        if (mounted) setState(() => _activeTitleIndex = idx);
       }),
       eng.activeAudioIdStream.listen((id) {
         if (mounted) setState(() => _activeAudioId = id);
@@ -921,13 +946,20 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         }
         if (source == null || source.streamUrl.isEmpty) return;
         final isLocal = _isLocalFileUrl(source.streamUrl);
+        final isIso = DongwenPlayerEngine.isIsoSource(
+          container: source.container,
+          urlOrPath: source.streamUrl,
+        );
         String playUrl = source.streamUrl;
         Map<String, String> playHeaders = isLocal ? const {} : source.headers;
         String? proxySessionId;
         final nextStartAt = nextEp.playbackPosition.inSeconds > 10
             ? nextEp.playbackPosition
             : null;
-        if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
+        if (!isLocal &&
+            !isIso &&
+            !kIsWeb &&
+            widget.appState.settings.fastStartProxy) {
           final estStartByte = _estimateByteForPosition(
             nextStartAt,
             source: source,
@@ -1003,19 +1035,22 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (source == null || source.streamUrl.isEmpty) {
       throw Exception('未获取到可播放的媒体流地址');
     }
-    final lowerContainer = source.container.trim().toLowerCase();
-    final lowerPath = Uri.tryParse(source.streamUrl)?.path.toLowerCase() ??
-        source.streamUrl.toLowerCase();
-    if (lowerContainer == 'iso' || lowerPath.endsWith('.iso')) {
-      throw Exception('当前片源为蓝光 ISO 原盘，暂不支持直接解码 ISO 结构，请选择 MKV/MP4 版本或 Remux 源');
-    }
+    // 蓝光 / 4K UHD ISO 原盘镜像由 Dongwen Core 自研 UDF 2.50 / MPLS 引擎通过 64KB 随机块缓存直读，
+    // 自动绕过顺序长流 StreamProxy，实现 80GB 远端原盘秒级定位起播！
+    final isIso = DongwenPlayerEngine.isIsoSource(
+      container: source.container,
+      urlOrPath: source.streamUrl,
+    );
 
     final isLocal = _isLocalFileUrl(source.streamUrl);
     String playUrl = source.streamUrl;
     Map<String, String> playHeaders = isLocal ? const {} : source.headers;
     String? proxySessionId;
 
-    if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
+    if (!isLocal &&
+        !isIso &&
+        !kIsWeb &&
+        widget.appState.settings.fastStartProxy) {
       try {
         final estStartByte = _estimateByteForPosition(startAt, source: source);
         final cacheRoot = await _resolveTempCacheDir();
@@ -1192,92 +1227,40 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _switchEngine(EngineKind target) async {
-    if (target == _engineKind) return;
-    final gen = ++_openGeneration;
-    final resumePos = _position;
-    final src = _activeSource;
-
+  Future<void> _selectIsoTitle(EngineTitle targetTitle) async {
+    if (targetTitle.index == _activeTitleIndex) {
+      setState(() => _drawer = _DrawerKind.none);
+      _scheduleAutoHide();
+      return;
+    }
     setState(() {
       _drawer = _DrawerKind.none;
-      _loading = true;
-      _error = null;
-      _userPickedSubtitle = false;
-      _autoSubAppliedGen = -1;
-      _activeExternalSubUrl = null;
+      _activeTitleIndex = targetTitle.index;
+      _position = Duration.zero;
+      _buffered = Duration.zero;
       _pendingSeekTarget = null;
       _seekLockUntil = null;
       _queuedSeekTarget = null;
+      _userPickedSubtitle = false;
+      _autoSubAppliedGen = -1;
     });
+    _scheduleAutoHide();
+    await _engine?.selectTitle(targetTitle.index);
+    _showToast('已切换至 ${targetTitle.displayLabel}');
+  }
 
-    unawaited(
-      widget.appState.updateSettings(
-        widget.appState.settings.copyWith(playerEngine: target.prefValue),
-      ),
-    );
-
-    await _mountEngine(target, initialSource: src);
-    if (!mounted || gen != _openGeneration) return;
-
-    // 切内核时为新引擎开启独立全新的 StreamProxy 会话（本地离线文件直读不走代理）
-    if (src != null && src.streamUrl.isNotEmpty) {
-      final isLocal = _isLocalFileUrl(src.streamUrl);
-      String playUrl = src.streamUrl;
-      Map<String, String> playHeaders = isLocal ? const {} : src.headers;
-      if (_activeProxySessionId != null) {
-        StreamProxy.instance.closeSession(_activeProxySessionId!);
-        _activeProxySessionId = null;
+  int _resolveCurrentChapterIndex() {
+    if (_chapters.isEmpty) return -1;
+    final posUs = _position.inMicroseconds;
+    int active = 0;
+    for (var i = 0; i < _chapters.length; i++) {
+      if (posUs + 250000 >= _chapters[i].start.inMicroseconds) {
+        active = i;
+      } else {
+        break;
       }
-      if (!isLocal && !kIsWeb && widget.appState.settings.fastStartProxy) {
-        try {
-          final estStartByte =
-              _estimateByteForPosition(resumePos, source: src);
-          final cacheRoot = await _resolveTempCacheDir();
-          final handle = await StreamProxy.instance.openSession(
-            upstreamUrl: src.streamUrl,
-            headers: src.headers,
-            container: src.container,
-            knownSizeBytes: src.sizeBytes,
-            estimatedStartByte: estStartByte,
-            cacheDirPath: cacheRoot,
-            diskCacheMb: _proxyDiskCacheMb,
-          );
-          if (!mounted || gen != _openGeneration) {
-            StreamProxy.instance.closeSession(handle.id);
-            return;
-          }
-          _activeProxySessionId = handle.id;
-          playUrl = handle.localUrl;
-          playHeaders = const {};
-        } catch (_) {}
-      }
-      if (!mounted || gen != _openGeneration) return;
-      setState(() => _loading = false);
-
-      await _engine?.setVolume(_effectiveVolume);
-      await _engine?.open(
-        url: playUrl,
-        headers: playHeaders,
-        source: src,
-        startAt: resumePos.inSeconds > 2 ? resumePos : null,
-        play: true,
-      );
-      if (!mounted || gen != _openGeneration) return;
-      await _engine?.setRate(_rate);
-      await _engine?.setVolume(_effectiveVolume);
-      await _engine?.setFit(_videoFit);
-      if (_subtitleDelaySec.abs() > 0.01) {
-        await _engine?.setSubtitleDelay(_subtitleDelaySec);
-      }
-      _showToast('已切换至 ${target.shortTag} 内核');
-    } else {
-      setState(() => _loading = false);
-      await _openCurrentItem(
-        mediaSourceId: src?.id ?? widget.initialMediaSourceId,
-        startAt: resumePos,
-        allowCachedSource: false,
-      );
     }
+    return active;
   }
 
   Future<void> _openCurrentItem({
@@ -1829,13 +1812,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (!fromAutoNext) {
       _reportStoppedSync();
     }
-    // MDK 在上一集自然播完（MediaStatus.end）后复用同一播放器打开下一集，安卓硬解下
-    // 可能出现界面显示播放、持续下载但进度停在 00:00、画面黑屏。自动连播时直接重建
-    // MDK 播放器，让下一集在全新的解码器与纹理上从干净状态起播。
-    if (fromAutoNext && _engineKind == EngineKind.mdk) {
+    if (fromAutoNext) {
       _autoNextWatchdog.resetForNewAutoNext();
-      await _mountEngine(EngineKind.mdk, initialSource: null);
-      if (!mounted || _exiting) return;
     }
     // 切集时先把显示进度归零（或归到续播点），避免新一集尚未回报进度时
     // 仍沿用上一集的进度，导致起播看门狗误判为“已推进”。
@@ -1858,7 +1836,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       startAt: startAt,
       allowCachedSource: true,
     );
-    if (fromAutoNext && _engineKind == EngineKind.mdk && mounted && !_exiting) {
+    if (fromAutoNext && mounted && !_exiting) {
       _armAutoNextWatchdog(nextEp.id, startAt ?? Duration.zero);
     }
   }
@@ -1909,8 +1887,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (!mounted || _exiting || gen != _openGeneration || _currentItem.id != epId) {
       return;
     }
-    debugPrint('[auto-next] 下一集起播后进度未推进，重建 MDK 播放器恢复');
-    await _mountEngine(EngineKind.mdk, initialSource: _activeSource);
+    debugPrint('[auto-next] 下一集起播后进度未推进，重建 Dongwen Core 会话恢复');
+    await _mountEngine(EngineKind.core, initialSource: _activeSource);
     if (!mounted || _exiting || _currentItem.id != epId) return;
     await _openCurrentItem(
       startAt: startPos > Duration.zero ? startPos : null,
@@ -2915,14 +2893,44 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    '播放内核：${_videoInfo.pipelineLabel.isNotEmpty ? _videoInfo.pipelineLabel : _engineKind.shortTag}',
+                    '播放内核：${_videoInfo.pipelineLabel.isNotEmpty ? _videoInfo.pipelineLabel : "Dongwen Core 3.0"}',
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   if (_videoInfo.decoderLabel.isNotEmpty)
-                    Text('解码方式：${_videoInfo.decoderLabel}'),
+                    Text(
+                      '解码管线：${_videoInfo.decoderLabel.toUpperCase()} (${_videoInfo.isSoftwareDecode ? "软解" : "硬解"})'
+                      '${_videoInfo.bitDepth > 0 ? " · ${_videoInfo.bitDepth}-bit" : ""}'
+                      '${_videoInfo.isIsoDisc ? " · Blu-ray ISO 原盘" : ""}',
+                    ),
                   if (_videoInfo.width > 0 && _videoInfo.height > 0)
                     Text(
-                      '视频流：${_videoInfo.width}x${_videoInfo.height}${_videoInfo.colorInfo.isNotEmpty ? " · ${_videoInfo.colorInfo}" : ""}',
+                      '视频信号：${_videoInfo.width}x${_videoInfo.height}'
+                      '${_videoInfo.frameRate != null ? " @ ${_videoInfo.frameRate!.toStringAsFixed(3)}fps" : ""}'
+                      '${_videoInfo.colorInfo.isNotEmpty ? " · ${_videoInfo.colorInfo}" : ""}',
+                    ),
+                  if (_videoInfo.isHdrSource ||
+                      _videoInfo.maxCllNits > 0 ||
+                      _videoInfo.masteringMaxNits > 0)
+                    Text(
+                      [
+                        _videoInfo.hdrPassthroughActive
+                            ? '输出：10-bit/16-bit HDR 原片直通'
+                            : '输出：动态色调映射',
+                        if (_videoInfo.maxCllNits > 0)
+                          '峰值 ${_videoInfo.maxCllNits.round()} nits',
+                        if (_videoInfo.masteringMaxNits > 0 &&
+                            (_videoInfo.masteringMaxNits - _videoInfo.maxCllNits)
+                                    .abs() >
+                                10)
+                          '母带 ${_videoInfo.masteringMaxNits.round()} nits',
+                        if (_videoInfo.displayMaxNits > 0)
+                          '屏幕 ${_videoInfo.displayMaxNits.round()} nits',
+                      ].join(' · '),
+                      style: TextStyle(
+                        color: _videoInfo.hdrPassthroughActive
+                            ? DongwenColors.remuxGold
+                            : Colors.white,
+                      ),
                     ),
                   Text(
                     '实时速率：${_formatSpeed(_downloadBytesPerSec)} · 缓冲：${aheadSec}s${_startupMs != null ? " · 起播：${(_startupMs! / 1000).toStringAsFixed(2)}s" : ""}',
@@ -3052,11 +3060,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                         Text(
                           [
                             if (_isOfflinePlayback) '离线缓存',
+                            if (_videoInfo.isIsoDisc) 'ISO 蓝光原盘',
                             engineTag,
+                            if (_videoInfo.colorInfo.isNotEmpty)
+                              _videoInfo.colorInfo
+                            else if (_activeSource?.videoRangeTag.isNotEmpty ==
+                                true)
+                              _activeSource!.videoRangeTag,
                             if (_activeSource?.resolutionTag.isNotEmpty == true)
                               _activeSource!.resolutionTag,
-                            if (_activeSource?.videoRangeTag.isNotEmpty == true)
-                              _activeSource!.videoRangeTag,
                             if (_activeSource?.sizeLabel.isNotEmpty == true)
                               _activeSource!.sizeLabel,
                             if (!_isOfflinePlayback && _downloadBytesPerSec > 0)
@@ -3319,6 +3331,19 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                   '选集',
                                   () => _openDrawer(_DrawerKind.episodes),
                                 ),
+                              if (_discTitles.length > 1 ||
+                                  (_videoInfo.isIsoDisc &&
+                                      _discTitles.isNotEmpty))
+                                _hudChip(
+                                  '原盘 #${_activeTitleIndex + 1}',
+                                  () => _openDrawer(_DrawerKind.titles),
+                                  highlighted: true,
+                                ),
+                              if (_chapters.isNotEmpty)
+                                _hudChip(
+                                  '章节 ${_resolveCurrentChapterIndex() + 1}/${_chapters.length}',
+                                  () => _openDrawer(_DrawerKind.chapters),
+                                ),
                               _hudChip(
                                 _danmakuComments.isNotEmpty
                                     ? '弹幕 ${_danmakuEnabled ? "开" : "关"}'
@@ -3331,11 +3356,18 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                                 '${_rate}x',
                                 () => _openDrawer(_DrawerKind.speed),
                               ),
-                              if (EngineKind.availableOnCurrentPlatform().length > 1)
-                                _hudChip(
-                                  '内核',
-                                  () => _openDrawer(_DrawerKind.video),
-                                ),
+                              _hudChip(
+                                _videoInfo.hdrPassthroughActive
+                                    ? 'HDR 直通'
+                                    : (_videoInfo.isDolbyVision
+                                        ? '杜比视界'
+                                        : (_videoInfo.isHdrSource
+                                            ? 'HDR 画质'
+                                            : '画质')),
+                                () => _openDrawer(_DrawerKind.video),
+                                highlighted: _videoInfo.hdrPassthroughActive ||
+                                    _videoInfo.isHdrSource,
+                              ),
                               _hudChip(
                                 '音轨',
                                 () => _openDrawer(_DrawerKind.audio),
@@ -3399,8 +3431,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
       _DrawerKind.audio => '选择音轨',
       _DrawerKind.subtitle => '字幕与 AI 翻译',
       _DrawerKind.episodes => '选集',
+      _DrawerKind.titles => '蓝光 ISO 原盘标题',
+      _DrawerKind.chapters => '章节跳转',
       _DrawerKind.speed => '播放倍速',
-      _DrawerKind.video => '播放内核',
+      _DrawerKind.video => '画质与 HDR 直通',
       _DrawerKind.danmaku => '弹幕设置与搜源',
       _DrawerKind.none => '',
     };
@@ -3556,50 +3590,289 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   List<Widget> _drawerChildren() {
     switch (_drawer) {
       case _DrawerKind.video:
-        final engines = EngineKind.availableOnCurrentPlatform();
-        final activeEngineDesc = switch (_engineKind) {
-          EngineKind.mdk => 'MDK · 杜比视界与高码原盘硬解推荐',
-          EngineKind.exo => 'EXO · Android 原生 10-bit 高亮直通',
-          EngineKind.mpv => (!kIsWeb && (Platform.isIOS || Platform.isMacOS))
-              ? 'MPV · Metal EDR 硬件 HDR / 杜比直通'
-              : 'MPV · libplacebo 专业调色与特效字幕',
-          EngineKind.core => 'Dongwen Core 2.0 · 自研 GPU 零拷贝影院内核',
-        };
+        final settings = widget.appState.settings;
+        final signalText = _videoInfo.colorInfo.isNotEmpty
+            ? _videoInfo.colorInfo
+            : (_activeSource?.videoRangeTag.isNotEmpty == true
+                ? _activeSource!.videoRangeTag
+                : 'SDR 8-bit');
+        final resText = (_videoInfo.width > 0 && _videoInfo.height > 0)
+            ? '${_videoInfo.width}×${_videoInfo.height}${_videoInfo.frameRate != null ? " · ${_videoInfo.frameRate!.toStringAsFixed(3)} fps" : ""}'
+            : (_activeSource?.resolutionTag ?? '探测中…');
 
         return [
-          if (engines.length > 1) ...[
-            _drawerSegmentedBar<EngineKind>(
-              items: [for (final e in engines) (e, e.shortTag)],
-              selected: _engineKind,
-              onSelect: _switchEngine,
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  DongwenColors.remuxGold.withValues(alpha: 0.16),
+                  const Color(0x18101828),
+                ],
+              ),
+              border: Border.all(
+                color: _videoInfo.hdrPassthroughActive
+                    ? DongwenColors.remuxGold.withValues(alpha: 0.55)
+                    : DongwenColors.hairline,
+              ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 10, 4, 4),
-              child: Text(
-                activeEngineDesc,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: DongwenColors.textMutedDark,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      CupertinoIcons.sparkles,
+                      size: 17,
+                      color: DongwenColors.remuxGold,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        _videoInfo.pipelineLabel.isNotEmpty
+                            ? _videoInfo.pipelineLabel
+                            : 'Dongwen Core 3.0 · 自研商业影院内核',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-          ] else
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                color: const Color(0x0EFFFFFF),
-                border: Border.all(color: DongwenColors.hairline),
-              ),
-              child: Text(
-                activeEngineDesc,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: Colors.white,
+                const SizedBox(height: 8),
+                Text(
+                  '片源信号：$resText · $signalText',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: DongwenColors.textSecondaryDark,
+                  ),
                 ),
-              ),
+                const SizedBox(height: 3),
+                Text(
+                  _videoInfo.hdrPassthroughActive
+                      ? '色彩链路：10-bit PQ / 16-bit scRGB 原片亮度直通（1:1 零裁切）'
+                      : (_videoInfo.isHdrSource
+                          ? '色彩链路：动态峰值色调映射${_videoInfo.doviRpuActive ? " + 杜比 RPU 逐帧重塑" : ""}'
+                          : '色彩链路：BT.709 原生色彩直出'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: _videoInfo.hdrPassthroughActive
+                        ? DongwenColors.remuxGold
+                        : Colors.white70,
+                  ),
+                ),
+                if (_videoInfo.maxCllNits > 0 ||
+                    _videoInfo.masteringMaxNits > 0 ||
+                    _videoInfo.displayMaxNits > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (_videoInfo.maxCllNits > 0)
+                        'MaxCLL ${_videoInfo.maxCllNits.round()} nits',
+                      if (_videoInfo.maxFallNits > 0)
+                        'MaxFALL ${_videoInfo.maxFallNits.round()} nits',
+                      if (_videoInfo.masteringMaxNits > 0)
+                        '母带 ${_videoInfo.masteringMaxNits.round()} nits',
+                      if (_videoInfo.displayMaxNits > 0)
+                        '显示器 ${_videoInfo.displayMaxNits.round()} nits',
+                    ].join(' · '),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: DongwenColors.textMutedDark,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ],
             ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0x0EFFFFFF),
+              border: Border.all(color: DongwenColors.hairline),
+            ),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'HDR 原片亮度直通',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        '开启后在 HDR 屏幕上 1:1 还原母带峰值亮度与杜比动态范围',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: DongwenColors.textMutedDark,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                CupertinoSwitch(
+                  key: const ValueKey('player_hdr_passthrough_switch'),
+                  value: settings.hdrPassthrough,
+                  activeTrackColor: DongwenColors.accent,
+                  onChanged: (v) {
+                    unawaited(_engine?.setHdrPassthrough(v));
+                    unawaited(
+                      widget.appState.updateSettings(
+                        settings.copyWith(hdrPassthrough: v),
+                      ),
+                    );
+                    setState(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          _drawerSectionLabel('HDR 色调映射曲线（SDR 屏或超峰高光滚降）'),
+          _drawerSegmentedBar<String>(
+            items: const [
+              ('auto', '自动'),
+              ('bt.2446a', '2446a'),
+              ('spline', 'Spline'),
+              ('hable', 'Hable'),
+            ],
+            selected: const ['auto', 'bt.2446a', 'spline', 'hable']
+                    .contains(settings.toneMapping)
+                ? settings.toneMapping
+                : 'auto',
+            onSelect: (curve) {
+              unawaited(_engine?.setToneMapping(curve));
+              unawaited(
+                widget.appState.updateSettings(
+                  settings.copyWith(toneMapping: curve),
+                ),
+              );
+              setState(() {});
+            },
+          ),
+          const SizedBox(height: 12),
+          _drawerSectionLabel('画面比例'),
+          _drawerSegmentedBar<BoxFit>(
+            items: const [
+              (BoxFit.contain, '适应原画'),
+              (BoxFit.cover, '裁切铺满'),
+              (BoxFit.fill, '拉伸满屏'),
+            ],
+            selected: _videoFit,
+            onSelect: (fit) {
+              setState(() => _videoFit = fit);
+              unawaited(_engine?.setFit(fit));
+            },
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              color: const Color(0x0EFFFFFF),
+              border: Border.all(color: DongwenColors.hairline),
+            ),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '左上角实时画质 / 亮度遥测浮窗',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                CupertinoSwitch(
+                  value: _showStats,
+                  activeTrackColor: DongwenColors.accent,
+                  onChanged: (v) {
+                    setState(() => _showStats = v);
+                    unawaited(
+                      widget.appState.updateSettings(
+                        settings.copyWith(showPlaybackStats: v),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
         ];
+
+      case _DrawerKind.titles:
+        if (_discTitles.isEmpty) {
+          return const [
+            Padding(
+              padding: EdgeInsets.all(12),
+              child: Text(
+                '当前片源无多标题播放列表',
+                style: TextStyle(color: DongwenColors.textMutedDark),
+              ),
+            ),
+          ];
+        }
+        return _discTitles.map((t) {
+          final subParts = <String>[
+            if (t.duration > Duration.zero) '时长 ${_fmt(t.duration)}',
+            if (t.chapterCount > 0) '${t.chapterCount} 个章节',
+            if (t.clipCount > 1) '${t.clipCount} 段 M2TS 无缝拼接',
+          ];
+          return _drawerTile(
+            t.displayLabel,
+            subtitle: subParts.isNotEmpty ? subParts.join(' · ') : null,
+            selected: t.index == _activeTitleIndex,
+            onTap: () => unawaited(_selectIsoTitle(t)),
+          );
+        }).toList();
+
+      case _DrawerKind.chapters:
+        if (_chapters.isEmpty) {
+          return const [
+            Padding(
+              padding: EdgeInsets.all(12),
+              child: Text(
+                '当前片源未内封章节标记',
+                style: TextStyle(color: DongwenColors.textMutedDark),
+              ),
+            ),
+          ];
+        }
+        final activeCh = _resolveCurrentChapterIndex();
+        return _chapters.map((ch) {
+          final dur = ch.end > ch.start ? (ch.end - ch.start) : Duration.zero;
+          final sub = dur > Duration.zero
+              ? '${_fmt(ch.start)} – ${_fmt(ch.end)}（${_fmt(dur)}）'
+              : '起点 ${_fmt(ch.start)}';
+          return _drawerTile(
+            ch.displayLabel,
+            subtitle: sub,
+            selected: ch.index == activeCh,
+            onTap: () {
+              setState(() => _drawer = _DrawerKind.none);
+              _requestSeek(ch.start);
+              _scheduleAutoHide();
+            },
+          );
+        }).toList();
 
       case _DrawerKind.speed:
         const speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -3682,10 +3955,8 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
             _buildAiSubtitleCard(aiTrack),
             const SizedBox(height: 10),
           ],
-          if (_engineKind != EngineKind.exo) ...[
-            _buildSubtitleDelayControl(),
-            const SizedBox(height: 10),
-          ],
+          _buildSubtitleDelayControl(),
+          const SizedBox(height: 10),
           _drawerTile(
             '关闭字幕',
             selected: _activeSubtitleId == 'no',
@@ -4433,10 +4704,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   }
 
   Widget _buildErrorOverlay() {
-    final others = EngineKind.availableOnCurrentPlatform()
-        .where((e) => e != _engineKind)
-        .toList();
-
     return Center(
       child: GlassSurface(
         borderRadius: BorderRadius.circular(20),
@@ -4485,15 +4752,6 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
                     icon: const Icon(Icons.refresh_rounded, size: 17),
                     label: const Text('重试播放'),
                   ),
-                  for (final alt in others)
-                    OutlinedButton(
-                      onPressed: () => _switchEngine(alt),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white30),
-                      ),
-                      child: Text('切 ${alt.shortTag} 播放'),
-                    ),
                 ],
               ),
             ],

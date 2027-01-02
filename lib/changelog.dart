@@ -18,6 +18,15 @@ class AppChangelog {
 
   static const List<ChangelogEntry> entries = [
     ChangelogEntry(
+      version: '2.3.0',
+      date: '2027-01-02',
+      items: [
+        '全面切换至 100% 自研商业播放引擎 Dongwen Core 3.0：彻底移除全部第三方播放内核（MDK / MPV / ExoPlayer）及 28 项冗余依赖，大幅瘦身并根治桌面端运行卡顿',
+        '支持 10-bit ST.2084 PQ / 16-bit scRGB 原片亮度 HDR 直通与杜比视界 Profile 5 / Profile 8 逐帧 RPU 动态重塑（IPTPQc2 -> PQ EOTF -> LMS -> BT.2020 零偏色管线 + 动态色调映射曲线）',
+        '原生支持 Blu-ray / 4K UHD .iso 蓝光原盘直读播放（自研 UDF 2.50 / ISO9660 + BDMV/PLAYLIST/*.mpls 解析器，支持远端 80GB 原盘秒级起播、多标题与章节切换 UI）',
+      ],
+    ),
+    ChangelogEntry(
       version: '2.2.38',
       date: '2026-12-31',
       items: [

@@ -86,6 +86,8 @@ PlayerEngine::PlayerEngine(const dw_config_t& cfg) : config_(cfg) {
   if (config_.audio_channels <= 0) config_.audio_channels = 2;
   if (config_.open_timeout_sec <= 0.0) config_.open_timeout_sec = 15.0;
   hw_mode_.store(config_.hw_mode);
+  hdr_output_mode_.store(config_.hdr_output_mode);
+  tone_map_curve_.store(config_.tone_map_curve);
 
   const size_t total_bytes = static_cast<size_t>(config_.buffer_budget_mb) * 1024u * 1024u;
   video_q_.set_max_bytes(std::max<size_t>(4u * 1024u * 1024u, (total_bytes * 7) / 10));
@@ -190,6 +192,8 @@ int32_t PlayerEngine::enable_gpu_surface(bool enable) {
         gpu_surface_enabled_.store(false);
         return -1;
       }
+      renderer->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(hdr_output_mode_.load()));
+      renderer->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(tone_map_curve_.load()));
       d3d11_renderer_ = std::move(renderer);
     }
     gpu_surface_enabled_.store(d3d11_renderer_->is_initialized());
@@ -215,6 +219,69 @@ int32_t PlayerEngine::get_gpu_surface(dw_gpu_surface_info_t* out_info) const {
 #endif
 }
 
+int32_t PlayerEngine::set_presentation_hwnd(void* hwnd, void* monitor_hwnd) {
+#ifdef _WIN32
+  if (!d3d11_renderer_) {
+    if (enable_gpu_surface(true) != 0) return -1;
+  }
+  if (!d3d11_renderer_) return -1;
+  const bool ok = d3d11_renderer_->set_presentation_hwnd(
+      static_cast<HWND>(hwnd), static_cast<HWND>(monitor_hwnd));
+  return ok ? 0 : -1;
+#else
+  (void)hwnd;
+  (void)monitor_hwnd;
+  return -1;
+#endif
+}
+
+int32_t PlayerEngine::set_viewport(int32_t width, int32_t height, int32_t fit_mode) {
+#ifdef _WIN32
+  if (!d3d11_renderer_) return -1;
+  const auto fit = static_cast<dw_video_fit_mode_t>(std::clamp(fit_mode, 0, 4));
+  d3d11_renderer_->set_viewport(width, height, fit);
+  return 0;
+#else
+  (void)width;
+  (void)height;
+  (void)fit_mode;
+  return 0;
+#endif
+}
+
+int32_t PlayerEngine::is_swapchain_active() const {
+#ifdef _WIN32
+  if (!gpu_surface_enabled_.load() || !d3d11_renderer_) return 0;
+  return d3d11_renderer_->is_swapchain_active() ? 1 : 0;
+#else
+  return 0;
+#endif
+}
+
+int32_t PlayerEngine::set_hdr_output_mode(int32_t hdr_output_mode) {
+  const int32_t clamped = std::clamp(hdr_output_mode, 0, 2);
+  hdr_output_mode_.store(clamped);
+#ifdef _WIN32
+  if (d3d11_renderer_) {
+    d3d11_renderer_->set_hdr_output_mode(static_cast<dw_hdr_output_mode_t>(clamped));
+  }
+#endif
+  events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, clock_.now_us(), "");
+  return 0;
+}
+
+int32_t PlayerEngine::set_tone_map_curve(int32_t tone_map_curve) {
+  const int32_t clamped = std::clamp(tone_map_curve, 0, 4);
+  tone_map_curve_.store(clamped);
+#ifdef _WIN32
+  if (d3d11_renderer_) {
+    d3d11_renderer_->set_tone_map_curve(static_cast<dw_tone_map_curve_t>(clamped));
+  }
+#endif
+  events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, clock_.now_us(), "");
+  return 0;
+}
+
 void PlayerEngine::set_state(dw_state_t next, const std::string& msg) {
   const dw_state_t prev = state_.exchange(next);
   if (prev != next || !msg.empty()) {
@@ -230,7 +297,7 @@ void PlayerEngine::cmd_loop() {
       cmd_cv_.wait(lock, [this] { return cmd_quit_.load() || !cmd_q_.empty(); });
       if (cmd_quit_.load()) break;
       cmd = std::move(cmd_q_.back());
-      cmd_q_.clear();  // Coalesce superseded open/close commands.
+      cmd_q_.clear();
     }
     if (cmd.gen != open_gen_.load()) continue;
     if (cmd.is_close) {
@@ -241,6 +308,8 @@ void PlayerEngine::cmd_loop() {
           cmd.headers.empty() ? nullptr : cmd.headers.c_str(),
           cmd.start_at_us,
           cmd.auto_play,
+          cmd.iso_title_index,
+          cmd.is_title_switch,
           cmd.gen);
     }
   }
@@ -257,7 +326,7 @@ int32_t PlayerEngine::open_async(
     return -1;
   }
   const uint64_t gen = open_gen_.fetch_add(1) + 1;
-  abort_req_.store(true);  // Interrupt any in-flight blocking avformat_open_input immediately.
+  abort_req_.store(true);
   set_state(DW_STATE_OPENING, uri);
   {
     std::lock_guard<std::mutex> lock(cmd_mu_);
@@ -268,6 +337,8 @@ int32_t PlayerEngine::open_async(
     if (headers_crlf) cmd.headers = headers_crlf;
     cmd.start_at_us = start_at_us;
     cmd.auto_play = auto_play;
+    cmd.iso_title_index = 0;
+    cmd.is_title_switch = false;
     cmd_q_.push_back(std::move(cmd));
   }
   cmd_cv_.notify_one();
@@ -280,7 +351,44 @@ int32_t PlayerEngine::open(
     int64_t start_at_us,
     int32_t auto_play) {
   const uint64_t gen = open_gen_.fetch_add(1) + 1;
-  return open_internal(uri, headers_crlf, start_at_us, auto_play, gen);
+  return open_internal(uri, headers_crlf, start_at_us, auto_play, 0, false, gen);
+}
+
+int32_t PlayerEngine::select_title(int32_t title_index) {
+  if (!is_iso_session_.load()) return -1;
+  {
+    std::lock_guard<std::mutex> il(info_mu_);
+    if (title_index < 0 || static_cast<size_t>(title_index) >= titles_.size()) {
+      return -2;
+    }
+  }
+  std::string uri_copy;
+  std::string hdr_copy;
+  {
+    std::lock_guard<std::mutex> il(info_mu_);
+    uri_copy = current_uri_;
+    hdr_copy = current_headers_;
+  }
+  if (uri_copy.empty()) return -3;
+
+  const uint64_t gen = open_gen_.fetch_add(1) + 1;
+  abort_req_.store(true);
+  set_state(DW_STATE_OPENING, "Switching Blu-ray ISO Title");
+  {
+    std::lock_guard<std::mutex> lock(cmd_mu_);
+    cmd_q_.clear();
+    OpenCommand cmd;
+    cmd.gen = gen;
+    cmd.uri = std::move(uri_copy);
+    cmd.headers = std::move(hdr_copy);
+    cmd.start_at_us = 0;
+    cmd.auto_play = paused_.load() ? 0 : 1;
+    cmd.iso_title_index = title_index;
+    cmd.is_title_switch = true;
+    cmd_q_.push_back(std::move(cmd));
+  }
+  cmd_cv_.notify_one();
+  return 0;
 }
 
 int32_t PlayerEngine::open_internal(
@@ -288,6 +396,8 @@ int32_t PlayerEngine::open_internal(
     const char* headers_crlf,
     int64_t start_at_us,
     int32_t auto_play,
+    int32_t requested_title_index,
+    bool reuse_open_iso,
     uint64_t expected_gen) {
   if (!uri || uri[0] == '\0') {
     events_.push(DW_EVENT_FATAL_ERROR, -1, 0, "Empty media URI");
@@ -300,7 +410,17 @@ int32_t PlayerEngine::open_internal(
     return 0;
   }
 
-  stop_session_locked();
+  const bool is_iso = is_iso_media_uri(uri);
+  const bool can_reuse_iso =
+      is_iso && reuse_open_iso && iso_disc_ && iso_disc_->is_open() && current_uri_ == uri;
+
+  stop_session_locked(/*close_iso_disc=*/!can_reuse_iso);
+
+  {
+    std::lock_guard<std::mutex> il(info_mu_);
+    current_uri_ = uri;
+    current_headers_ = headers_crlf ? headers_crlf : "";
+  }
 
   abort_req_.store(false);
   quit_req_.store(false);
@@ -308,6 +428,7 @@ int32_t PlayerEngine::open_internal(
   video_eof_.store(false);
   audio_eof_.store(false);
   hdr_format_.store(DW_HDR_NONE);
+  stream_start_offset_us_.store(0);
   events_.clear();
   frame_buf_.clear();
   {
@@ -325,9 +446,88 @@ int32_t PlayerEngine::open_internal(
   const int64_t timeout_ms = static_cast<int64_t>(std::max(1.0, config_.open_timeout_sec) * 1000.0);
   open_deadline_ms_.store(steady_ms() + timeout_ms);
 
+  int64_t iso_mpls_duration_us = 0;
+  std::vector<dw_chapter_info_t> iso_chapters;
+
+  if (is_iso) {
+    if (!can_reuse_iso) {
+      iso_disc_ = std::make_unique<IsoBlurayDisc>();
+      std::string iso_err;
+      AVIOInterruptCB icb{&PlayerEngine::interrupt_callback, this};
+      if (!iso_disc_->open(uri, headers_crlf, icb, &iso_err)) {
+        open_deadline_ms_.store(0);
+        iso_disc_.reset();
+        if (expected_gen != open_gen_.load() || cmd_quit_.load()) return 0;
+        const std::string err = iso_err.empty() ? "无法解析 ISO 蓝光原盘结构" : iso_err;
+        set_state(DW_STATE_ERROR, err);
+        events_.push(DW_EVENT_FATAL_ERROR, -10, 0, err);
+        return -10;
+      }
+
+      std::vector<dw_title_info_t> parsed_titles;
+      parsed_titles.reserve(iso_disc_->titles().size());
+      for (const auto& t : iso_disc_->titles()) {
+        dw_title_info_t ti{};
+        ti.index = t.index;
+        ti.playlist_id = t.playlist_id;
+        ti.duration_us = t.duration_us;
+        ti.size_bytes = t.total_bytes;
+        ti.chapter_count = static_cast<int32_t>(t.chapters.size());
+        ti.clip_count = static_cast<int32_t>(t.clips.size());
+        std::snprintf(ti.name, sizeof(ti.name), "%s", t.name.c_str());
+        parsed_titles.push_back(ti);
+      }
+      {
+        std::lock_guard<std::mutex> il(info_mu_);
+        titles_ = std::move(parsed_titles);
+      }
+    }
+
+    const auto& all_titles = iso_disc_->titles();
+    if (all_titles.empty()) {
+      open_deadline_ms_.store(0);
+      stop_session_locked(true);
+      set_state(DW_STATE_ERROR, "ISO 原盘未包含可播放标题");
+      events_.push(DW_EVENT_FATAL_ERROR, -11, 0, "ISO 原盘未包含可播放标题");
+      return -11;
+    }
+
+    const int32_t chosen_title = std::clamp<int32_t>(
+        requested_title_index, 0, static_cast<int32_t>(all_titles.size()) - 1);
+    active_title_idx_.store(chosen_title);
+    is_iso_session_.store(true);
+
+    const IsoTitle& active_t = all_titles[static_cast<size_t>(chosen_title)];
+    iso_mpls_duration_us = active_t.duration_us;
+    iso_chapters.reserve(active_t.chapters.size());
+    for (const auto& ch : active_t.chapters) {
+      dw_chapter_info_t ci{};
+      ci.index = ch.index;
+      ci.start_us = ch.start_us;
+      ci.end_us = ch.end_us;
+      std::snprintf(ci.title, sizeof(ci.title), "%s", ch.title.c_str());
+      iso_chapters.push_back(ci);
+    }
+
+    iso_title_avio_ = iso_disc_->create_title_avio(chosen_title);
+    if (!iso_title_avio_) {
+      open_deadline_ms_.store(0);
+      stop_session_locked(true);
+      set_state(DW_STATE_ERROR, "无法创建 ISO 标题流读取器");
+      events_.push(DW_EVENT_FATAL_ERROR, -12, 0, "无法创建 ISO 标题流读取器");
+      return -12;
+    }
+  } else {
+    is_iso_session_.store(false);
+    active_title_idx_.store(0);
+    std::lock_guard<std::mutex> il(info_mu_);
+    titles_.clear();
+  }
+
   AVFormatContext* fmt = avformat_alloc_context();
   if (!fmt) {
     open_deadline_ms_.store(0);
+    stop_session_locked(true);
     set_state(DW_STATE_ERROR, "Failed to allocate AVFormatContext");
     events_.push(DW_EVENT_FATAL_ERROR, -2, 0, "Failed to allocate AVFormatContext");
     return -2;
@@ -336,19 +536,53 @@ int32_t PlayerEngine::open_internal(
   fmt->interrupt_callback.callback = &PlayerEngine::interrupt_callback;
   fmt->interrupt_callback.opaque = this;
 
-  AVDictionary* opts = nullptr;
-  av_dict_set(&opts, "reconnect", "1", 0);
-  av_dict_set(&opts, "reconnect_streamed", "1", 0);
-  av_dict_set(&opts, "reconnect_delay_max", "5", 0);
-  av_dict_set(&opts, "rw_timeout", "15000000", 0);
-  parse_headers_into_avdict(headers_crlf, &opts);
+  int ret = -1;
+  if (is_iso && iso_title_avio_) {
+    fmt->pb = iso_title_avio_;
+    fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
 
-  int ret = avformat_open_input(&fmt, uri, nullptr, &opts);
-  av_dict_free(&opts);
-  if (ret < 0) {
+    bool is_vob = false;
+    if (iso_disc_ && !iso_disc_->titles().empty()) {
+      const auto& clips = iso_disc_->titles()[static_cast<size_t>(active_title_idx_.load())].clips;
+      if (!clips.empty()) {
+        const std::string& cid = clips[0].clip_id;
+        if (cid.size() >= 4) {
+          const std::string ext = cid.substr(cid.size() - 4);
+          is_vob = (ext == ".vob" || ext == ".VOB");
+        }
+      }
+    }
+
+    const AVInputFormat* mpegts_fmt = is_vob ? nullptr : av_find_input_format("mpegts");
+    ret = avformat_open_input(&fmt, nullptr, mpegts_fmt, nullptr);
+    if (ret < 0 && mpegts_fmt != nullptr) {
+      // Retry with auto-probe if stream was MPEG-PS / VOB inside ISO
+      avio_seek(iso_title_avio_, 0, SEEK_SET);
+      fmt = avformat_alloc_context();
+      if (fmt) {
+        fmt->interrupt_callback.callback = &PlayerEngine::interrupt_callback;
+        fmt->interrupt_callback.opaque = this;
+        fmt->pb = iso_title_avio_;
+        fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+        ret = avformat_open_input(&fmt, nullptr, nullptr, nullptr);
+      }
+    }
+  } else {
+    AVDictionary* opts = nullptr;
+    av_dict_set(&opts, "reconnect", "1", 0);
+    av_dict_set(&opts, "reconnect_streamed", "1", 0);
+    av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+    av_dict_set(&opts, "rw_timeout", "15000000", 0);
+    parse_headers_into_avdict(headers_crlf, &opts);
+    ret = avformat_open_input(&fmt, uri, nullptr, &opts);
+    av_dict_free(&opts);
+  }
+
+  if (ret < 0 || !fmt) {
     open_deadline_ms_.store(0);
+    IsoBlurayDisc::close_title_avio(&iso_title_avio_);
     if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
-      return 0;  // Canceled by newer open/close.
+      return 0;
     }
     const std::string err = "Open failed: " + av_err_string(ret);
     set_state(DW_STATE_ERROR, err);
@@ -359,7 +593,9 @@ int32_t PlayerEngine::open_internal(
   ret = avformat_find_stream_info(fmt, nullptr);
   open_deadline_ms_.store(0);
   if (ret < 0) {
+    if (iso_title_avio_) fmt->pb = nullptr;
     avformat_close_input(&fmt);
+    IsoBlurayDisc::close_title_avio(&iso_title_avio_);
     if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
       return 0;
     }
@@ -370,18 +606,32 @@ int32_t PlayerEngine::open_internal(
   }
 
   if (expected_gen != open_gen_.load() || cmd_quit_.load()) {
+    if (iso_title_avio_) fmt->pb = nullptr;
     avformat_close_input(&fmt);
+    IsoBlurayDisc::close_title_avio(&iso_title_avio_);
     return 0;
   }
 
   fmt_ctx_ = fmt;
 
-  const int64_t dur = (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0)
-                          ? av_rescale_q(fmt->duration, AV_TIME_BASE_Q, AVRational{1, 1000000})
-                          : 0;
+  const int64_t start_offset_us =
+      (fmt->start_time != AV_NOPTS_VALUE && fmt->start_time > 0)
+          ? av_rescale_q(fmt->start_time, AV_TIME_BASE_Q, AVRational{1, 1000000})
+          : 0;
+  stream_start_offset_us_.store(start_offset_us);
+
+  int64_t dur = (fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0)
+                    ? av_rescale_q(fmt->duration, AV_TIME_BASE_Q, AVRational{1, 1000000})
+                    : 0;
+  if (is_iso && iso_mpls_duration_us > 0) {
+    dur = iso_mpls_duration_us;
+  }
   duration_us_.store(dur);
 
   std::vector<dw_track_info_t> extracted = extract_tracks(fmt);
+  std::vector<dw_chapter_info_t> extracted_chapters =
+      is_iso ? std::move(iso_chapters) : extract_chapters(fmt, start_offset_us);
+
   int32_t v_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
   int32_t a_idx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, v_idx, nullptr, 0);
   int32_t s_idx = -1;
@@ -392,14 +642,19 @@ int32_t PlayerEngine::open_internal(
     }
   }
   if (v_idx < 0 && a_idx < 0) {
-    stop_session_locked();
+    stop_session_locked(true);
     const std::string err = "No playable video or audio streams found";
     set_state(DW_STATE_ERROR, err);
     events_.push(DW_EVENT_FATAL_ERROR, -3, 0, err);
     return -3;
   }
 
-  if (v_idx >= 0) video_tb_ = fmt->streams[v_idx]->time_base;
+  if (v_idx >= 0) {
+    video_tb_ = fmt->streams[v_idx]->time_base;
+    static_hdr_meta_ = extract_static_hdr_metadata(fmt->streams[v_idx], nullptr);
+  } else {
+    static_hdr_meta_ = StaticHdrMetadata{};
+  }
   if (a_idx >= 0) audio_tb_ = fmt->streams[a_idx]->time_base;
   if (s_idx >= 0) sub_tb_ = fmt->streams[s_idx]->time_base;
 
@@ -409,19 +664,27 @@ int32_t PlayerEngine::open_internal(
   has_video_stream_.store(v_idx >= 0);
   has_audio_stream_.store(a_idx >= 0);
 
+  int32_t num_tracks = 0;
+  int32_t num_titles = 0;
+  int32_t num_chapters = 0;
   {
     std::lock_guard<std::mutex> il(info_mu_);
     tracks_ = std::move(extracted);
+    chapters_ = std::move(extracted_chapters);
     video_info_ = dw_video_info_t{};
+    num_tracks = static_cast<int32_t>(tracks_.size());
+    num_titles = static_cast<int32_t>(titles_.size());
+    num_chapters = static_cast<int32_t>(chapters_.size());
   }
-  events_.push(DW_EVENT_TRACKS_CHANGED, static_cast<int32_t>(tracks_.size()), 0, "");
+  events_.push(DW_EVENT_TRACKS_CHANGED, num_tracks, 0, "");
+  events_.push(DW_EVENT_TITLES_CHANGED, num_titles, 0, "");
+  events_.push(DW_EVENT_CHAPTERS_CHANGED, num_chapters, 0, "");
 
-  // Open decoders under their independent per-stream locks.
   if (v_idx >= 0) {
     std::lock_guard<std::mutex> vl(video_dec_mu_);
     const bool allow_hw = hw_mode_.load() != DW_HW_FORCE_SW;
     if (!open_decoder_for_stream(v_idx, AVMEDIA_TYPE_VIDEO, &video_ctx_, &video_hw_, allow_hw)) {
-      stop_session_locked();
+      stop_session_locked(true);
       const std::string err = "Failed to open video decoder";
       set_state(DW_STATE_ERROR, err);
       events_.push(DW_EVENT_FATAL_ERROR, -4, 0, err);
@@ -452,8 +715,19 @@ int32_t PlayerEngine::open_internal(
 
   const int64_t initial_pts = clamp_nonneg(start_at_us);
   if (initial_pts > 0) {
-    const int64_t seek_ts = av_rescale_q(initial_pts, AVRational{1, 1000000}, AV_TIME_BASE_Q);
-    av_seek_frame(fmt_ctx_, -1, seek_ts, AVSEEK_FLAG_BACKWARD);
+    const int64_t stream_target_us = initial_pts + stream_start_offset_us_.load();
+    const int64_t seek_ts = av_rescale_q(stream_target_us, AVRational{1, 1000000}, AV_TIME_BASE_Q);
+    if (av_seek_frame(fmt_ctx_, -1, seek_ts, AVSEEK_FLAG_BACKWARD) < 0 &&
+        is_iso && dur > 0 && iso_disc_) {
+      const auto& t = iso_disc_->titles()[static_cast<size_t>(active_title_idx_.load())];
+      int64_t byte_pos = static_cast<int64_t>(
+          (static_cast<double>(initial_pts) / static_cast<double>(dur)) *
+          static_cast<double>(t.total_bytes));
+      byte_pos -= (byte_pos % 192);
+      av_seek_frame(fmt_ctx_, -1, std::max<int64_t>(0, byte_pos), AVSEEK_FLAG_BYTE);
+      video_seek_floor_us_.store(0);
+      audio_seek_floor_us_.store(0);
+    }
   }
 
   video_q_.reset_abort();
@@ -507,7 +781,7 @@ bool PlayerEngine::open_decoder_for_stream(
   ctx->pkt_timebase = st->time_base;
 
   if (media_type == AVMEDIA_TYPE_VIDEO) {
-    ctx->thread_count = 0;  // auto
+    ctx->thread_count = 0;
     if (allow_hw && out_hw) {
       AVBufferRef* shared_dev = nullptr;
       AVHWDeviceType shared_type = AV_HWDEVICE_TYPE_NONE;
@@ -560,8 +834,45 @@ void PlayerEngine::update_video_info_locked(
   hdr_format_.store(static_cast<int32_t>(hdr));
   video_info_.hdr_format = static_cast<int32_t>(hdr);
   video_info_.is_software_decode = hw.is_hardware ? 0 : 1;
+  video_info_.is_iso_disc = is_iso_session_.load() ? 1 : 0;
 
-  const std::string color = format_hdr_label(hdr, video_info_.bit_depth);
+  const StaticHdrMetadata shdr = extract_static_hdr_metadata(vstream, frame);
+  HdrDoviFrameParams fp{};
+  build_hdr_dovi_frame_params(vstream, frame, hdr, shdr, 1000.0, &fp);
+
+  video_info_.dovi_profile = fp.dovi_profile;
+  video_info_.dovi_rpu_active = fp.has_dovi_rpu ? 1 : 0;
+  video_info_.mastering_min_nits = shdr.has_mastering ? shdr.mastering_min_nits : fp.source_min_nits;
+  video_info_.mastering_max_nits = shdr.has_mastering ? shdr.mastering_max_nits : fp.source_max_nits;
+  video_info_.max_cll_nits = fp.scene_max_nits > 0.0 ? fp.scene_max_nits : shdr.max_cll_nits;
+  video_info_.max_fall_nits = fp.scene_avg_nits > 0.0 ? fp.scene_avg_nits : shdr.max_fall_nits;
+
+  bool hdr_passthrough = false;
+  bool swapchain = false;
+  double disp_nits = 203.0;
+#ifdef _WIN32
+  if (gpu_surface_enabled_.load() && d3d11_renderer_) {
+    const HdrRenderTelemetry tel = d3d11_renderer_->get_telemetry();
+    hdr_passthrough = tel.hdr_passthrough_active;
+    swapchain = tel.swapchain_active;
+    disp_nits = tel.display_max_nits;
+    if (tel.dovi_rpu_active) video_info_.dovi_rpu_active = 1;
+    if (tel.dovi_profile > 0) video_info_.dovi_profile = tel.dovi_profile;
+    if (tel.max_cll_nits > 0.0) video_info_.max_cll_nits = tel.max_cll_nits;
+    if (tel.max_fall_nits > 0.0) video_info_.max_fall_nits = tel.max_fall_nits;
+  }
+#endif
+  video_info_.hdr_passthrough_active = hdr_passthrough ? 1 : 0;
+  video_info_.display_max_nits = disp_nits;
+
+  std::string color = format_hdr_label(
+      static_cast<dw_hdr_format_t>(video_info_.hdr_format), video_info_.bit_depth);
+  if (video_info_.dovi_rpu_active) {
+    color += " · RPU";
+  }
+  if (hdr_passthrough) {
+    color += " · HDR直通";
+  }
   std::snprintf(video_info_.color_info, sizeof(video_info_.color_info), "%s", color.c_str());
 
   const char* codec_name = (vctx && vctx->codec && vctx->codec->name)
@@ -569,28 +880,35 @@ void PlayerEngine::update_video_info_locked(
                                : avcodec_get_name(par->codec_id);
   std::snprintf(video_info_.decoder_label, sizeof(video_info_.decoder_label), "%s", codec_name);
 
-  if (hw.is_hardware && gpu_zero_copy) {
+  if (hw.is_hardware && gpu_zero_copy && hdr_passthrough) {
     std::snprintf(
         video_info_.pipeline_label,
         sizeof(video_info_.pipeline_label),
-        "Dongwen Core · %s GPU Zero-Copy",
+        "Dongwen Core 3.0 · %s 10-bit HDR Direct",
         hw.label.c_str());
+  } else if (hw.is_hardware && gpu_zero_copy) {
+    std::snprintf(
+        video_info_.pipeline_label,
+        sizeof(video_info_.pipeline_label),
+        "Dongwen Core 3.0 · %s %s",
+        hw.label.c_str(),
+        swapchain ? "Direct SwapChain" : "GPU Zero-Copy");
   } else if (hw.is_hardware) {
     std::snprintf(
         video_info_.pipeline_label,
         sizeof(video_info_.pipeline_label),
-        "Dongwen Core · %s HW",
+        "Dongwen Core 3.0 · %s HW",
         hw.label.c_str());
   } else if (gpu_surface_enabled_.load()) {
     std::snprintf(
         video_info_.pipeline_label,
         sizeof(video_info_.pipeline_label),
-        "Dongwen Core · SW + GPU");
+        "Dongwen Core 3.0 · SW + GPU Shader");
   } else {
     std::snprintf(
         video_info_.pipeline_label,
         sizeof(video_info_.pipeline_label),
-        "Dongwen Core · SW");
+        "Dongwen Core 3.0 · SW");
   }
 }
 
@@ -622,7 +940,7 @@ void PlayerEngine::stop_threads() {
   if (sub_thread_.joinable()) sub_thread_.join();
 }
 
-void PlayerEngine::stop_session_locked() {
+void PlayerEngine::stop_session_locked(bool close_iso_disc) {
   stop_threads();
 
   {
@@ -644,10 +962,21 @@ void PlayerEngine::stop_session_locked() {
   sub_q_.clear();
 
   if (fmt_ctx_) {
+    if (iso_title_avio_) {
+      fmt_ctx_->pb = nullptr;
+    }
     avformat_close_input(&fmt_ctx_);
+  }
+  IsoBlurayDisc::close_title_avio(&iso_title_avio_);
+
+  if (close_iso_disc) {
+    iso_disc_.reset();
+    is_iso_session_.store(false);
+    active_title_idx_.store(0);
   }
 
   duration_us_.store(0);
+  stream_start_offset_us_.store(0);
   video_stream_idx_.store(-1);
   audio_stream_idx_.store(-1);
   sub_stream_idx_.store(-1);
@@ -659,11 +988,15 @@ void PlayerEngine::close() {
   open_gen_.fetch_add(1);
   abort_req_.store(true);
   std::lock_guard<std::mutex> api_lock(api_mu_);
-  stop_session_locked();
+  stop_session_locked(true);
   frame_buf_.clear();
   {
     std::lock_guard<std::mutex> il(info_mu_);
     tracks_.clear();
+    titles_.clear();
+    chapters_.clear();
+    current_uri_.clear();
+    current_headers_.clear();
     video_info_ = dw_video_info_t{};
   }
   {
@@ -833,6 +1166,32 @@ int32_t PlayerEngine::select_track(int32_t track_type, int32_t stream_index) {
   return -4;
 }
 
+int32_t PlayerEngine::title_count() const {
+  std::lock_guard<std::mutex> il(info_mu_);
+  return static_cast<int32_t>(titles_.size());
+}
+
+int32_t PlayerEngine::title_info(int32_t index, dw_title_info_t* out_info) const {
+  if (!out_info) return -1;
+  std::lock_guard<std::mutex> il(info_mu_);
+  if (index < 0 || static_cast<size_t>(index) >= titles_.size()) return -2;
+  *out_info = titles_[static_cast<size_t>(index)];
+  return 0;
+}
+
+int32_t PlayerEngine::chapter_count() const {
+  std::lock_guard<std::mutex> il(info_mu_);
+  return static_cast<int32_t>(chapters_.size());
+}
+
+int32_t PlayerEngine::chapter_info(int32_t index, dw_chapter_info_t* out_info) const {
+  if (!out_info) return -1;
+  std::lock_guard<std::mutex> il(info_mu_);
+  if (index < 0 || static_cast<size_t>(index) >= chapters_.size()) return -2;
+  *out_info = chapters_[static_cast<size_t>(index)];
+  return 0;
+}
+
 int64_t PlayerEngine::position_us() const {
   if (seek_req_.load()) return seek_target_us_.load();
   const int64_t dur = duration_us_.load();
@@ -841,14 +1200,15 @@ int64_t PlayerEngine::position_us() const {
 }
 
 int64_t PlayerEngine::buffered_us() const {
+  const int64_t start_off = stream_start_offset_us_.load();
   int64_t best = position_us();
   if (has_video_stream_.load()) {
     const int64_t vp = to_us(video_q_.last_pts(), video_tb_);
-    if (vp > best) best = vp;
+    if (vp >= 0 && vp - start_off > best) best = vp - start_off;
   }
   if (has_audio_stream_.load()) {
     const int64_t ap = to_us(audio_q_.last_pts(), audio_tb_);
-    if (ap > best) best = ap;
+    if (ap >= 0 && ap - start_off > best) best = ap - start_off;
   }
   const int64_t dur = duration_us_.load();
   if (dur > 0 && best > dur) best = dur;
@@ -947,11 +1307,51 @@ void PlayerEngine::demux_loop() {
   while (!quit_req_.load()) {
     if (seek_req_.exchange(false)) {
       const int64_t target_us = seek_target_us_.load();
-      const int64_t ts = av_rescale_q(target_us, AVRational{1, 1000000}, AV_TIME_BASE_Q);
-      const int sret = av_seek_frame(fmt_ctx_, -1, ts, AVSEEK_FLAG_BACKWARD);
-      if (sret < 0) {
-        events_.push(DW_EVENT_WARNING, sret, target_us, "Seek failed: " + av_err_string(sret));
+      bool used_byte_seek = false;
+
+      if (is_iso_session_.load() && iso_disc_ && duration_us_.load() > 0) {
+        const auto& all_t = iso_disc_->titles();
+        const int32_t tidx = active_title_idx_.load();
+        if (tidx >= 0 && static_cast<size_t>(tidx) < all_t.size() &&
+            all_t[static_cast<size_t>(tidx)].clips.size() > 1) {
+          const uint64_t total_b = all_t[static_cast<size_t>(tidx)].total_bytes;
+          int64_t byte_pos = static_cast<int64_t>(
+              (static_cast<double>(target_us) / static_cast<double>(duration_us_.load())) *
+              static_cast<double>(total_b));
+          byte_pos -= (byte_pos % 192);
+          if (av_seek_frame(fmt_ctx_, -1, std::max<int64_t>(0, byte_pos), AVSEEK_FLAG_BYTE) >= 0) {
+            used_byte_seek = true;
+            video_seek_floor_us_.store(0);
+            audio_seek_floor_us_.store(0);
+          }
+        }
       }
+
+      if (!used_byte_seek) {
+        const int64_t target_stream_us = target_us + stream_start_offset_us_.load();
+        const int64_t ts = av_rescale_q(target_stream_us, AVRational{1, 1000000}, AV_TIME_BASE_Q);
+        int sret = av_seek_frame(fmt_ctx_, -1, ts, AVSEEK_FLAG_BACKWARD);
+        if (sret < 0 && is_iso_session_.load() && iso_disc_ && duration_us_.load() > 0) {
+          const auto& all_t = iso_disc_->titles();
+          const int32_t tidx = active_title_idx_.load();
+          if (tidx >= 0 && static_cast<size_t>(tidx) < all_t.size()) {
+            const uint64_t total_b = all_t[static_cast<size_t>(tidx)].total_bytes;
+            int64_t byte_pos = static_cast<int64_t>(
+                (static_cast<double>(target_us) / static_cast<double>(duration_us_.load())) *
+                static_cast<double>(total_b));
+            byte_pos -= (byte_pos % 192);
+            sret = av_seek_frame(fmt_ctx_, -1, std::max<int64_t>(0, byte_pos), AVSEEK_FLAG_BYTE);
+            if (sret >= 0) {
+              video_seek_floor_us_.store(0);
+              audio_seek_floor_us_.store(0);
+            }
+          }
+        }
+        if (sret < 0) {
+          events_.push(DW_EVENT_WARNING, sret, target_us, "Seek failed: " + av_err_string(sret));
+        }
+      }
+
       eof_sent = false;
       set_state(paused_.load() ? DW_STATE_PAUSED : DW_STATE_PLAYING);
     }
@@ -1004,6 +1404,11 @@ void PlayerEngine::video_loop() {
   int sws_dst_h = 0;
   bool first_frame_shown = false;
   bool info_refreshed_from_frame = false;
+#ifdef _WIN32
+  int64_t last_telemetry_push_ms = 0;
+  int32_t prev_hdr_passthrough = -1;
+  int32_t prev_dovi_rpu = -1;
+#endif
   int dropped_streak = 0;
 
   while (!quit_req_.load()) {
@@ -1048,25 +1453,15 @@ void PlayerEngine::video_loop() {
       }
       if (recv < 0) break;
 
-      if (!info_refreshed_from_frame) {
-        const int32_t v_idx = video_stream_idx_.load();
-        std::lock_guard<std::mutex> vl(video_dec_mu_);
-        std::lock_guard<std::mutex> il(info_mu_);
-        if (fmt_ctx_ && v_idx >= 0 && static_cast<unsigned int>(v_idx) < fmt_ctx_->nb_streams) {
-          const bool zero_copy = gpu_surface_enabled_.load() &&
-                                 (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt);
-          update_video_info_locked(fmt_ctx_->streams[v_idx], video_ctx_, video_hw_, raw, zero_copy);
-          events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, 0, "");
-        }
-        info_refreshed_from_frame = true;
-      }
-
       int64_t pts_raw = raw->best_effort_timestamp;
       if (pts_raw == AV_NOPTS_VALUE) pts_raw = raw->pts;
       int64_t pts_us = to_us(pts_raw, video_tb_);
-      if (pts_us < 0) pts_us = clock_.now_us();
+      if (pts_us >= 0) {
+        pts_us = clamp_nonneg(pts_us - stream_start_offset_us_.load());
+      } else {
+        pts_us = clock_.now_us();
+      }
 
-      // Exact seek: drop pre-target frames decoded from preceding keyframe.
       const int64_t v_floor = video_seek_floor_us_.load();
       if (v_floor > 0) {
         if (pts_us + 80000 < v_floor) {
@@ -1076,7 +1471,6 @@ void PlayerEngine::video_loop() {
         video_seek_floor_us_.store(0);
       }
 
-      // Smart A/V sync pacing + late-frame dropping (prevents progressive drift on heavy 4K streams).
       if (first_frame_shown) {
         while (!quit_req_.load() && !seek_req_.load() && q.serial == video_q_.serial()) {
           if (paused_.load()) {
@@ -1107,24 +1501,57 @@ void PlayerEngine::video_loop() {
         continue;
       }
 
-      // Fast Path (Windows Commercial Zero-Copy): render straight to shared D3D11 GPU texture!
+      const int32_t v_idx = video_stream_idx_.load();
+      const AVStream* vstream =
+          (fmt_ctx_ && v_idx >= 0 && static_cast<unsigned int>(v_idx) < fmt_ctx_->nb_streams)
+              ? fmt_ctx_->streams[v_idx]
+              : nullptr;
+
       bool rendered_gpu = false;
 #ifdef _WIN32
       if (gpu_surface_enabled_.load() && d3d11_renderer_) {
         dw_gpu_surface_info_t ginfo{};
-        const auto hdr_fmt = static_cast<dw_hdr_format_t>(hdr_format_.load());
-        if (d3d11_renderer_->render_frame(raw, hdr_fmt, pts_us, &ginfo)) {
+        HdrRenderTelemetry tel{};
+        const dw_hdr_format_t frame_hdr = detect_hdr_format(vstream, raw);
+        hdr_format_.store(static_cast<int32_t>(frame_hdr));
+        if (d3d11_renderer_->render_frame(
+                vstream, raw, frame_hdr, static_hdr_meta_, pts_us, &ginfo, &tel)) {
           rendered_gpu = true;
           clock_.update_video_fallback(pts_us, clock_.serial());
           sync_subtitle_clock(pts_us);
           first_frame_shown = true;
           notify_frame_ready(ginfo.width, ginfo.height, pts_us, ginfo.frame_seq);
+
+          const int32_t cur_pass = tel.hdr_passthrough_active ? 1 : 0;
+          const int32_t cur_rpu = tel.dovi_rpu_active ? 1 : 0;
+          const int64_t now_ms = steady_ms();
+          if (!info_refreshed_from_frame || cur_pass != prev_hdr_passthrough ||
+              cur_rpu != prev_dovi_rpu || (now_ms - last_telemetry_push_ms > 1500 && cur_rpu != 0)) {
+            std::lock_guard<std::mutex> vl(video_dec_mu_);
+            std::lock_guard<std::mutex> il(info_mu_);
+            if (vstream) {
+              const bool zero_copy = (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt);
+              update_video_info_locked(vstream, video_ctx_, video_hw_, raw, zero_copy);
+              events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, pts_us, "");
+            }
+            info_refreshed_from_frame = true;
+            prev_hdr_passthrough = cur_pass;
+            prev_dovi_rpu = cur_rpu;
+            last_telemetry_push_ms = now_ms;
+          }
         }
       }
 #endif
 
-      // Fallback Path (Linux / Headless CI / no-GPU): software RGBA FrameBuffer + push notify.
       if (!rendered_gpu) {
+        if (!info_refreshed_from_frame && vstream) {
+          std::lock_guard<std::mutex> vl(video_dec_mu_);
+          std::lock_guard<std::mutex> il(info_mu_);
+          update_video_info_locked(vstream, video_ctx_, video_hw_, raw, false);
+          events_.push(DW_EVENT_VIDEO_INFO_CHANGED, 0, pts_us, "");
+          info_refreshed_from_frame = true;
+        }
+
         AVFrame* src = raw;
         if (hw_fmt != AV_PIX_FMT_NONE && raw->format == hw_fmt) {
           av_frame_unref(sw_frame);
@@ -1270,7 +1697,11 @@ void PlayerEngine::audio_loop() {
       }
 
       int64_t pts_us = to_us(frame->pts, audio_tb_);
-      if (pts_us < 0) pts_us = clock_.now_us();
+      if (pts_us >= 0) {
+        pts_us = clamp_nonneg(pts_us - stream_start_offset_us_.load());
+      } else {
+        pts_us = clock_.now_us();
+      }
 
       const int64_t a_floor = audio_seek_floor_us_.load();
       if (a_floor > 0) {
@@ -1373,7 +1804,10 @@ void PlayerEngine::subtitle_loop() {
       }
     }
 
-    const int64_t pkt_pts_us = to_us(q.pkt->pts, sub_tb_);
+    int64_t pkt_pts_us = to_us(q.pkt->pts, sub_tb_);
+    if (pkt_pts_us >= 0) {
+      pkt_pts_us = clamp_nonneg(pkt_pts_us - stream_start_offset_us_.load());
+    }
     const int64_t pkt_dur_us =
         (q.pkt->duration > 0) ? av_rescale_q(q.pkt->duration, sub_tb_, AVRational{1, 1000000}) : 0;
     av_packet_free(&q.pkt);

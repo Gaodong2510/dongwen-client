@@ -43,11 +43,11 @@ void main() {
       expect(PosterCard.computeMemCacheWidth(300, 4.0), equals(720));
     });
 
-    test('MdkPlayerEngine preserves full 4K native texture resolution without 2560px downscale cap', () {
-      expect(MdkPlayerEngine.computeNativeTextureSize(3840, 2160), equals((3840, 2160)));
-      expect(MdkPlayerEngine.computeNativeTextureSize(1920, 1080), equals((1920, 1080)));
-      expect(MdkPlayerEngine.computeNativeTextureSize(3840, 1605), equals((3840, 1604)));
-      expect(MdkPlayerEngine.computeNativeTextureSize(0, 0), equals((1920, 1080)));
+    test('DongwenPlayerEngine preserves full 4K native texture resolution without 2560px downscale cap', () {
+      expect(DongwenPlayerEngine.computeNativeTextureSize(3840, 2160), equals((3840, 2160)));
+      expect(DongwenPlayerEngine.computeNativeTextureSize(1920, 1080), equals((1920, 1080)));
+      expect(DongwenPlayerEngine.computeNativeTextureSize(3840, 1605), equals((3840, 1604)));
+      expect(DongwenPlayerEngine.computeNativeTextureSize(0, 0), equals((1920, 1080)));
     });
 
     testWidgets('PosterCard configures FilterQuality.medium and native DPR decode width', (tester) async {
@@ -81,19 +81,30 @@ void main() {
     });
   });
 
-  group('PlayerSettings danmakuAntiFace serialization', () {
-    test('defaults to false and round-trips through JSON and copyWith', () {
+  group('PlayerSettings danmakuAntiFace & hdrPassthrough serialization', () {
+    test('defaults and round-trips through JSON and copyWith', () {
       const defaults = PlayerSettings();
       expect(defaults.danmakuAntiFace, isFalse);
+      expect(defaults.hdrPassthrough, isTrue);
+      expect(defaults.playerEngine, equals('core'));
       expect(defaults.toJson()['danmakuAntiFace'], isFalse);
+      expect(defaults.toJson()['hdrPassthrough'], isTrue);
 
-      final enabled = defaults.copyWith(danmakuAntiFace: true);
-      expect(enabled.danmakuAntiFace, isTrue);
-      final decoded = PlayerSettings.fromJson(enabled.toJson());
+      final updated = defaults.copyWith(
+        danmakuAntiFace: true,
+        hdrPassthrough: false,
+      );
+      expect(updated.danmakuAntiFace, isTrue);
+      expect(updated.hdrPassthrough, isFalse);
+      final decoded = PlayerSettings.fromJson(updated.toJson());
       expect(decoded.danmakuAntiFace, isTrue);
+      expect(decoded.hdrPassthrough, isFalse);
+      expect(decoded.playerEngine, equals('core'));
 
-      final legacy = PlayerSettings.fromJson(const {'danmakuEnabled': true});
+      final legacy = PlayerSettings.fromJson(const {'danmakuEnabled': true, 'playerEngine': 'mpv'});
       expect(legacy.danmakuAntiFace, isFalse);
+      expect(legacy.hdrPassthrough, isTrue);
+      expect(legacy.playerEngine, equals('core'));
     });
   });
 

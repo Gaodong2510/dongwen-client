@@ -379,7 +379,8 @@ void main() {
       expect(s.toneMapping, 'auto');
       expect(s.fastStartProxy, isTrue);
       expect(s.showPlaybackStats, isFalse);
-      expect(s.playerEngine, 'auto');
+      expect(s.hdrPassthrough, isTrue);
+      expect(s.playerEngine, 'core');
       expect(s.subtitlePref, 'chs');
       expect(s.danmakuEnabled, isTrue);
       expect(s.autoPipOnBackground, isTrue);
@@ -388,6 +389,7 @@ void main() {
     test('round-trips all v2.1.0 fields', () {
       const s = PlayerSettings(
         hardwareDecode: true,
+        hdrPassthrough: false,
         bufferSizeMb: 64,
         darkTheme: true,
         subtitleFontSize: 24,
@@ -395,7 +397,7 @@ void main() {
         toneMapping: 'bt.2446a',
         fastStartProxy: false,
         showPlaybackStats: true,
-        playerEngine: 'exo',
+        playerEngine: 'core',
         subtitlePref: 'cht',
         danmakuEnabled: false,
         danmakuOpacity: 0.72,
@@ -406,12 +408,13 @@ void main() {
         autoPipOnBackground: false,
       );
       final back = PlayerSettings.fromJson(s.toJson());
+      expect(back.hdrPassthrough, isFalse);
       expect(back.dolbyVisionMode, 'software');
       expect(back.subtitleFontSize, 24);
       expect(back.toneMapping, 'bt.2446a');
       expect(back.fastStartProxy, isFalse);
       expect(back.showPlaybackStats, isTrue);
-      expect(back.playerEngine, 'exo');
+      expect(back.playerEngine, 'core');
       expect(back.subtitlePref, 'cht');
       expect(back.danmakuEnabled, isFalse);
       expect(back.danmakuOpacity, 0.72);

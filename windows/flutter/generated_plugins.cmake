@@ -4,10 +4,7 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   dongwen_core
-  fvp
   url_launcher_windows
-  media_kit_hdr
-  media_kit_video
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

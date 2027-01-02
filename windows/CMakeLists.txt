@@ -53,19 +53,9 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 add_subdirectory("runner")
 
 
-# Windows exclusively builds & bundles Dongwen Core v2 + url_launcher_windows,
-# excluding legacy third-party playback kernels (fvp/mdk, media_kit/mpv, jni).
-set(FLUTTER_PLUGIN_LIST
-  dongwen_core
-  url_launcher_windows
-)
-set(PLUGIN_BUNDLED_LIBRARIES)
-foreach(plugin ${FLUTTER_PLUGIN_LIST})
-  add_subdirectory(flutter/ephemeral/.plugin_symlinks/${plugin}/windows plugins/${plugin})
-  target_link_libraries(${BINARY_NAME} PRIVATE ${plugin}_plugin)
-  list(APPEND PLUGIN_BUNDLED_LIBRARIES $<TARGET_FILE:${plugin}_plugin>)
-  list(APPEND PLUGIN_BUNDLED_LIBRARIES ${${plugin}_bundled_libraries})
-endforeach(plugin)
+# Generated plugin build rules, which manage building the plugins and adding
+# them to the application.
+include(flutter/generated_plugins.cmake)
 
 
 # === Installation ===

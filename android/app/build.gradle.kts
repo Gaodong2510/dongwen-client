@@ -1,7 +1,6 @@
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
-import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -9,8 +8,6 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val libmpvPlaceboDir = layout.buildDirectory.dir("libmpv-full-jniLibs")
-val libmpvCacheDir = layout.buildDirectory.dir("libmpv-full-cache")
 val danmakuModelAssetsDir = layout.buildDirectory.dir("danmaku-model-assets")
 val danmakuModelCacheDir = layout.buildDirectory.dir("danmaku-model-cache")
 
@@ -65,94 +62,6 @@ val downloadDanmakuPersonModel by tasks.registering {
     }
 }
 
-val downloadLibmpvPlacebo by tasks.registering {
-    val outDir = libmpvPlaceboDir.get().asFile
-    val cacheDir = libmpvCacheDir.get().asFile
-    outputs.dir(outDir)
-
-    doLast {
-        // Official mpv-android 2026-09-17 native libraries:
-        // mpv v0.41.0 + libplacebo (gpu-next / Dolby Vision) + FULL FFmpeg audio decoders
-        // (DTS/dca, TrueHD, AC3, EAC3, FLAC, MLP, Opus) + 16KB ELF page alignment for Android 15/16.
-        data class AbiArtifact(val abi: String, val url: String, val sha256: String)
-        val artifacts = listOf(
-            AbiArtifact(
-                abi = "arm64-v8a",
-                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk",
-                sha256 = "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d",
-            ),
-            AbiArtifact(
-                abi = "armeabi-v7a",
-                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-armeabi-v7a-release.apk",
-                sha256 = "30c63f5528530f56cdece5d6466c749976f01bdcd8c8e67ae76e70a54b7243aa",
-            ),
-            AbiArtifact(
-                abi = "x86_64",
-                url = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-x86_64-release.apk",
-                sha256 = "347cef5d0c2fe76ec95e19685597ad5d208e5309cc0642d51ae656b125ce1d07",
-            ),
-        )
-
-        fun sha256Hex(file: File): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(65536)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    md.update(buf, 0, read)
-                }
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
-        }
-
-        cacheDir.mkdirs()
-        outDir.mkdirs()
-
-        for (art in artifacts) {
-            val apkFile = File(cacheDir, "mpv-android-20260917-${art.abi}.apk")
-            if (!apkFile.exists() || sha256Hex(apkFile) != art.sha256) {
-                logger.lifecycle("Downloading full mpv-android (libplacebo + DTS/TrueHD) for ${art.abi}...")
-                val tmp = File(cacheDir, "mpv-android-20260917-${art.abi}.apk.tmp")
-                URI(art.url).toURL().openStream().use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
-                }
-                val got = sha256Hex(tmp)
-                if (got != art.sha256) {
-                    tmp.delete()
-                    throw GradleException("SHA-256 mismatch for ${art.abi}: expected ${art.sha256}, got $got")
-                }
-                if (apkFile.exists()) apkFile.delete()
-                tmp.renameTo(apkFile)
-            }
-
-            val abiDir = File(outDir, art.abi)
-            abiDir.mkdirs()
-            val prefix = "lib/${art.abi}/"
-            ZipFile(apkFile).use { zip ->
-                val entries = zip.entries()
-                var extractedMpv = false
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (!entry.name.startsWith(prefix) || !entry.name.endsWith(".so")) continue
-                    val soName = entry.name.removePrefix(prefix)
-                    if (soName == "libplayer.so") continue // mpv-android JNI wrapper not needed
-                    if (soName == "libmpv.so") extractedMpv = true
-                    val targetSo = File(abiDir, soName)
-                    if (!targetSo.exists() || targetSo.length() != entry.size) {
-                        zip.getInputStream(entry).use { input ->
-                            targetSo.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
-                }
-                if (!extractedMpv) {
-                    throw GradleException("${prefix}libmpv.so missing in ${apkFile.name}")
-                }
-            }
-        }
-    }
-}
-
 android {
     namespace = "cc.dongwen.dongwen"
     compileSdk = flutter.compileSdkVersion
@@ -173,7 +82,6 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(libmpvPlaceboDir.get().asFile)
             assets.srcDir(danmakuModelAssetsDir.get().asFile)
         }
     }
@@ -184,13 +92,10 @@ android {
 
     packaging {
         jniLibs {
-            pickFirsts += "**/libmpv.so"
             pickFirsts += "**/libc++_shared.so"
             pickFirsts += "**/libavcodec.so"
             pickFirsts += "**/libavformat.so"
-            pickFirsts += "**/libavfilter.so"
             pickFirsts += "**/libavutil.so"
-            pickFirsts += "**/libavdevice.so"
             pickFirsts += "**/libswresample.so"
             pickFirsts += "**/libswscale.so"
         }
@@ -214,7 +119,6 @@ android {
                 keyAlias = kAlias ?: "dongwen"
                 keyPassword = kPass ?: ksPass ?: ""
             }
-            // 同时开启 V1 (JAR) + V2 + V3 签名，确保荣耀 MagicOS / 华为 HarmonyOS 与 Android 15/16 全系无报错安装
             enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
@@ -235,21 +139,13 @@ android {
 }
 
 dependencies {
-    implementation("androidx.media3:media3-exoplayer:1.9.0")
-    implementation("androidx.media3:media3-ui:1.9.0")
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
     implementation("androidx.annotation:annotation:1.9.1")
     // LiteRT 1.4.2：全 ABI 原生 16KB ELF 页对齐、免 GMS 离线 XNNPACK 加速，供端侧 AI 弹幕防挡脸推理
     implementation("com.google.ai.edge.litert:litert:1.4.2")
 }
 
 tasks.named("preBuild") {
-    dependsOn(downloadLibmpvPlacebo)
     dependsOn(downloadDanmakuPersonModel)
-}
-
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
-    dependsOn(downloadLibmpvPlacebo)
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {

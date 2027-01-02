@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 import 'bindings.dart';
 import 'controller.dart';
 
-/// Platform-plugin backed Dongwen Core v2 session:
-/// - Windows: D3D11VA GPU Zero-Copy (DXGI Shared Handle -> Flutter GpuSurfaceTexture) + Event-Driven WASAPI + WSOLA.
-/// - Zero 50ms UI rebuild storms: polls metadata at 200ms and strictly deduplicates CoreVideoInfo.
+/// Platform-plugin backed Dongwen Core 3.0 session:
+/// - Windows: D3D11VA 10-bit P010 Zero-Copy + Direct Flip-Model IDXGISwapChain4
+///   (R10G10B10A2_UNORM BT.2020 ST.2084 PQ / R16G16B16A16_FLOAT scRGB HDR Passthrough)
+///   + Dolby Vision P5/P8 RPU Shader + Event-Driven WASAPI + WSOLA.
+/// - Polls metadata at 200ms and strictly deduplicates CoreVideoInfo to eliminate UI rebuild storms.
 class DongwenCorePlatformPlayer {
   DongwenCorePlatformPlayer({
     this.pollInterval = const Duration(milliseconds: 200),
@@ -20,16 +22,21 @@ class DongwenCorePlatformPlayer {
   int? _playerId;
   int? _textureId;
   bool _gpuZeroCopy = false;
-  String _version = 'Dongwen Core 2.0';
+  bool _swapchainPassthrough = false;
+  bool _requiresSeeThrough = false;
+  String _version = 'Dongwen Core 3.0';
   String _hwBackends = '';
   Timer? _pollTimer;
   bool _polling = false;
   bool _disposed = false;
   bool _tracksDirty = true;
+  bool _titlesDirty = true;
+  bool _chaptersDirty = true;
   bool _videoInfoDirty = true;
 
   DwState _lastState = DwState.idle;
   int _lastDurUs = -1;
+  int _lastActiveTitle = -1;
   String _lastSub = '';
   String _lastVideoInfoSig = '';
 
@@ -40,17 +47,25 @@ class DongwenCorePlatformPlayer {
   final _durationCtrl = StreamController<Duration>.broadcast();
   final _bufferedCtrl = StreamController<Duration>.broadcast();
   final _tracksCtrl = StreamController<List<CoreTrack>>.broadcast();
+  final _titlesCtrl = StreamController<List<CoreTitle>>.broadcast();
+  final _chaptersCtrl = StreamController<List<CoreChapter>>.broadcast();
+  final _activeTitleCtrl = StreamController<int>.broadcast();
   final _videoInfoCtrl = StreamController<CoreVideoInfo>.broadcast();
   final _subtitleCtrl = StreamController<String>.broadcast();
   final _warningCtrl = StreamController<String>.broadcast();
   final _errorCtrl = StreamController<String>.broadcast();
   final _completedCtrl = StreamController<void>.broadcast();
 
-  int? get textureId => _textureId;
+  int? get textureId => (_textureId != null && _textureId! >= 0) ? _textureId : null;
   bool get gpuZeroCopy => _gpuZeroCopy;
+  bool get swapchainPassthrough => _swapchainPassthrough;
+  bool get requiresSeeThrough => _requiresSeeThrough;
   String get version => _version;
   String get hwBackends => _hwBackends;
-  bool get isReady => _playerId != null && _textureId != null && !_disposed;
+  bool get isReady =>
+      _playerId != null &&
+      (_swapchainPassthrough || (_textureId != null && _textureId! >= 0)) &&
+      !_disposed;
 
   Stream<DwState> get stateStream => _stateCtrl.stream;
   Stream<bool> get playingStream => _playingCtrl.stream;
@@ -59,6 +74,9 @@ class DongwenCorePlatformPlayer {
   Stream<Duration> get durationStream => _durationCtrl.stream;
   Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
   Stream<List<CoreTrack>> get tracksStream => _tracksCtrl.stream;
+  Stream<List<CoreTitle>> get titlesStream => _titlesCtrl.stream;
+  Stream<List<CoreChapter>> get chaptersStream => _chaptersCtrl.stream;
+  Stream<int> get activeTitleStream => _activeTitleCtrl.stream;
   Stream<CoreVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
   Stream<String> get subtitleStream => _subtitleCtrl.stream;
   Stream<String> get warningStream => _warningCtrl.stream;
@@ -76,6 +94,8 @@ class DongwenCorePlatformPlayer {
 
   Future<void> initialize({
     DwHwMode hwMode = DwHwMode.auto,
+    DwHdrOutputMode hdrOutputMode = DwHdrOutputMode.autoPassthrough,
+    DwToneMapCurve toneMapCurve = DwToneMapCurve.auto,
     int bufferBudgetMb = 64,
     int maxOutputWidth = 0,
     int maxOutputHeight = 0,
@@ -83,6 +103,8 @@ class DongwenCorePlatformPlayer {
     if (_disposed) return;
     final res = await _channel.invokeMapMethod<String, dynamic>('create', {
       'hwMode': hwMode.value,
+      'hdrOutputMode': hdrOutputMode.value,
+      'toneMapCurve': toneMapCurve.value,
       'bufferBudgetMb': bufferBudgetMb,
       'maxOutputWidth': maxOutputWidth,
       'maxOutputHeight': maxOutputHeight,
@@ -93,10 +115,13 @@ class DongwenCorePlatformPlayer {
     _playerId = (res['playerId'] as num?)?.toInt();
     _textureId = (res['textureId'] as num?)?.toInt();
     _gpuZeroCopy = res['gpuZeroCopy'] == true;
-    _version = (res['version'] as String?) ?? 'Dongwen Core 2.0';
+    _swapchainPassthrough = res['swapchainPassthrough'] == true;
+    _requiresSeeThrough = res['requiresSeeThrough'] == true;
+    _version = (res['version'] as String?) ?? 'Dongwen Core 3.0';
     _hwBackends = (res['hwBackends'] as String?) ?? '';
-    if (_playerId == null || _textureId == null) {
-      throw StateError('Dongwen Core failed to allocate player or texture');
+    if (_playerId == null ||
+        (!_swapchainPassthrough && (_textureId == null || _textureId! < 0))) {
+      throw StateError('Dongwen Core failed to allocate player or video output');
     }
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(pollInterval, (_) => _pollSnapshot());
@@ -111,9 +136,12 @@ class DongwenCorePlatformPlayer {
     final id = _playerId;
     if (id == null || _disposed) return -1;
     _tracksDirty = true;
+    _titlesDirty = true;
+    _chaptersDirty = true;
     _videoInfoDirty = true;
     _lastVideoInfoSig = '';
-    final headersBuf = headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
+    final headersBuf =
+        headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
     final rc = await _channel.invokeMethod<int>('open', {
       'playerId': id,
       'uri': uri,
@@ -121,7 +149,7 @@ class DongwenCorePlatformPlayer {
       'startAtUs': startAt.inMicroseconds,
       'autoPlay': autoPlay,
     });
-    unawaited(_pollSnapshot(forceTracks: true));
+    unawaited(_pollSnapshot(forceAll: true));
     return rc ?? -1;
   }
 
@@ -180,6 +208,35 @@ class DongwenCorePlatformPlayer {
     });
   }
 
+  Future<void> setHdrOutputMode(DwHdrOutputMode mode) async {
+    final id = _playerId;
+    if (id == null || _disposed) return;
+    _videoInfoDirty = true;
+    await _channel.invokeMethod<void>('setHdrOutputMode', {
+      'playerId': id,
+      'hdrOutputMode': mode.value,
+    });
+  }
+
+  Future<void> setToneMapCurve(DwToneMapCurve curve) async {
+    final id = _playerId;
+    if (id == null || _disposed) return;
+    _videoInfoDirty = true;
+    await _channel.invokeMethod<void>('setToneMapCurve', {
+      'playerId': id,
+      'toneMapCurve': curve.value,
+    });
+  }
+
+  Future<void> setFitMode(DwVideoFitMode fitMode) async {
+    final id = _playerId;
+    if (id == null || _disposed) return;
+    await _channel.invokeMethod<void>('setFitMode', {
+      'playerId': id,
+      'fitMode': fitMode.value,
+    });
+  }
+
   Future<void> setSubtitleDelay(double delaySec) async {
     final id = _playerId;
     if (id == null || _disposed) return;
@@ -199,6 +256,19 @@ class DongwenCorePlatformPlayer {
     });
   }
 
+  Future<void> selectTitle(int titleIndex) async {
+    final id = _playerId;
+    if (id == null || _disposed) return;
+    _tracksDirty = true;
+    _chaptersDirty = true;
+    _videoInfoDirty = true;
+    await _channel.invokeMethod<void>('selectTitle', {
+      'playerId': id,
+      'titleIndex': titleIndex,
+    });
+    unawaited(_pollSnapshot(forceAll: true));
+  }
+
   Future<Uint8List?> captureLowResRgba({int width = 256, int height = 144}) async {
     final id = _playerId;
     if (id == null || _disposed) return null;
@@ -213,17 +283,17 @@ class DongwenCorePlatformPlayer {
     }
   }
 
-  Future<void> _pollSnapshot({bool forceTracks = false}) async {
+  Future<void> _pollSnapshot({bool forceAll = false}) async {
     final id = _playerId;
     if (id == null || _disposed || _polling) return;
     _polling = true;
     try {
-      final wantTracks = forceTracks || _tracksDirty;
-      final wantVi = forceTracks || _videoInfoDirty;
       final snap = await _channel.invokeMapMethod<String, dynamic>('pollSnapshot', {
         'playerId': id,
-        'includeTracks': wantTracks,
-        'includeVideoInfo': wantVi,
+        'includeTracks': forceAll || _tracksDirty,
+        'includeTitles': forceAll || _titlesDirty,
+        'includeChapters': forceAll || _chaptersDirty,
+        'includeVideoInfo': forceAll || _videoInfoDirty,
       });
       if (snap == null || _disposed) return;
 
@@ -249,6 +319,12 @@ class DongwenCorePlatformPlayer {
         _durationCtrl.add(Duration(microseconds: durUs));
       }
 
+      final activeTitle = (snap['activeTitle'] as num?)?.toInt() ?? 0;
+      if (activeTitle != _lastActiveTitle) {
+        _lastActiveTitle = activeTitle;
+        _activeTitleCtrl.add(activeTitle);
+      }
+
       final sub = (snap['activeSubtitle'] as String?) ?? '';
       if (sub != _lastSub) {
         _lastSub = sub;
@@ -266,12 +342,24 @@ class DongwenCorePlatformPlayer {
           bitDepth: (vi['bitDepth'] as num?)?.toInt() ?? 8,
           hdrFormat: DwHdrFormat.fromValue((vi['hdrFormat'] as num?)?.toInt() ?? 0),
           isSoftwareDecode: vi['isSoftwareDecode'] == true,
+          maxCllNits: (vi['maxCllNits'] as num?)?.toDouble() ?? 0,
+          maxFallNits: (vi['maxFallNits'] as num?)?.toDouble() ?? 0,
+          masteringMinNits: (vi['masteringMinNits'] as num?)?.toDouble() ?? 0,
+          masteringMaxNits: (vi['masteringMaxNits'] as num?)?.toDouble() ?? 0,
+          displayMaxNits: (vi['displayMaxNits'] as num?)?.toDouble() ?? 0,
+          hdrPassthroughActive: vi['hdrPassthroughActive'] == true,
+          doviProfile: (vi['doviProfile'] as num?)?.toInt() ?? 0,
+          doviRpuActive: vi['doviRpuActive'] == true,
+          isIsoDisc: vi['isIsoDisc'] == true,
           colorInfo: (vi['colorInfo'] as String?) ?? '',
           decoderLabel: (vi['decoderLabel'] as String?) ?? '',
           pipelineLabel: (vi['pipelineLabel'] as String?) ?? '',
         );
         final sig =
-            '${info.width}x${info.height}|${info.frameRate.toStringAsFixed(3)}|${info.colorInfo}|${info.decoderLabel}|${info.pipelineLabel}|${info.isSoftwareDecode}';
+            '${info.width}x${info.height}|${info.frameRate.toStringAsFixed(3)}|${info.colorInfo}|'
+            '${info.decoderLabel}|${info.pipelineLabel}|${info.isSoftwareDecode}|'
+            '${info.hdrPassthroughActive}|${info.doviRpuActive}|${info.maxCllNits.round()}|'
+            '${info.displayMaxNits.round()}|${info.isIsoDisc}';
         if (sig != _lastVideoInfoSig) {
           _lastVideoInfoSig = sig;
           _videoInfoCtrl.add(info);
@@ -281,27 +369,59 @@ class DongwenCorePlatformPlayer {
       final tracksRaw = snap['tracks'];
       if (tracksRaw is List) {
         _tracksDirty = false;
-        final tracks = tracksRaw
-            .whereType<Map>()
-            .map((raw) {
-              final m = Map<String, dynamic>.from(raw);
-              return CoreTrack(
-                streamIndex: (m['streamIndex'] as num?)?.toInt() ?? -1,
-                type: DwTrackType.fromValue((m['type'] as num?)?.toInt() ?? 0),
-                title: (m['title'] as String?) ?? '',
-                language: (m['language'] as String?) ?? '',
-                codec: (m['codec'] as String?) ?? '',
-                channels: (m['channels'] as num?)?.toInt() ?? 0,
-                sampleRate: (m['sampleRate'] as num?)?.toInt() ?? 0,
-                width: (m['width'] as num?)?.toInt() ?? 0,
-                height: (m['height'] as num?)?.toInt() ?? 0,
-                bitDepth: (m['bitDepth'] as num?)?.toInt() ?? 0,
-                isDefault: m['isDefault'] == true,
-                isBitmap: m['isBitmap'] == true,
-              );
-            })
-            .toList();
+        final tracks = tracksRaw.whereType<Map>().map((raw) {
+          final m = Map<String, dynamic>.from(raw);
+          return CoreTrack(
+            streamIndex: (m['streamIndex'] as num?)?.toInt() ?? -1,
+            type: DwTrackType.fromValue((m['type'] as num?)?.toInt() ?? 0),
+            title: (m['title'] as String?) ?? '',
+            language: (m['language'] as String?) ?? '',
+            codec: (m['codec'] as String?) ?? '',
+            channels: (m['channels'] as num?)?.toInt() ?? 0,
+            sampleRate: (m['sampleRate'] as num?)?.toInt() ?? 0,
+            width: (m['width'] as num?)?.toInt() ?? 0,
+            height: (m['height'] as num?)?.toInt() ?? 0,
+            bitDepth: (m['bitDepth'] as num?)?.toInt() ?? 0,
+            isDefault: m['isDefault'] == true,
+            isBitmap: m['isBitmap'] == true,
+          );
+        }).toList();
         _tracksCtrl.add(tracks);
+      }
+
+      final titlesRaw = snap['titles'];
+      if (titlesRaw is List) {
+        _titlesDirty = false;
+        final titles = titlesRaw.whereType<Map>().map((raw) {
+          final m = Map<String, dynamic>.from(raw);
+          return CoreTitle(
+            index: (m['index'] as num?)?.toInt() ?? 0,
+            playlistId: (m['playlistId'] as num?)?.toInt() ?? 0,
+            duration: Duration(
+              microseconds: (m['durationUs'] as num?)?.toInt() ?? 0,
+            ),
+            sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
+            chapterCount: (m['chapterCount'] as num?)?.toInt() ?? 0,
+            clipCount: (m['clipCount'] as num?)?.toInt() ?? 1,
+            name: (m['name'] as String?) ?? '',
+          );
+        }).toList();
+        _titlesCtrl.add(titles);
+      }
+
+      final chaptersRaw = snap['chapters'];
+      if (chaptersRaw is List) {
+        _chaptersDirty = false;
+        final chapters = chaptersRaw.whereType<Map>().map((raw) {
+          final m = Map<String, dynamic>.from(raw);
+          return CoreChapter(
+            index: (m['index'] as num?)?.toInt() ?? 0,
+            start: Duration(microseconds: (m['startUs'] as num?)?.toInt() ?? 0),
+            end: Duration(microseconds: (m['endUs'] as num?)?.toInt() ?? 0),
+            title: (m['title'] as String?) ?? '',
+          );
+        }).toList();
+        _chaptersCtrl.add(chapters);
       }
 
       final eventsRaw = snap['events'];
@@ -312,9 +432,16 @@ class DongwenCorePlatformPlayer {
           final msg = (e['message'] as String?) ?? '';
           switch (type) {
             case DwEventType.opened:
+              _tracksDirty = true;
+              _titlesDirty = true;
+              _chaptersDirty = true;
+              _videoInfoDirty = true;
             case DwEventType.tracksChanged:
               _tracksDirty = true;
-              _videoInfoDirty = true;
+            case DwEventType.titlesChanged:
+              _titlesDirty = true;
+            case DwEventType.chaptersChanged:
+              _chaptersDirty = true;
             case DwEventType.videoInfoChanged:
               _videoInfoDirty = true;
             case DwEventType.completed:
@@ -356,6 +483,9 @@ class DongwenCorePlatformPlayer {
       _durationCtrl.close(),
       _bufferedCtrl.close(),
       _tracksCtrl.close(),
+      _titlesCtrl.close(),
+      _chaptersCtrl.close(),
+      _activeTitleCtrl.close(),
       _videoInfoCtrl.close(),
       _subtitleCtrl.close(),
       _warningCtrl.close(),

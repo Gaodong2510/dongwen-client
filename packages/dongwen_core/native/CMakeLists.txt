@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(dongwen_core VERSION 2.0.0 LANGUAGES CXX)
+project(dongwen_core VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,8 @@ option(DONGWEN_CORE_BUILD_TESTS "Build dongwen_core unit and integration tests" 
 
 set(DONGWEN_CORE_SOURCES
   src/hwaccel.cpp
+  src/hdr_dovi_metadata.cpp
+  src/iso_bluray.cpp
   src/media_info.cpp
   src/subtitle_parser.cpp
   src/player_engine.cpp
@@ -59,9 +61,6 @@ if(FFMPEG_ROOT)
     find_library(FFMPEG_${fflib}_LIB NAMES ${fflib} HINTS "${FFMPEG_ROOT}/lib" "${FFMPEG_ROOT}/bin" REQUIRED)
     target_link_libraries(dongwen_core PRIVATE "${FFMPEG_${fflib}_LIB}")
   endforeach()
-  if(WIN32)
-    target_link_libraries(dongwen_core PRIVATE d3d11 dxgi ole32 uuid)
-  endif()
 else()
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
@@ -74,6 +73,10 @@ else()
   target_link_libraries(dongwen_core PRIVATE PkgConfig::FFMPEG)
 endif()
 
+if(WIN32)
+  target_link_libraries(dongwen_core PRIVATE d3d11 dxgi d3dcompiler dwmapi user32 gdi32 ole32 uuid)
+endif()
+
 target_link_libraries(dongwen_core PRIVATE Threads::Threads)
 
 if(MSVC)
@@ -84,13 +87,28 @@ endif()
 
 set_target_properties(dongwen_core PROPERTIES
   VERSION ${PROJECT_VERSION}
-  SOVERSION 2
+  SOVERSION 3
 )
 
 if(DONGWEN_CORE_BUILD_TESTS)
   enable_testing()
-  add_executable(test_dongwen_core tests/test_dongwen_core.cpp)
-  target_include_directories(test_dongwen_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_executable(test_dongwen_core
+    tests/test_dongwen_core.cpp
+    src/hdr_dovi_metadata.cpp
+    src/media_info.cpp
+  )
+  target_include_directories(test_dongwen_core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  if(FFMPEG_ROOT)
+    target_include_directories(test_dongwen_core PRIVATE "${FFMPEG_ROOT}/include")
+    foreach(fflib avformat avcodec avutil)
+      target_link_libraries(test_dongwen_core PRIVATE "${FFMPEG_${fflib}_LIB}")
+    endforeach()
+  else()
+    target_link_libraries(test_dongwen_core PRIVATE PkgConfig::FFMPEG)
+  endif()
   target_link_libraries(test_dongwen_core PRIVATE dongwen_core Threads::Threads)
   if(WIN32)
     target_compile_definitions(test_dongwen_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)

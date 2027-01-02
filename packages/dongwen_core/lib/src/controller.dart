@@ -36,6 +36,40 @@ class CoreTrack {
   final bool isBitmap;
 }
 
+class CoreTitle {
+  const CoreTitle({
+    required this.index,
+    required this.playlistId,
+    required this.duration,
+    required this.sizeBytes,
+    this.chapterCount = 0,
+    this.clipCount = 1,
+    this.name = '',
+  });
+
+  final int index;
+  final int playlistId;
+  final Duration duration;
+  final int sizeBytes;
+  final int chapterCount;
+  final int clipCount;
+  final String name;
+}
+
+class CoreChapter {
+  const CoreChapter({
+    required this.index,
+    required this.start,
+    required this.end,
+    this.title = '',
+  });
+
+  final int index;
+  final Duration start;
+  final Duration end;
+  final String title;
+}
+
 class CoreVideoInfo {
   const CoreVideoInfo({
     this.width = 0,
@@ -44,6 +78,15 @@ class CoreVideoInfo {
     this.bitDepth = 8,
     this.hdrFormat = DwHdrFormat.none,
     this.isSoftwareDecode = true,
+    this.maxCllNits = 0,
+    this.maxFallNits = 0,
+    this.masteringMinNits = 0,
+    this.masteringMaxNits = 0,
+    this.displayMaxNits = 0,
+    this.hdrPassthroughActive = false,
+    this.doviProfile = 0,
+    this.doviRpuActive = false,
+    this.isIsoDisc = false,
     this.colorInfo = '',
     this.decoderLabel = '',
     this.pipelineLabel = '',
@@ -55,6 +98,15 @@ class CoreVideoInfo {
   final int bitDepth;
   final DwHdrFormat hdrFormat;
   final bool isSoftwareDecode;
+  final double maxCllNits;
+  final double maxFallNits;
+  final double masteringMinNits;
+  final double masteringMaxNits;
+  final double displayMaxNits;
+  final bool hdrPassthroughActive;
+  final int doviProfile;
+  final bool doviRpuActive;
+  final bool isIsoDisc;
   final String colorInfo;
   final String decoderLabel;
   final String pipelineLabel;
@@ -82,6 +134,8 @@ class DongwenCoreController {
     DongwenCoreBindings? bindings,
     String? libraryPath,
     this.hwMode = DwHwMode.auto,
+    this.hdrOutputMode = DwHdrOutputMode.autoPassthrough,
+    this.toneMapCurve = DwToneMapCurve.auto,
     this.bufferBudgetMb = 64,
     this.maxOutputWidth = 0,
     this.maxOutputHeight = 0,
@@ -91,6 +145,8 @@ class DongwenCoreController {
     try {
       _bindings.configInitDefault(cfg);
       cfg.ref.hwMode = hwMode.value;
+      cfg.ref.hdrOutputMode = hdrOutputMode.value;
+      cfg.ref.toneMapCurve = toneMapCurve.value;
       cfg.ref.bufferBudgetMb = bufferBudgetMb;
       cfg.ref.maxOutputWidth = maxOutputWidth;
       cfg.ref.maxOutputHeight = maxOutputHeight;
@@ -106,6 +162,8 @@ class DongwenCoreController {
 
   final DongwenCoreBindings _bindings;
   final DwHwMode hwMode;
+  final DwHdrOutputMode hdrOutputMode;
+  final DwToneMapCurve toneMapCurve;
   final int bufferBudgetMb;
   final int maxOutputWidth;
   final int maxOutputHeight;
@@ -121,6 +179,9 @@ class DongwenCoreController {
   final _durationCtrl = StreamController<Duration>.broadcast();
   final _bufferedCtrl = StreamController<Duration>.broadcast();
   final _tracksCtrl = StreamController<List<CoreTrack>>.broadcast();
+  final _titlesCtrl = StreamController<List<CoreTitle>>.broadcast();
+  final _chaptersCtrl = StreamController<List<CoreChapter>>.broadcast();
+  final _activeTitleCtrl = StreamController<int>.broadcast();
   final _videoInfoCtrl = StreamController<CoreVideoInfo>.broadcast();
   final _subtitleCtrl = StreamController<String>.broadcast();
   final _warningCtrl = StreamController<String>.broadcast();
@@ -129,6 +190,7 @@ class DongwenCoreController {
 
   DwState _lastState = DwState.idle;
   int _lastDurUs = -1;
+  int _lastActiveTitle = -1;
   String _lastSub = '';
 
   Stream<DwState> get stateStream => _stateCtrl.stream;
@@ -137,6 +199,9 @@ class DongwenCoreController {
   Stream<Duration> get durationStream => _durationCtrl.stream;
   Stream<Duration> get bufferedStream => _bufferedCtrl.stream;
   Stream<List<CoreTrack>> get tracksStream => _tracksCtrl.stream;
+  Stream<List<CoreTitle>> get titlesStream => _titlesCtrl.stream;
+  Stream<List<CoreChapter>> get chaptersStream => _chaptersCtrl.stream;
+  Stream<int> get activeTitleStream => _activeTitleCtrl.stream;
   Stream<CoreVideoInfo> get videoInfoStream => _videoInfoCtrl.stream;
   Stream<String> get subtitleStream => _subtitleCtrl.stream;
   Stream<String> get warningStream => _warningCtrl.stream;
@@ -160,6 +225,9 @@ class DongwenCoreController {
       ? Duration.zero
       : Duration(microseconds: _bindings.playerGetBufferedUs(_handle));
 
+  int get activeTitle =>
+      _disposed ? 0 : _bindings.playerGetActiveTitle(_handle);
+
   String probeHwBackends() {
     final buf = calloc<Uint8>(256);
     try {
@@ -176,15 +244,16 @@ class DongwenCoreController {
     Map<String, String> headers = const {},
     Duration startAt = Duration.zero,
     bool autoPlay = true,
+    bool asyncOpen = false,
   }) {
     _ensureOpen();
     final uriPtr = uri.toNativeUtf8();
-    final headersBuf = headers.entries
-        .map((e) => '${e.key}: ${e.value}\r\n')
-        .join();
+    final headersBuf =
+        headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join();
     final headersPtr = headersBuf.isEmpty ? nullptr : headersBuf.toNativeUtf8();
     try {
-      final rc = _bindings.playerOpen(
+      final fn = asyncOpen ? _bindings.playerOpenAsync : _bindings.playerOpen;
+      final rc = fn(
         _handle,
         uriPtr,
         headersPtr,
@@ -241,6 +310,16 @@ class DongwenCoreController {
     return _bindings.playerSetHwMode(_handle, mode.value);
   }
 
+  int setHdrOutputMode(DwHdrOutputMode mode) {
+    _ensureOpen();
+    return _bindings.playerSetHdrOutputMode(_handle, mode.value);
+  }
+
+  int setToneMapCurve(DwToneMapCurve curve) {
+    _ensureOpen();
+    return _bindings.playerSetToneMapCurve(_handle, curve.value);
+  }
+
   int setSubtitleDelay(double delaySec) {
     _ensureOpen();
     return _bindings.playerSetSubtitleDelay(_handle, delaySec);
@@ -249,6 +328,11 @@ class DongwenCoreController {
   int selectTrack(DwTrackType type, int streamIndex) {
     _ensureOpen();
     return _bindings.playerSelectTrack(_handle, type.value, streamIndex);
+  }
+
+  int selectTitle(int titleIndex) {
+    _ensureOpen();
+    return _bindings.playerSelectTitle(_handle, titleIndex);
   }
 
   List<CoreTrack> getTracks() {
@@ -282,6 +366,55 @@ class DongwenCoreController {
     return out;
   }
 
+  List<CoreTitle> getTitles() {
+    if (_disposed) return const [];
+    final count = _bindings.playerGetTitleCount(_handle);
+    if (count <= 0) return const [];
+    final ptr = calloc<DwTitleInfo>();
+    final out = <CoreTitle>[];
+    try {
+      for (var i = 0; i < count; i++) {
+        if (_bindings.playerGetTitleInfo(_handle, i, ptr) != 0) continue;
+        final ref = ptr.ref;
+        out.add(CoreTitle(
+          index: ref.index,
+          playlistId: ref.playlistId,
+          duration: Duration(microseconds: ref.durationUs),
+          sizeBytes: ref.sizeBytes,
+          chapterCount: ref.chapterCount,
+          clipCount: ref.clipCount,
+          name: decodeFixedUtf8(ref.name, 128),
+        ));
+      }
+    } finally {
+      calloc.free(ptr);
+    }
+    return out;
+  }
+
+  List<CoreChapter> getChapters() {
+    if (_disposed) return const [];
+    final count = _bindings.playerGetChapterCount(_handle);
+    if (count <= 0) return const [];
+    final ptr = calloc<DwChapterInfo>();
+    final out = <CoreChapter>[];
+    try {
+      for (var i = 0; i < count; i++) {
+        if (_bindings.playerGetChapterInfo(_handle, i, ptr) != 0) continue;
+        final ref = ptr.ref;
+        out.add(CoreChapter(
+          index: ref.index,
+          start: Duration(microseconds: ref.startUs),
+          end: Duration(microseconds: ref.endUs),
+          title: decodeFixedUtf8(ref.title, 128),
+        ));
+      }
+    } finally {
+      calloc.free(ptr);
+    }
+    return out;
+  }
+
   CoreVideoInfo getVideoInfo() {
     if (_disposed) return const CoreVideoInfo();
     final ptr = calloc<DwVideoInfo>();
@@ -297,6 +430,15 @@ class DongwenCoreController {
         bitDepth: ref.bitDepth,
         hdrFormat: DwHdrFormat.fromValue(ref.hdrFormat),
         isSoftwareDecode: ref.isSoftwareDecode != 0,
+        maxCllNits: ref.maxCllNits,
+        maxFallNits: ref.maxFallNits,
+        masteringMinNits: ref.masteringMinNits,
+        masteringMaxNits: ref.masteringMaxNits,
+        displayMaxNits: ref.displayMaxNits,
+        hdrPassthroughActive: ref.hdrPassthroughActive != 0,
+        doviProfile: ref.doviProfile,
+        doviRpuActive: ref.doviRpuActive != 0,
+        isIsoDisc: ref.isIsoDisc != 0,
         colorInfo: decodeFixedUtf8(ref.colorInfo, 64),
         decoderLabel: decodeFixedUtf8(ref.decoderLabel, 64),
         pipelineLabel: decodeFixedUtf8(ref.pipelineLabel, 96),
@@ -310,7 +452,8 @@ class DongwenCoreController {
     if (_disposed) return '';
     final buf = calloc<Uint8>(1024);
     try {
-      final len = _bindings.playerGetActiveSubtitle(_handle, buf.cast<Utf8>(), 1024);
+      final len =
+          _bindings.playerGetActiveSubtitle(_handle, buf.cast<Utf8>(), 1024);
       if (len <= 0) return '';
       return buf.cast<Utf8>().toDartString();
     } finally {
@@ -379,6 +522,10 @@ class DongwenCoreController {
             }
           case DwEventType.tracksChanged:
             _tracksCtrl.add(getTracks());
+          case DwEventType.titlesChanged:
+            _titlesCtrl.add(getTitles());
+          case DwEventType.chaptersChanged:
+            _chaptersCtrl.add(getChapters());
           case DwEventType.videoInfoChanged:
             _videoInfoCtrl.add(getVideoInfo());
           case DwEventType.subtitleUpdated:
@@ -391,9 +538,13 @@ class DongwenCoreController {
           case DwEventType.warning:
             if (msg.isNotEmpty) _warningCtrl.add(msg);
           case DwEventType.fatalError:
-            _errorCtrl.add(msg.isNotEmpty ? msg : 'Dongwen Core error ${ev.code}');
+            _errorCtrl.add(
+              msg.isNotEmpty ? msg : 'Dongwen Core error ${ev.code}',
+            );
           case DwEventType.opened:
             _tracksCtrl.add(getTracks());
+            _titlesCtrl.add(getTitles());
+            _chaptersCtrl.add(getChapters());
             _videoInfoCtrl.add(getVideoInfo());
           case DwEventType.none:
             break;
@@ -401,6 +552,12 @@ class DongwenCoreController {
       }
     } finally {
       calloc.free(evPtr);
+    }
+
+    final actTitle = _bindings.playerGetActiveTitle(_handle);
+    if (actTitle != _lastActiveTitle) {
+      _lastActiveTitle = actTitle;
+      _activeTitleCtrl.add(actTitle);
     }
 
     final durUs = _bindings.playerGetDurationUs(_handle);
@@ -432,6 +589,9 @@ class DongwenCoreController {
       _durationCtrl.close(),
       _bufferedCtrl.close(),
       _tracksCtrl.close(),
+      _titlesCtrl.close(),
+      _chaptersCtrl.close(),
+      _activeTitleCtrl.close(),
       _videoInfoCtrl.close(),
       _subtitleCtrl.close(),
       _warningCtrl.close(),

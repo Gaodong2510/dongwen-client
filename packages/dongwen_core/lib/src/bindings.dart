@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
-const int dongwenCoreAbiVersion = 2;
+const int dongwenCoreAbiVersion = 3;
 
 enum DwState {
   idle(0),
@@ -52,10 +52,61 @@ enum DwHdrFormat {
   const DwHdrFormat(this.value);
   final int value;
 
+  bool get isHdr => this != DwHdrFormat.none;
+  bool get isDolbyVision =>
+      this == DwHdrFormat.doviP5 ||
+      this == DwHdrFormat.doviP7 ||
+      this == DwHdrFormat.doviP8 ||
+      this == DwHdrFormat.doviOther;
+
   static DwHdrFormat fromValue(int v) => DwHdrFormat.values.firstWhere(
         (e) => e.value == v,
         orElse: () => DwHdrFormat.none,
       );
+}
+
+enum DwHdrOutputMode {
+  autoPassthrough(0),
+  forcePassthrough(1),
+  forceTonemap(2);
+
+  const DwHdrOutputMode(this.value);
+  final int value;
+
+  static DwHdrOutputMode fromValue(int v) => DwHdrOutputMode.values.firstWhere(
+        (e) => e.value == v,
+        orElse: () => DwHdrOutputMode.autoPassthrough,
+      );
+}
+
+enum DwToneMapCurve {
+  auto(0),
+  bt2446a(1),
+  spline(2),
+  hable(3),
+  reinhard(4);
+
+  const DwToneMapCurve(this.value);
+  final int value;
+
+  static DwToneMapCurve fromPref(String pref) => switch (pref.toLowerCase().trim()) {
+        'bt.2446a' || 'bt2446a' => DwToneMapCurve.bt2446a,
+        'spline' => DwToneMapCurve.spline,
+        'hable' => DwToneMapCurve.hable,
+        'reinhard' => DwToneMapCurve.reinhard,
+        _ => DwToneMapCurve.auto,
+      };
+}
+
+enum DwVideoFitMode {
+  contain(0),
+  cover(1),
+  fill(2),
+  fitWidth(3),
+  fitHeight(4);
+
+  const DwVideoFitMode(this.value);
+  final int value;
 }
 
 enum DwHwMode {
@@ -76,7 +127,9 @@ enum DwEventType {
   completed(5),
   warning(6),
   fatalError(7),
-  opened(8);
+  opened(8),
+  titlesChanged(9),
+  chaptersChanged(10);
 
   const DwEventType(this.value);
   final int value;
@@ -116,6 +169,12 @@ final class DwConfig extends Struct {
 
   @Double()
   external double openTimeoutSec;
+
+  @Int32()
+  external int hdrOutputMode;
+
+  @Int32()
+  external int toneMapCurve;
 }
 
 final class DwTrackInfo extends Struct {
@@ -156,6 +215,43 @@ final class DwTrackInfo extends Struct {
   external int isBitmap;
 }
 
+final class DwTitleInfo extends Struct {
+  @Int32()
+  external int index;
+
+  @Int32()
+  external int playlistId;
+
+  @Int64()
+  external int durationUs;
+
+  @Uint64()
+  external int sizeBytes;
+
+  @Int32()
+  external int chapterCount;
+
+  @Int32()
+  external int clipCount;
+
+  @Array(128)
+  external Array<Uint8> name;
+}
+
+final class DwChapterInfo extends Struct {
+  @Int32()
+  external int index;
+
+  @Int64()
+  external int startUs;
+
+  @Int64()
+  external int endUs;
+
+  @Array(128)
+  external Array<Uint8> title;
+}
+
 final class DwVideoInfo extends Struct {
   @Int32()
   external int width;
@@ -174,6 +270,33 @@ final class DwVideoInfo extends Struct {
 
   @Int32()
   external int isSoftwareDecode;
+
+  @Double()
+  external double maxCllNits;
+
+  @Double()
+  external double maxFallNits;
+
+  @Double()
+  external double masteringMinNits;
+
+  @Double()
+  external double masteringMaxNits;
+
+  @Double()
+  external double displayMaxNits;
+
+  @Int32()
+  external int hdrPassthroughActive;
+
+  @Int32()
+  external int doviProfile;
+
+  @Int32()
+  external int doviRpuActive;
+
+  @Int32()
+  external int isIsoDisc;
 
   @Array(64)
   external Array<Uint8> colorInfo;
@@ -246,6 +369,21 @@ class DongwenCoreBindings {
             Int32 Function(Pointer<DwPlayer>, Int32),
             int Function(Pointer<DwPlayer>, int)>(
             'dw_player_enable_native_audio'),
+        playerSetViewport = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32, Int32, Int32),
+            int Function(
+                Pointer<DwPlayer>, int, int, int)>('dw_player_set_viewport'),
+        playerIsSwapchainActive = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>),
+            int Function(Pointer<DwPlayer>)>('dw_player_is_swapchain_active'),
+        playerSetHdrOutputMode = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32),
+            int Function(
+                Pointer<DwPlayer>, int)>('dw_player_set_hdr_output_mode'),
+        playerSetToneMapCurve = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32),
+            int Function(
+                Pointer<DwPlayer>, int)>('dw_player_set_tone_map_curve'),
         playerOpen = lib.lookupFunction<
             Int32 Function(
               Pointer<DwPlayer>,
@@ -302,6 +440,26 @@ class DongwenCoreBindings {
             Int32 Function(Pointer<DwPlayer>, Int32, Int32),
             int Function(
                 Pointer<DwPlayer>, int, int)>('dw_player_select_track'),
+        playerGetTitleCount = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>),
+            int Function(Pointer<DwPlayer>)>('dw_player_get_title_count'),
+        playerGetTitleInfo = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32, Pointer<DwTitleInfo>),
+            int Function(Pointer<DwPlayer>, int, Pointer<DwTitleInfo>)>(
+            'dw_player_get_title_info'),
+        playerGetActiveTitle = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>),
+            int Function(Pointer<DwPlayer>)>('dw_player_get_active_title'),
+        playerSelectTitle = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32),
+            int Function(Pointer<DwPlayer>, int)>('dw_player_select_title'),
+        playerGetChapterCount = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>),
+            int Function(Pointer<DwPlayer>)>('dw_player_get_chapter_count'),
+        playerGetChapterInfo = lib.lookupFunction<
+            Int32 Function(Pointer<DwPlayer>, Int32, Pointer<DwChapterInfo>),
+            int Function(Pointer<DwPlayer>, int, Pointer<DwChapterInfo>)>(
+            'dw_player_get_chapter_info'),
         playerGetState = lib.lookupFunction<Int32 Function(Pointer<DwPlayer>),
             int Function(Pointer<DwPlayer>)>('dw_player_get_state'),
         playerGetPositionUs = lib.lookupFunction<
@@ -318,18 +476,15 @@ class DongwenCoreBindings {
             int Function(Pointer<DwPlayer>)>('dw_player_get_track_count'),
         playerGetTrackInfo = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Int32, Pointer<DwTrackInfo>),
-            int Function(
-                Pointer<DwPlayer>, int, Pointer<DwTrackInfo>)>(
+            int Function(Pointer<DwPlayer>, int, Pointer<DwTrackInfo>)>(
             'dw_player_get_track_info'),
         playerGetVideoInfo = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Pointer<DwVideoInfo>),
-            int Function(
-                Pointer<DwPlayer>, Pointer<DwVideoInfo>)>(
+            int Function(Pointer<DwPlayer>, Pointer<DwVideoInfo>)>(
             'dw_player_get_video_info'),
         playerGetActiveSubtitle = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Pointer<Utf8>, Int32),
-            int Function(
-                Pointer<DwPlayer>, Pointer<Utf8>, int)>(
+            int Function(Pointer<DwPlayer>, Pointer<Utf8>, int)>(
             'dw_player_get_active_subtitle'),
         playerPollEvent = lib.lookupFunction<
             Int32 Function(Pointer<DwPlayer>, Pointer<DwEvent>),
@@ -397,6 +552,10 @@ class DongwenCoreBindings {
   final Pointer<DwPlayer> Function(Pointer<DwConfig>) playerCreate;
   final void Function(Pointer<DwPlayer>) playerDestroy;
   final int Function(Pointer<DwPlayer>, int) playerEnableNativeAudio;
+  final int Function(Pointer<DwPlayer>, int, int, int) playerSetViewport;
+  final int Function(Pointer<DwPlayer>) playerIsSwapchainActive;
+  final int Function(Pointer<DwPlayer>, int) playerSetHdrOutputMode;
+  final int Function(Pointer<DwPlayer>, int) playerSetToneMapCurve;
   final int Function(
     Pointer<DwPlayer>,
     Pointer<Utf8>,
@@ -420,6 +579,14 @@ class DongwenCoreBindings {
   final int Function(Pointer<DwPlayer>, int) playerSetHwMode;
   final int Function(Pointer<DwPlayer>, double) playerSetSubtitleDelay;
   final int Function(Pointer<DwPlayer>, int, int) playerSelectTrack;
+  final int Function(Pointer<DwPlayer>) playerGetTitleCount;
+  final int Function(Pointer<DwPlayer>, int, Pointer<DwTitleInfo>)
+      playerGetTitleInfo;
+  final int Function(Pointer<DwPlayer>) playerGetActiveTitle;
+  final int Function(Pointer<DwPlayer>, int) playerSelectTitle;
+  final int Function(Pointer<DwPlayer>) playerGetChapterCount;
+  final int Function(Pointer<DwPlayer>, int, Pointer<DwChapterInfo>)
+      playerGetChapterInfo;
   final int Function(Pointer<DwPlayer>) playerGetState;
   final int Function(Pointer<DwPlayer>) playerGetPositionUs;
   final int Function(Pointer<DwPlayer>) playerGetDurationUs;

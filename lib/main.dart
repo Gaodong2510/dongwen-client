@@ -3,8 +3,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:fvp/fvp.dart' as fvp;
-import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
 
@@ -31,24 +29,6 @@ void main() {
         DeviceOrientation.portraitUp,
       ]);
     }
-  }
-  // Windows 端纯走自研 Dongwen Core v2，跳过第三方 MediaKit / FVP 初始化以加速启动并零冗余内存占用
-  if (kIsWeb || !Platform.isWindows) {
-    MediaKit.ensureInitialized();
-  }
-  if (!kIsWeb && (Platform.isAndroid || Platform.isLinux)) {
-    final fontsDir = Platform.isAndroid
-        ? '/system/fonts'
-        : '/usr/share/fonts';
-    fvp.registerWith(
-      options: {
-        'platforms': ['android', 'linux'],
-        'global': {
-          'subtitle.fonts.dir': fontsDir,
-          'subtitle.seek_on_switch': 0,
-        },
-      },
-    );
   }
   runApp(const DongwenApp());
 }

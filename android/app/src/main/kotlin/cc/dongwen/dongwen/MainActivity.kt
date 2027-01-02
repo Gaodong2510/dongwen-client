@@ -67,12 +67,6 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // 注册 AndroidX Media3 (ExoPlayer + SurfaceView + Jellyfin FFmpeg 音频解码) 原生播放器视图
-        flutterEngine.platformViewsController.registry.registerViewFactory(
-            "dongwen/exo_surface",
-            DongwenExoPlayerViewFactory(flutterEngine.dartExecutor.binaryMessenger)
-        )
-
         // 注册 Android 原生画中画（PiP）通道
         pipChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -261,32 +255,6 @@ class MainActivity : FlutterActivity() {
                     }
                     getOrCreateDanmakuMaskEngine().segmentRgbaAsync(bytes, width, height, rowStride) { payload ->
                         runCatching { result.success(payload) }
-                    }
-                }
-                "captureExoAndSegment" -> {
-                    val viewId = call.argument<Int>("viewId") ?: -1
-                    val width = call.argument<Int>("width") ?: 256
-                    val height = call.argument<Int>("height") ?: 144
-                    val exoView = DongwenExoPlayerView.find(viewId)
-                    val copyHandler = getOrCreatePixelCopyHandler()
-                    if (exoView == null || copyHandler == null) {
-                        result.success(mapOf("hasPerson" to false, "error" to "exo_view_not_found"))
-                        return@setMethodCallHandler
-                    }
-                    val replied = AtomicBoolean(false)
-                    fun replyOnce(payload: Map<String, Any?>) {
-                        if (replied.compareAndSet(false, true)) {
-                            runOnUiThread { runCatching { result.success(payload) } }
-                        }
-                    }
-                    exoView.captureSurfaceFrame(width, height, copyHandler) { pixels, w, h ->
-                        if (pixels == null || w <= 0 || h <= 0 || isFinishing || isDestroyed) {
-                            replyOnce(mapOf("hasPerson" to false, "frameBlack" to true))
-                            return@captureSurfaceFrame
-                        }
-                        getOrCreateDanmakuMaskEngine().segmentArgbPixelsAsync(pixels, w, h) { payload ->
-                            replyOnce(payload)
-                        }
                     }
                 }
                 "captureWindowAndSegment" -> {

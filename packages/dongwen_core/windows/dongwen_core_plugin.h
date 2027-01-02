@@ -13,7 +13,7 @@ class DongwenCorePlugin : public flutter::Plugin {
  public:
   static void RegisterWithRegistrar(flutter::PluginRegistrarWindows* registrar);
 
-  explicit DongwenCorePlugin(flutter::TextureRegistrar* texture_registrar);
+  explicit DongwenCorePlugin(flutter::PluginRegistrarWindows* registrar);
   ~DongwenCorePlugin() override;
 
   DongwenCorePlugin(const DongwenCorePlugin&) = delete;

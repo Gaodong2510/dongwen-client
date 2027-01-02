@@ -12,9 +12,9 @@ import 'package:dongwen/services/emby_jellyfin_adapter.dart';
 import 'package:dongwen/services/media_adapter.dart';
 import 'package:dongwen/theme/dongwen_theme.dart';
 import 'package:dongwen/widgets/dongwen_pull_refresh.dart';
+import 'package:dongwen_core/dongwen_core.dart' as dwc;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fvp/mdk.dart' as mdk;
 
 class _MockHttpAdapter implements HttpClientAdapter {
   _MockHttpAdapter(this.handler);
@@ -154,66 +154,37 @@ class _FakeAppState extends AppState {
 }
 
 void main() {
-  group('MdkPlayerEngine seek flags & retry heuristics', () {
-    test('uses inCache only when targetMs is inside a buffered range with margin',
-        () {
-      final ranges = [(startMs: 10000, endMs: 40000)];
-      final hit = MdkPlayerEngine.resolveSeekFlags(
-        targetMs: 25000,
-        bufferedRanges: ranges,
-      );
-      expect(hit.test(mdk.SeekFlag.inCache), isTrue);
+  group('Dongwen Core 3.0 HDR / Dolby Vision & ISO Title models', () {
+    test('DwToneMapCurve and BoxFit map cleanly to native Dongwen Core enums', () {
+      expect(dwc.DwToneMapCurve.fromPref('auto'), dwc.DwToneMapCurve.auto);
+      expect(dwc.DwToneMapCurve.fromPref('bt.2446a'), dwc.DwToneMapCurve.bt2446a);
+      expect(dwc.DwToneMapCurve.fromPref('spline'), dwc.DwToneMapCurve.spline);
+      expect(dwc.DwToneMapCurve.fromPref('hable'), dwc.DwToneMapCurve.hable);
+      expect(dwc.DwToneMapCurve.fromPref('reinhard'), dwc.DwToneMapCurve.reinhard);
 
-      // Too close to end of buffered range (< 1500ms margin) -> bypass inCache
-      final edge = MdkPlayerEngine.resolveSeekFlags(
-        targetMs: 39200,
-        bufferedRanges: ranges,
-      );
-      expect(edge.test(mdk.SeekFlag.inCache), isFalse);
-      expect(edge.test(mdk.SeekFlag.keyFrame), isTrue);
-
-      // Outside buffered range -> bypass inCache
-      final miss = MdkPlayerEngine.resolveSeekFlags(
-        targetMs: 55000,
-        bufferedRanges: ranges,
-      );
-      expect(miss.test(mdk.SeekFlag.inCache), isFalse);
-      expect(miss.test(mdk.SeekFlag.keyFrame), isTrue);
+      expect(DongwenPlayerEngine.mapBoxFit(BoxFit.contain), dwc.DwVideoFitMode.contain);
+      expect(DongwenPlayerEngine.mapBoxFit(BoxFit.cover), dwc.DwVideoFitMode.cover);
+      expect(DongwenPlayerEngine.mapBoxFit(BoxFit.fill), dwc.DwVideoFitMode.fill);
     });
 
-    test('does not double-seek on valid long-GOP keyframe landing', () {
-      // Moved from 10s to 102s when target was 120s (18s GOP gap) -> do NOT retry
-      expect(
-        MdkPlayerEngine.shouldRetrySeek(
-          ret: 102000,
-          targetMs: 120000,
-          prevPosMs: 10000,
-          currentPosMs: 102000,
-        ),
-        isFalse,
+    test('EngineVideoInfo exposes DV P5/P8 RPU, HDR passthrough, and ISO telemetry', () {
+      const vi = EngineVideoInfo(
+        width: 3840,
+        height: 2160,
+        bitDepth: 10,
+        hdrFormat: dwc.DwHdrFormat.doviP5,
+        hdrPassthroughActive: true,
+        doviProfile: 5,
+        doviRpuActive: true,
+        isIsoDisc: true,
+        maxCllNits: 1200,
+        displayMaxNits: 1000,
       );
-
-      // Stuck at previous position (10s) when target was 120s -> DO retry
-      expect(
-        MdkPlayerEngine.shouldRetrySeek(
-          ret: 10500,
-          targetMs: 120000,
-          prevPosMs: 10000,
-          currentPosMs: 10500,
-        ),
-        isTrue,
-      );
-
-      // Failed seek (ret < 0) and still far from target -> DO retry
-      expect(
-        MdkPlayerEngine.shouldRetrySeek(
-          ret: -1,
-          targetMs: 120000,
-          prevPosMs: 10000,
-          currentPosMs: 10000,
-        ),
-        isTrue,
-      );
+      expect(vi.isHdrSource, isTrue);
+      expect(vi.isDolbyVision, isTrue);
+      expect(vi.hdrPassthroughActive, isTrue);
+      expect(vi.doviRpuActive, isTrue);
+      expect(vi.isIsoDisc, isTrue);
     });
   });
 
@@ -351,7 +322,6 @@ void main() {
         ),
       );
 
-      // Start dragging down past triggerDistance
       final gesture = await tester.startGesture(const Offset(200, 120));
       await gesture.moveBy(const Offset(0, 160));
       await tester.pump(const Duration(milliseconds: 50));
@@ -362,21 +332,17 @@ void main() {
           findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
-      // Release to trigger drop + burst
       await gesture.up();
       await tester.pump(const Duration(milliseconds: 50));
       expect(refreshCalls, 1);
 
-      // Advance past drop (210ms) + burst (380ms) while onRefresh is still pending
       await tester.pump(const Duration(milliseconds: 220));
       await tester.pump(const Duration(milliseconds: 420));
 
-      // Pending shimmer bar should be shown instead of a spinner
       expect(find.byKey(const ValueKey('dongwen_pull_refresh_pending')),
           findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
-      // Complete refresh -> pending bar disappears cleanly
       refreshCompleter.complete();
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('dongwen_pull_refresh_pending')),

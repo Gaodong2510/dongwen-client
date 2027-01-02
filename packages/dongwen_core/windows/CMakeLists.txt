@@ -16,7 +16,7 @@ target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8)
 set_target_properties(${PLUGIN_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 target_include_directories(${PLUGIN_NAME} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter flutter_wrapper_plugin dwmapi gdi32 user32)
 
 set(DONGWEN_FFMPEG_ROOT "")
 if(DEFINED ENV{FFMPEG_ROOT})
